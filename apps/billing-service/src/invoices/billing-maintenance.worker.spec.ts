@@ -138,6 +138,42 @@ describe('BillingMaintenanceWorker', () => {
 
       expect(outboxService.publishLocal).not.toHaveBeenCalled();
     });
+
+    it('paginates using cursor when first batch equals BATCH_SIZE (P-7)', async () => {
+      const batch1 = Array.from({ length: 50 }, (_, i) => ({
+        id: `inv-batch1-${i}`,
+        contractId: `ctr-batch1-${i}`,
+        providerId: 'prv-1',
+        total: 1000000,
+        revision: 1,
+        updatedAt: new Date('2026-11-07T03:00:00.000Z'),
+      }));
+      const batch2 = [{
+        id: 'inv-batch2-0',
+        contractId: 'ctr-batch2-0',
+        providerId: 'prv-1',
+        total: 1000000,
+        revision: 1,
+        updatedAt: new Date('2026-11-07T03:00:00.000Z'),
+      }];
+
+      prisma.invoice.findMany
+        .mockResolvedValueOnce(batch1)
+        .mockResolvedValueOnce(batch2);
+
+      secureRpc.send.mockResolvedValue({
+        id: 'ctr-active',
+        status: 'ACTIVE',
+      });
+
+      await worker.reconcileStaleInvoices();
+
+      expect(prisma.invoice.findMany).toHaveBeenCalledTimes(2);
+      expect(prisma.invoice.findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
+        skip: 1,
+        cursor: { id: 'inv-batch1-49' },
+      }));
+    });
   });
 });
 

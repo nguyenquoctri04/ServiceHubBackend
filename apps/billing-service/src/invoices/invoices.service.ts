@@ -662,6 +662,27 @@ export class InvoicesService {
           });
         }
 
+        // P-2: Ghi nhận bút toán hoàn tiền treo vào bảng Ledger (status: PENDING)
+        if (tx.ledger) {
+          const existingRefundLedger = await tx.ledger.findFirst({
+            where: { invoiceId: updatedInvoice.id, type: 'REFUND' },
+          });
+          if (!existingRefundLedger) {
+            await tx.ledger.create({
+              data: {
+                providerId: updatedInvoice.providerId,
+                invoiceId: updatedInvoice.id,
+                type: 'REFUND',
+                status: 'PENDING',
+                amount: updatedInvoice.total,
+                currency: 'VND',
+                referenceId: `REFUND-${updatedInvoice.id}`,
+                errorMessage: reason || 'Kích hoạt hợp đồng thất bại do không đủ chữ ký số hợp lệ.',
+              },
+            });
+          }
+        }
+
         await this.outboxService.publishLocal(tx, {
           aggregateType: 'Invoice',
           aggregateId: updatedInvoice.id,
@@ -676,6 +697,7 @@ export class InvoicesService {
             amount: Number(updatedInvoice.total),
             reason: reason || 'Kích hoạt hợp đồng thất bại do không đủ chữ ký số hợp lệ.',
             status: 'REFUND_PENDING',
+            actionRequired: 'OPEN_DISPUTE_TICKET',
             refundRequestedAt: new Date().toISOString(),
           },
         });

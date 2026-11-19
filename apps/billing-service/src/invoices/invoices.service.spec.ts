@@ -18,6 +18,10 @@ describe('InvoicesService', () => {
         create: jest.fn().mockResolvedValue(payment),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      ledger: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 'ledger-refund-1' }),
+      },
     };
     const prisma = customPrisma ?? {
       invoice: { findFirst: jest.fn().mockResolvedValue({ id: invoice.id }) },
@@ -167,6 +171,17 @@ describe('InvoicesService', () => {
       }));
       expect(outboxService.publishLocal).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
         eventType: 'billing.refund_requested.v1',
+        payload: expect.objectContaining({
+          status: 'REFUND_PENDING',
+          actionRequired: 'OPEN_DISPUTE_TICKET',
+        }),
+      }));
+      expect(tx.ledger.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({
+          type: 'REFUND',
+          status: 'PENDING',
+          referenceId: 'REFUND-invoice-1',
+        }),
       }));
       expect(inboxService.markProcessed).toHaveBeenCalledWith(expect.anything(), 'billing-contract-activation-failed-consumer', 'evt-fail-1');
     });

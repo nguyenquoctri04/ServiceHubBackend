@@ -127,4 +127,135 @@ describe('ProviderContractsService', () => {
       ).rejects.toThrow(RpcException);
     });
   });
+
+  describe('expirePendingSignatureContracts (P-1)', () => {
+    it('auto-cancels contracts older than 48h in PENDING_SIGNATURE, publishes Outbox and emits socket', async () => {
+      const expiredContract = {
+        id: 'contract-expired-1',
+        contractNumber: 'HD-2026-0099',
+        providerId: 'provider-1',
+        customerId: 'customer-1',
+        roomId: 'room-1',
+        revision: 1,
+      };
+
+      const tx = {
+        contract: {
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+      };
+
+      const prisma = {
+        contract: {
+          findMany: jest.fn().mockResolvedValue([expiredContract]),
+        },
+        $transaction: jest.fn((cb) => cb(tx)),
+      };
+
+      const outboxService = { publishLocal: jest.fn().mockResolvedValue(undefined) };
+      const contractRealtime = { emitStatusChanged: jest.fn() };
+
+      const service = new ProviderContractsService(
+        prisma as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        { send: jest.fn() } as any,
+        {} as any,
+        { renderContractPdf: jest.fn() } as any,
+        contractRealtime as any,
+        outboxService as any,
+        {} as any,
+      );
+
+      const count = await service.expirePendingSignatureContracts();
+
+      expect(count).toBe(1);
+      expect(prisma.contract.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ status: 'PENDING_SIGNATURE' }),
+        }),
+      );
+      expect(tx.contract.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'contract-expired-1', status: 'PENDING_SIGNATURE' },
+          data: expect.objectContaining({ status: 'CANCELLED', revision: 2 }),
+        }),
+      );
+      expect(outboxService.publishLocal).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({
+          aggregateId: 'contract-expired-1',
+          aggregateRevision: 2,
+          eventType: 'contract.cancelled.v1',
+          payload: expect.objectContaining({
+            contractId: 'contract-expired-1',
+            reason: 'EXPIRED_48H_NO_SIGNATURE',
+            source: 'cron',
+          }),
+        }),
+      );
+      expect(contractRealtime.emitStatusChanged).toHaveBeenCalledWith({
+        contractId: 'contract-expired-1',
+        status: 'CANCELLED',
+        recipientUserIds: ['provider-1', 'customer-1'],
+      });
+    });
+
+    it('returns 0 when no expired contracts exist', async () => {
+      const prisma = {
+        contract: {
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+      };
+      const service = createService(prisma);
+
+      const count = await service.expirePendingSignatureContracts();
+      expect(count).toBe(0);
+    });
+  });
+
+  describe('updateContract pessimistic row lock (P-3)', () => {
+    it('blocks updating when tx.$queryRaw detects a locked conflicting contract in transaction', async () => {
+      const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([
+          { id: 'contract-2', contractNumber: 'HD-2026-0002', status: 'ACTIVE' },
+        ]),
+        contract: {
+          update: jest.fn(),
+        },
+      };
+
+      const prisma = {
+        contract: {
+          findFirst: jest.fn()
+            .mockResolvedValueOnce({
+              id: 'contract-1',
+              providerId: 'provider-1',
+              contractNumber: 'HD-2026-0001',
+              status: 'DRAFT',
+              services: [],
+              terms: [],
+              files: [],
+            }) // existing
+            .mockResolvedValueOnce(null), // precheck passes
+        },
+        $transaction: jest.fn((cb) => cb(tx)),
+      };
+
+      const secureRpc = {
+        send: jest.fn().mockResolvedValue([{ id: 'room-1' }]),
+      };
+
+      const service = createService(prisma, secureRpc);
+
+      await expect(
+        service.updateContract('provider-1', 'contract-1', { roomId: 'room-1' }),
+      ).rejects.toThrow(RpcException);
+
+      expect(tx.$queryRaw).toHaveBeenCalled();
+      expect(tx.contract.update).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -80,7 +80,9 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Đối soát chéo các hóa đơn PAID nhưng hợp đồng chưa ACTIVE sau 15 phút
+   * P-7: Đối soát chéo các hóa đơn PAID nhưng hợp đồng chưa ACTIVE sau 15 phút.
+   * Xử lý theo vòng lặp cursor batching (BATCH_SIZE = 50, MAX_ITEMS_PER_RUN = 500)
+   * để không bị kẹt ở 50 bản ghi đầu tiên khi có backlog lớn.
    */
   async reconcileStaleInvoices() {
     if (this.isReconciling) return;
@@ -88,65 +90,86 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
 
     try {
       const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1000);
-      const staleInvoices = await this.prisma.invoice.findMany({
-        where: {
-          status: 'PAID',
-          contractId: { not: null },
-          updatedAt: { lt: fifteenMinutesAgo },
-        },
-        take: 50,
-      });
+      const BATCH_SIZE = 50;
+      const MAX_ITEMS_PER_RUN = 500;
+      let cursor: string | undefined = undefined;
+      let totalProcessed = 0;
 
-      if (staleInvoices.length === 0) return;
+      while (totalProcessed < MAX_ITEMS_PER_RUN) {
+        const queryOptions: any = {
+          where: {
+            status: 'PAID',
+            contractId: { not: null },
+            updatedAt: { lt: fifteenMinutesAgo },
+          },
+          take: BATCH_SIZE,
+          orderBy: { id: 'asc' },
+        };
 
-      this.logger.log(`[Reconciliation] Quét thấy ${staleInvoices.length} hóa đơn PAID cần đối soát.`);
+        if (cursor) {
+          queryOptions.skip = 1;
+          queryOptions.cursor = { id: cursor };
+        }
 
-      for (const invoice of staleInvoices) {
-        if (!invoice.contractId) continue;
+        const staleInvoices = await this.prisma.invoice.findMany(queryOptions);
 
-        try {
-          const contract = await this.secureRpc.send<any>(
-            this.contractClient,
-            { cmd: ProviderContractPatterns.FIND_ONE },
-            { providerId: invoice.providerId, contractId: invoice.contractId },
-            5000,
-          );
+        if (!staleInvoices || staleInvoices.length === 0) break;
 
-          if (contract && (contract.status === 'PENDING_PAYMENT' || contract.status === 'PENDING_SIGNATURE')) {
-            this.logger.warn(
-              `[Reconciliation] Hóa đơn ${invoice.invoiceNumber} (${invoice.id}) đã PAID nhưng hợp đồng ${contract.contractNumber} vẫn ở trạng thái ${contract.status}. Tiến hành tự phục hồi qua Outbox...`,
+        this.logger.log(
+          `[Reconciliation] Quét thấy batch ${staleInvoices.length} hóa đơn PAID cần đối soát (Tổng đã duyệt: ${totalProcessed}).`,
+        );
+
+        for (const invoice of staleInvoices) {
+          totalProcessed++;
+          if (!invoice.contractId) continue;
+
+          try {
+            const contract = await this.secureRpc.send<any>(
+              this.contractClient,
+              { cmd: ProviderContractPatterns.FIND_ONE },
+              { providerId: invoice.providerId, contractId: invoice.contractId },
+              5000,
             );
 
-            await this.prisma.$transaction(async (tx) => {
-              const nextRevision = (invoice.revision || 1) + 1;
-              await tx.invoice.update({
-                where: { id: invoice.id },
-                data: { revision: nextRevision, updatedAt: new Date() },
+            if (contract && (contract.status === 'PENDING_PAYMENT' || contract.status === 'PENDING_SIGNATURE')) {
+              this.logger.warn(
+                `[Reconciliation] Hóa đơn ${invoice.invoiceNumber} (${invoice.id}) đã PAID nhưng hợp đồng ${contract.contractNumber} vẫn ở trạng thái ${contract.status}. Tiến hành tự phục hồi qua Outbox...`,
+              );
+
+              await this.prisma.$transaction(async (tx) => {
+                const nextRevision = (invoice.revision || 1) + 1;
+                await tx.invoice.update({
+                  where: { id: invoice.id },
+                  data: { revision: nextRevision, updatedAt: new Date() },
+                });
+
+                await this.outboxService.publishLocal(tx, {
+                  aggregateType: 'Invoice',
+                  aggregateId: invoice.id,
+                  aggregateRevision: nextRevision,
+                  orderingKey: invoice.contractId || invoice.id,
+                  eventType: BillingEventPatterns.INVOICE_PAID,
+                  payload: {
+                    invoiceId: invoice.id,
+                    contractId: invoice.contractId,
+                    customerId: invoice.customerId,
+                    providerId: invoice.providerId,
+                    amount: Number(invoice.total),
+                    paidAt: invoice.updatedAt.toISOString(),
+                    reconciled: true,
+                  },
+                });
               });
 
-              await this.outboxService.publishLocal(tx, {
-                aggregateType: 'Invoice',
-                aggregateId: invoice.id,
-                aggregateRevision: nextRevision,
-                orderingKey: invoice.contractId || invoice.id,
-                eventType: BillingEventPatterns.INVOICE_PAID,
-                payload: {
-                  invoiceId: invoice.id,
-                  contractId: invoice.contractId,
-                  customerId: invoice.customerId,
-                  providerId: invoice.providerId,
-                  amount: Number(invoice.total),
-                  paidAt: invoice.updatedAt.toISOString(),
-                  reconciled: true,
-                },
-              });
-            });
-
-            this.logger.log(`[Reconciliation] Đã phát lại sự kiện INVOICE_PAID cho hợp đồng ${invoice.contractId}.`);
+              this.logger.log(`[Reconciliation] Đã phát lại sự kiện INVOICE_PAID cho hợp đồng ${invoice.contractId}.`);
+            }
+          } catch (itemErr: any) {
+            this.logger.warn(`[Reconciliation] Không thể đối soát hóa đơn ${invoice.id}: ${itemErr?.message || itemErr}`);
           }
-        } catch (itemErr: any) {
-          this.logger.warn(`[Reconciliation] Không thể đối soát hóa đơn ${invoice.id}: ${itemErr?.message || itemErr}`);
         }
+
+        cursor = staleInvoices[staleInvoices.length - 1].id;
+        if (staleInvoices.length < BATCH_SIZE) break;
       }
     } catch (error: any) {
       this.logger.error(`[Reconciliation] Lỗi trong chu kỳ đối soát: ${error?.message || error}`);

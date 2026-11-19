@@ -1,8 +1,8 @@
-import { Injectable, Inject, Logger } from '@nestjs/common';
+import { Injectable, Inject, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
-import { ContractStatus, Contract, ContractTemplate, Term } from '@prisma/client-contract';
+import { ContractStatus, Contract, ContractTemplate, Term, Prisma } from '@prisma/client-contract';
 import { CatalogPatterns, NotificationPatterns, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, OutboxService, InboxService, ContractEventPatterns, EventEnvelope } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { createHash } from 'node:crypto';
@@ -65,7 +65,7 @@ export interface EnrichedContract extends Contract {
 }
 
 type ContractWithRelations = Contract & {
-  services: Array<{ servicePriceId: string; [key: string]: unknown }>;
+  services: Array<{ servicePriceId: string;[key: string]: unknown }>;
   terms?: Array<{ term: Term | null }>;
   files?: Array<{ id: string; pdfUrl: string; hashContract: string | null }>;
 };
@@ -82,8 +82,11 @@ interface RoomReference {
 }
 
 @Injectable()
-export class ProviderContractsService {
+export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ProviderContractsService.name);
+  private signingExpiryTimeout?: NodeJS.Timeout;
+  private signingExpiryInterval?: NodeJS.Timeout;
+  private isExpiringSigning = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -97,7 +100,62 @@ export class ProviderContractsService {
     private readonly contractRealtime: ContractRealtimeService,
     private readonly outboxService: OutboxService,
     private readonly inboxService: InboxService,
-  ) {}
+  ) { }
+
+  async onModuleInit() {
+    this.reconcileBrokenContractFiles().catch((err) => {
+      this.logger.error(`Failed to reconcile broken contract files: ${err?.message || err}`);
+    });
+
+    // P-1: Quét và tự động hủy các hợp đồng quá hạn 48h chờ ký số để giải phóng phòng
+    this.signingExpiryTimeout = setTimeout(() => {
+      void this.expirePendingSignatureContracts();
+    }, 10 * 1000); // Lần đầu sau 10s khởi động
+
+    this.signingExpiryInterval = setInterval(() => {
+      void this.expirePendingSignatureContracts();
+    }, 15 * 60 * 1000); // Định kỳ mỗi 15 phút
+    this.signingExpiryInterval.unref();
+  }
+
+  onModuleDestroy() {
+    if (this.signingExpiryTimeout) clearTimeout(this.signingExpiryTimeout);
+    if (this.signingExpiryInterval) clearInterval(this.signingExpiryInterval);
+  }
+
+  private async reconcileBrokenContractFiles() {
+    try {
+      const brokenFiles = await this.prisma.contractFile.findMany({
+        where: {
+          OR: [
+            { pdfUrl: { contains: 'res.cloudinary.com' } },
+            { pdfUrl: { contains: 'storage.servicehub.vn' } },
+          ],
+        },
+        include: {
+          contract: {
+            include: { services: true, terms: { include: { term: true } }, files: true },
+          },
+        },
+      });
+
+      if (brokenFiles.length === 0) return;
+      this.logger.log(`Found ${brokenFiles.length} broken contract files with inaccessible URLs. Reconciling...`);
+
+      for (const file of brokenFiles) {
+        if (file.contract) {
+          try {
+            await this.createSigningFile(file.contract.providerId, file.contract.id, file.contract);
+            this.logger.log(`Reconciled contract file for contract ${file.contract.id} (${file.contract.contractNumber})`);
+          } catch (err: any) {
+            this.logger.warn(`Failed to reconcile file for contract ${file.contract.id}: ${err?.message || err}`);
+          }
+        }
+      }
+    } catch (err: any) {
+      this.logger.warn(`Error during reconcileBrokenContractFiles: ${err?.message || err}`);
+    }
+  }
 
   /**
    * Validates if a customer exists by calling Identity Service via RPC.
@@ -257,7 +315,7 @@ export class ProviderContractsService {
       where: { id: contractId, providerId },
       include: { services: true, terms: { include: { term: true } }, files: true },
     });
-    
+
     if (!existing) {
       throw new RpcException({ statusCode: 404, message: 'Contract not found' });
     }
@@ -393,31 +451,61 @@ export class ProviderContractsService {
       ? await this.generateContractNumber()
       : existing.contractNumber;
 
-    const updated = await this.prisma.contract.update({
-      where: { id: contractId },
-      data: {
-        ...(dto.roomId !== undefined && { roomId: dto.roomId }),
-        ...(dto.startDate !== undefined && { startDate: new Date(dto.startDate) }),
-        ...(dto.endDate !== undefined && { endDate: dto.endDate ? new Date(dto.endDate) : null }),
-        ...(dto.requireSignature !== undefined && { requireSignature: dto.requireSignature }),
-        ...(contractNumber !== existing.contractNumber && { contractNumber }),
-        updatedAt: new Date(),
-        ...(finalServices !== undefined && {
-          services: {
-            deleteMany: {},
-            create: finalServices.map((service) => ({
-              servicePriceId: service.servicePriceId,
-              quantity: service.quantity ?? 1,
-              createdAt: new Date(),
-            })),
-          },
-        }),
-        ...(dto.termIds !== undefined && {
-          terms: { deleteMany: {}, create: dto.termIds.map((termId) => ({ termId, createdAt: new Date() })) },
-        }),
-      },
-      include: { services: true, terms: { include: { term: true } }, files: true },
-    });
+    const executeUpdate = async (tx: any) => {
+      // P-3: Khóa bi quan row-level lock chống ghi đè/gán trùng phòng đồng thời từ cùng provider
+      if (dto.roomId) {
+        if (typeof tx.$queryRaw === 'function') {
+          const lockedConflicting = await tx.$queryRaw<Array<{ id: string; contractNumber: string; status: string }>>`
+            SELECT id, "contract_number" AS "contractNumber", status
+            FROM contract
+            WHERE "provider_id" = ${providerId}::uuid
+              AND "room_id" = ${dto.roomId}::uuid
+              AND id != ${contractId}::uuid
+              AND status IN ('DRAFT', 'PENDING_SIGNATURE', 'PENDING_PAYMENT', 'ACTIVE')
+            FOR UPDATE
+          `;
+          if (lockedConflicting && lockedConflicting.length > 0) {
+            throw new RpcException({
+              statusCode: 400,
+              message: `Phòng này đang được gán cho hợp đồng khác (${lockedConflicting[0].contractNumber}) ở trạng thái ${lockedConflicting[0].status}.`,
+            });
+          }
+        }
+      }
+
+      return tx.contract.update({
+        where: { id: contractId },
+        data: {
+          ...(dto.roomId !== undefined && { roomId: dto.roomId }),
+          ...(dto.startDate !== undefined && { startDate: new Date(dto.startDate) }),
+          ...(dto.endDate !== undefined && { endDate: dto.endDate ? new Date(dto.endDate) : null }),
+          ...(dto.requireSignature !== undefined && { requireSignature: dto.requireSignature }),
+          ...(contractNumber !== existing.contractNumber && { contractNumber }),
+          updatedAt: new Date(),
+          ...(finalServices !== undefined && {
+            services: {
+              deleteMany: {},
+              create: finalServices.map((service) => ({
+                servicePriceId: service.servicePriceId,
+                quantity: service.quantity ?? 1,
+                createdAt: new Date(),
+              })),
+            },
+          }),
+          ...(dto.termIds !== undefined && {
+            terms: { deleteMany: {}, create: dto.termIds.map((termId) => ({ termId, createdAt: new Date() })) },
+          }),
+        },
+        include: { services: true, terms: { include: { term: true } }, files: true },
+      });
+    };
+
+    const updated = typeof this.prisma.$transaction === 'function'
+      ? await this.prisma.$transaction(executeUpdate, {
+          isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+          timeout: 10000,
+        })
+      : await executeUpdate(this.prisma);
 
     // Khi có thay đổi thực sự: Tự động tạo file PDF snapshot và băm SHA-256 mới
     if (finalServices !== undefined && finalServices.length > 0) {
@@ -446,7 +534,7 @@ export class ProviderContractsService {
   async sendContract(providerId: string, contractId: string): Promise<Contract> {
     this.logger.log(`Sending contract: ${contractId}`);
     const existing = await this.prisma.contract.findFirst({ where: { id: contractId, providerId } });
-    
+
     if (!existing) throw new RpcException({ statusCode: 404, message: 'Contract not found' });
     if (existing.status !== ContractStatus.DRAFT) {
       throw new RpcException({ statusCode: 400, message: 'Invalid status for send' });
@@ -468,8 +556,8 @@ export class ProviderContractsService {
     });
 
     if (existing.requireSignature) {
-      if (!file) {
-        // Sinh snapshot file nếu chưa có
+      if (!file || file.pdfUrl?.includes('storage.servicehub.vn') || file.pdfUrl?.includes('res.cloudinary.com')) {
+        // Sinh snapshot file nếu chưa có hoặc URL không thể tải trực tiếp
         file = await this.createSigningFile(providerId, contractId, existing);
       }
       // Kiểm tra chữ ký của Provider qua signature-service
@@ -489,7 +577,7 @@ export class ProviderContractsService {
           message: 'Hợp đồng này yêu cầu chữ ký điện tử. Nhà cung cấp phải ký hợp đồng trước khi gửi cho khách hàng.',
         });
       }
-    } else if (!file) {
+    } else if (!file || file.pdfUrl?.includes('storage.servicehub.vn') || file.pdfUrl?.includes('res.cloudinary.com')) {
       await this.createSigningFile(providerId, contractId, existing);
     }
 
@@ -521,7 +609,7 @@ export class ProviderContractsService {
       return updated;
     });
 
-    await this.secureRpc.send(
+    void this.secureRpc.send(
       this.notificationClient,
       { cmd: NotificationPatterns.CREATE_IN_APP },
       {
@@ -534,7 +622,9 @@ export class ProviderContractsService {
           ? `Nhà cung cấp đã hoàn thiện và ký hợp đồng. Số hợp đồng: ${contract.contractNumber}. Vui lòng kiểm tra và ký hợp đồng.`
           : `Nhà cung cấp đã hoàn thiện hợp đồng. Số hợp đồng: ${contract.contractNumber}. Vui lòng kiểm tra và xác nhận điều khoản hợp đồng.`,
       },
-    );
+    ).catch((err) => {
+      this.logger.warn(`Notification Service offline, bỏ qua thông báo in-app gửi hợp đồng: ${err?.message || err}`);
+    });
 
     this.contractRealtime.emitStatusChanged({
       contractId,
@@ -551,7 +641,7 @@ export class ProviderContractsService {
       orderBy: { id: 'desc' },
       select: { id: true, pdfUrl: true, hashContract: true },
     });
-    if (!file) {
+    if (!file || file.pdfUrl?.includes('storage.servicehub.vn') || file.pdfUrl?.includes('res.cloudinary.com')) {
       const existing = await this.prisma.contract.findFirst({
         where: { id: contractId, providerId },
         include: { services: true, terms: { include: { term: true } }, files: true },
@@ -575,14 +665,14 @@ export class ProviderContractsService {
     const [priceList, providerInfo, customerBatch, customerDetail, rooms] = await Promise.all([
       priceIds.length > 0
         ? this.secureRpc.send<any[]>(
-            this.catalogClient,
-            { cmd: CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER },
-            { providerId, priceIds },
-            20000,
-          ).catch((err) => {
-            this.logger.warn(`Could not load price info via findForProvider: ${err?.message || err}`);
-            return [];
-          })
+          this.catalogClient,
+          { cmd: CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER },
+          { providerId, priceIds },
+          20000,
+        ).catch((err) => {
+          this.logger.warn(`Could not load price info via findForProvider: ${err?.message || err}`);
+          return [];
+        })
         : Promise.resolve([]),
       this.secureRpc.send<any>(
         this.identityClient,
@@ -613,14 +703,14 @@ export class ProviderContractsService {
       }),
       contract.roomId
         ? this.secureRpc.send<any[]>(
-            this.catalogClient,
-            { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER },
-            { providerId, roomIds: [contract.roomId] },
-            20000,
-          ).catch((err) => {
-            this.logger.warn(`Could not fetch room info: ${err?.message || err}`);
-            return [];
-          })
+          this.catalogClient,
+          { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER },
+          { providerId, roomIds: [contract.roomId] },
+          20000,
+        ).catch((err) => {
+          this.logger.warn(`Could not fetch room info: ${err?.message || err}`);
+          return [];
+        })
         : Promise.resolve([]),
     ]);
 
@@ -831,9 +921,20 @@ export class ProviderContractsService {
         });
         if (response.ok) {
           const payload = await response.json() as { secure_url?: string };
-          if (payload.secure_url) return payload.secure_url;
+          if (payload.secure_url) {
+            try {
+              const testDelivery = await fetch(payload.secure_url, { method: 'HEAD', signal: AbortSignal.timeout(3000) });
+              if (testDelivery.ok) {
+                return payload.secure_url;
+              }
+              this.logger.warn(`Cloudinary raw file delivery returned status ${testDelivery.status} (raw/PDF delivery restricted), falling back to Data URI`);
+            } catch {
+              this.logger.warn(`Cloudinary raw file delivery check failed, falling back to Data URI`);
+            }
+          }
+        } else {
+          this.logger.warn(`Cloudinary upload returned status ${response.status}, falling back to Data URI`);
         }
-        this.logger.warn(`Cloudinary upload returned status ${response.status}, falling back to Data URI`);
       } catch (err: any) {
         this.logger.warn(`Cloudinary upload failed: ${err?.message || err}, falling back to Data URI`);
       }
@@ -870,7 +971,7 @@ export class ProviderContractsService {
   async revokeContract(providerId: string, contractId: string, reason?: string): Promise<Contract> {
     this.logger.log(`Revoking contract: ${contractId}. Reason: ${reason}`);
     const existing = await this.prisma.contract.findFirst({ where: { id: contractId, providerId } });
-    
+
     if (!existing) throw new RpcException({ statusCode: 404, message: 'Contract not found' });
     if (existing.status !== ContractStatus.PENDING_SIGNATURE) {
       throw new RpcException({ statusCode: 400, message: 'Invalid status for revoke' });
@@ -931,7 +1032,7 @@ export class ProviderContractsService {
 
       return updated;
     });
-    await this.secureRpc.send(
+    void this.secureRpc.send(
       this.notificationClient,
       { cmd: NotificationPatterns.CREATE_IN_APP },
       {
@@ -940,7 +1041,9 @@ export class ProviderContractsService {
         title: 'Nhà cung cấp từ chối cung cấp dịch vụ',
         content: `Yêu cầu dịch vụ ${contract.contractNumber} đã bị từ chối. Lý do: ${normalizedReason}`,
       },
-    );
+    ).catch((err) => {
+      this.logger.warn(`Notification Service offline, bỏ qua thông báo từ chối dịch vụ: ${err?.message || err}`);
+    });
 
     this.contractRealtime.emitStatusChanged({
       contractId,
@@ -962,24 +1065,24 @@ export class ProviderContractsService {
     const [identities, rooms, prices] = await Promise.all([
       customerIds.length > 0
         ? this.secureRpc.send<any[]>(
-            this.identityClient,
-            { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
-            { identityIds: customerIds },
-          ).catch(() => [])
+          this.identityClient,
+          { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
+          { identityIds: customerIds },
+        ).catch(() => [])
         : [],
       roomIds.length > 0
         ? this.secureRpc.send<any[]>(
-            this.catalogClient,
-            { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER },
-            { providerId, roomIds },
-          ).catch(() => [])
+          this.catalogClient,
+          { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER },
+          { providerId, roomIds },
+        ).catch(() => [])
         : [],
       priceIds.length > 0
         ? this.secureRpc.send<any[]>(
-            this.catalogClient,
-            { cmd: CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER },
-            { providerId, priceIds },
-          ).catch(() => [])
+          this.catalogClient,
+          { cmd: CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER },
+          { providerId, priceIds },
+        ).catch(() => [])
         : [],
     ]);
     const identitiesById = new Map((identities || []).map((identity) => [identity.id, identity] as const));
@@ -1029,7 +1132,7 @@ export class ProviderContractsService {
 
     return this.enrichContractsData(contracts);
   }
-  
+
   /**
    * Retrieves a specific contract and enriches it.
    */
@@ -1039,9 +1142,9 @@ export class ProviderContractsService {
       where: { id: contractId, providerId },
       include: { services: true, terms: { include: { term: true } }, files: { orderBy: { id: 'desc' }, take: 1 } }
     });
-    
+
     if (!contract) throw new RpcException({ statusCode: 404, message: 'Contract not found' });
-    
+
     const enriched = (await this.enrichContractsData([contract]))[0];
 
     if (contract.requireSignature && contract.files?.[0]?.id) {
@@ -1066,7 +1169,7 @@ export class ProviderContractsService {
         this.logger.warn(`Could not verify contract signatures for contract ${contractId}: ${err?.message || err}`);
       }
     }
-    
+
     return enriched;
   }
 
@@ -1143,17 +1246,17 @@ export class ProviderContractsService {
     const [identities, rooms] = await Promise.all([
       customerIds.length > 0
         ? this.secureRpc.send<CustomerIdentity[]>(
-            this.identityClient,
-            { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
-            { identityIds: customerIds },
-          ).catch(() => [])
+          this.identityClient,
+          { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
+          { identityIds: customerIds },
+        ).catch(() => [])
         : [],
       roomIds.length > 0
         ? this.secureRpc.send<any[]>(
-            this.catalogClient,
-            { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER },
-            { providerId, roomIds },
-          ).catch(() => [])
+          this.catalogClient,
+          { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER },
+          { providerId, roomIds },
+        ).catch(() => [])
         : [],
     ]);
     const identitiesById = new Map<string, CustomerIdentity>(
@@ -1181,10 +1284,10 @@ export class ProviderContractsService {
     const customerIds = [...new Set(contracts.map((c) => c.customerId))];
     const identities = customerIds.length > 0
       ? await this.secureRpc.send<CustomerIdentity[]>(
-          this.identityClient,
-          { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
-          { identityIds: customerIds },
-        ).catch(() => [])
+        this.identityClient,
+        { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
+        { identityIds: customerIds },
+      ).catch(() => [])
       : [];
     const identitiesById = new Map(identities.map((identity) => [identity.id, identity] as const));
     return contracts.map((contract) => {
@@ -1230,10 +1333,10 @@ export class ProviderContractsService {
     const customerIds = [...new Set(restrictions.flatMap((restriction) => restriction.customerId ? [restriction.customerId] : []))];
     const identities = customerIds.length > 0
       ? await this.secureRpc.send<CustomerIdentity[]>(
-          this.identityClient,
-          { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
-          { identityIds: customerIds },
-        ).catch(() => [])
+        this.identityClient,
+        { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
+        { identityIds: customerIds },
+      ).catch(() => [])
       : [];
     const identitiesById = new Map(identities.map((identity) => [identity.id, identity]));
 
@@ -1289,8 +1392,8 @@ export class ProviderContractsService {
 
       // Check if already restricted
       const existingRestriction = await tx.restriction.findFirst({
-        where: { 
-          providerId: payload.providerId, 
+        where: {
+          providerId: payload.providerId,
           customerId: payload.customerId,
           scopeType: 'PROVIDER',
           isDeleted: false,
@@ -1308,7 +1411,7 @@ export class ProviderContractsService {
       let rule = await tx.violationRule.findFirst({
         where: { name: 'Không còn hợp đồng hiệu lực - Provider tự chặn' }
       });
-      
+
       if (!rule) {
         rule = await tx.violationRule.create({
           data: {
@@ -1708,6 +1811,106 @@ export class ProviderContractsService {
       this.logger.error(`[handleInvoicePaidEvent] Lỗi xử lý event ${envelope.id}: ${err?.message || err}`);
       await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
       throw err;
+    }
+  }
+
+  /**
+   * P-1: Quét và tự động hủy các hợp đồng PENDING_SIGNATURE quá hạn 48h SLA để giải phóng phòng
+   * Đồng thời phát Outbox contract.cancelled.v1 và bắn socket realtime cho Provider & Customer.
+   */
+  async expirePendingSignatureContracts(): Promise<number> {
+    if (this.isExpiringSigning) return 0;
+    this.isExpiringSigning = true;
+
+    try {
+      const fortyEightHoursAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+      const expiredContracts = await this.prisma.contract.findMany({
+        where: {
+          status: ContractStatus.PENDING_SIGNATURE,
+          updatedAt: { lte: fortyEightHoursAgo },
+        },
+        take: 50,
+        select: {
+          id: true,
+          contractNumber: true,
+          providerId: true,
+          customerId: true,
+          roomId: true,
+          revision: true,
+        },
+      });
+
+      if (!expiredContracts || expiredContracts.length === 0) return 0;
+      this.logger.log(
+        `[expirePendingSignatureContracts] Tìm thấy ${expiredContracts.length} hợp đồng PENDING_SIGNATURE quá hạn 48h. Tiến hành hủy...`,
+      );
+
+      let processedCount = 0;
+      for (const contract of expiredContracts) {
+        try {
+          const now = new Date();
+          const nextRevision = (contract.revision || 1) + 1;
+
+          const updated = await this.prisma.$transaction(async (tx) => {
+            const updateResult = await tx.contract.updateMany({
+              where: {
+                id: contract.id,
+                status: ContractStatus.PENDING_SIGNATURE,
+              },
+              data: {
+                status: ContractStatus.CANCELLED,
+                updatedAt: now,
+                revision: nextRevision,
+              },
+            });
+
+            if (updateResult.count === 0) return null;
+
+            await this.outboxService.publishLocal(tx, {
+              aggregateType: 'Contract',
+              aggregateId: contract.id,
+              aggregateRevision: nextRevision,
+              orderingKey: contract.id,
+              eventType: ContractEventPatterns.CANCELLED,
+              payload: {
+                contractId: contract.id,
+                contractNumber: contract.contractNumber,
+                providerId: contract.providerId,
+                customerId: contract.customerId,
+                roomId: contract.roomId,
+                reason: 'EXPIRED_48H_NO_SIGNATURE',
+                source: 'cron',
+                cancelledAt: now.toISOString(),
+              },
+            });
+
+            return contract;
+          });
+
+          if (updated) {
+            processedCount++;
+            this.contractRealtime.emitStatusChanged({
+              contractId: contract.id,
+              status: ContractStatus.CANCELLED,
+              recipientUserIds: [contract.providerId, contract.customerId],
+            });
+            this.logger.log(
+              `[expirePendingSignatureContracts] Hợp đồng ${contract.contractNumber} (${contract.id}) đã tự động hủy do quá hạn 48h ký số.`,
+            );
+          }
+        } catch (itemErr: any) {
+          this.logger.error(
+            `[expirePendingSignatureContracts] Lỗi khi xử lý hủy quá hạn hợp đồng ${contract.id}: ${itemErr?.message || itemErr}`,
+          );
+        }
+      }
+
+      return processedCount;
+    } catch (err: any) {
+      this.logger.error(`[expirePendingSignatureContracts] Lỗi quét hợp đồng quá hạn 48h: ${err?.message || err}`);
+      return 0;
+    } finally {
+      this.isExpiringSigning = false;
     }
   }
 }

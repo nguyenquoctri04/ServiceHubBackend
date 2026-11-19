@@ -390,7 +390,15 @@ export class TriggerEventsService {
       if (trigger && trigger.versions.length > 0) {
         const version = trigger.versions[0];
         const baseTime = completedAt ? new Date(completedAt).getTime() : Date.now();
-        const durationHours = (acceptanceDays || 2) * 24;
+
+        const contract = this.prisma.contract?.findUnique
+          ? await this.prisma.contract.findUnique({
+              where: { id: contractId },
+              select: { id: true, termsParameters: true },
+            })
+          : null;
+        const customHours = (contract?.termsParameters as any)?.silentAcceptanceHours;
+        const durationHours = acceptanceDays ? acceptanceDays * 24 : (customHours || 48);
         const targetTime = new Date(baseTime + durationHours * 60 * 60 * 1000);
 
         await this.ledger.recordOrGetExecution({

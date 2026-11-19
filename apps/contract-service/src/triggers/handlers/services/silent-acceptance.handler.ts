@@ -12,7 +12,9 @@ export class SilentAcceptanceHandler implements ITriggerHandler {
   async execute(ctx: TriggerHandlerContext): Promise<TriggerHandlerResult> {
     const { contract, tx, now, outboxService, executionId, inputSnapshot } = ctx;
 
-    const acceptanceDays = Number(inputSnapshot?.acceptanceDays || 2); // 48h (2 ngày) cho on-demand, 7-14 ngày cho dự án mốc
+    const customHours = (contract as any)?.termsParameters?.silentAcceptanceHours;
+    const customDays = customHours ? customHours / 24 : (contract as any)?.termsParameters?.silentAcceptanceDays;
+    const acceptanceDays = Number(inputSnapshot?.acceptanceDays || customDays || 2); // Ưu tiên cấu hình hợp đồng, mặc định 48h (2 ngày)
     const milestoneId = inputSnapshot?.milestoneId;
     const serviceName = inputSnapshot?.serviceName || 'Dịch vụ hoàn tất';
     const amountToRelease = Number(inputSnapshot?.amountToRelease || 0);

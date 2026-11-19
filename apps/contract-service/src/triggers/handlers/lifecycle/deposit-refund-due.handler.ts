@@ -10,7 +10,9 @@ export class DepositRefundDueHandler implements ITriggerHandler {
   }
 
   async execute(ctx: TriggerHandlerContext): Promise<TriggerHandlerResult> {
-    const { contract, tx, now, outboxService, executionId } = ctx;
+    const { contract, tx, now, outboxService, executionId, inputSnapshot } = ctx;
+    const customRefundDays = (contract as any)?.termsParameters?.depositRefundDays;
+    const refundDays = Number(inputSnapshot?.refundDays || customRefundDays || 15);
 
     await outboxService.publishLocal(tx, {
       aggregateType: 'Contract',
@@ -23,8 +25,9 @@ export class DepositRefundDueHandler implements ITriggerHandler {
         contractNumber: contract.contractNumber,
         providerId: contract.providerId,
         customerId: contract.customerId,
+        refundDays,
         notifiedAt: now.toISOString(),
-        message: 'Sau 15 ngày hết hạn và không có biên bản hư hại. Mở khóa nghĩa vụ hoàn trả 100% tiền cọc cho khách hàng.',
+        message: `Sau ${refundDays} ngày hết hạn và không có biên bản hư hại. Mở khóa nghĩa vụ hoàn trả 100% tiền cọc cho khách hàng.`,
         executionId,
       },
     });

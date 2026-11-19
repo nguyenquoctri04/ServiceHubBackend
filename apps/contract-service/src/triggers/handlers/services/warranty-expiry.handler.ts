@@ -13,7 +13,10 @@ export class WarrantyExpiryHandler implements ITriggerHandler {
     const { contract, tx, now, outboxService, executionId, inputSnapshot } = ctx;
 
     const serviceName = inputSnapshot?.serviceName || 'Dịch vụ đã hoàn tất';
-    const warrantyMonths = Number(inputSnapshot?.warrantyMonths || 3);
+    const customWarrantyMonths = (contract as any)?.termsParameters?.warrantyPeriodMonths;
+    const warrantyMonths = Number(
+      inputSnapshot?.warrantyMonths ?? (customWarrantyMonths !== undefined ? customWarrantyMonths : 3)
+    );
     const retainedDepositAmount = Number(inputSnapshot?.retainedDepositAmount || 0);
 
     // Phát sự kiện hết hạn bảo hành

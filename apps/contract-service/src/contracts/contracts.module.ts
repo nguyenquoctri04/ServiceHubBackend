@@ -13,6 +13,7 @@ import { ProviderContractsService } from "./provider.contracts.service";
 import { ContractPdfRendererService } from "./contract-pdf-renderer.service";
 import { ContractRealtimeService } from "./contract-realtime.service";
 import { ContractOutboxWorker } from "./contract-outbox.worker";
+import { TriggersModule } from "../triggers/triggers.module";
 
 const microserviceQueueMap: Record<string, string> = {
   IDENTITY_SERVICE: SERVICE_QUEUES.IDENTITY,
@@ -33,7 +34,7 @@ const clientProviders: ClientsModuleAsyncOptions = Object.entries(microserviceQu
 );
 
 @Module({
-  imports: [ClientsModule.registerAsync(clientProviders)],
+  imports: [ClientsModule.registerAsync(clientProviders), TriggersModule],
   controllers: [
     CustomerContractsController,
     ProviderContractsController,

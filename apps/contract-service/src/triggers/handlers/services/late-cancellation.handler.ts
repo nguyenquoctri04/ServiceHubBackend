@@ -20,12 +20,15 @@ export class LateCancellationHandler implements ITriggerHandler {
     // Tính thời gian hủy trước giờ hẹn (tính bằng giờ)
     const hoursBeforeAppointment = (appointmentTime.getTime() - cancelledAt.getTime()) / (1000 * 60 * 60);
 
-    // Nếu hủy trước 2 giờ trở lên -> Hủy hợp lệ, không phạt sát giờ
-    if (hoursBeforeAppointment >= 2) {
+    const customFreeHours = (contract as any)?.termsParameters?.cancellationFreeHours;
+    const minFreeHours = Number(customFreeHours || 2);
+
+    // Nếu hủy trước minFreeHours trở lên -> Hủy hợp lệ, không phạt sát giờ
+    if (hoursBeforeAppointment >= minFreeHours) {
       return {
         success: true,
         actionTaken: 'NOOP_CANCELLATION_ON_TIME',
-        resultPayload: { lateCancellation: false, hoursBeforeAppointment },
+        resultPayload: { lateCancellation: false, hoursBeforeAppointment, minFreeHours },
       };
     }
 
@@ -71,7 +74,8 @@ export class LateCancellationHandler implements ITriggerHandler {
       // 2. Khách hàng B2C (Người tiêu dùng cá nhân): Tuân thủ Điều 25 Luật BVQLNTD 2023
       // Tuyệt đối không tự động trừ tiền trong ví/thẻ của khách.
       // Phát hành hóa đơn đề xuất bồi thường chi phí chuẩn bị của thợ để hai bên đối soát.
-      const compensationAmount = Math.min(Number(inputSnapshot?.compensationAmount || 50000), serviceValue * 0.1);
+      const customB2CFee = (contract as any)?.termsParameters?.lateCancellationFee;
+      const compensationAmount = Math.min(Number(inputSnapshot?.compensationAmount || customB2CFee || 50000), serviceValue * 0.1 || 100000);
 
       await outboxService.publishLocal(tx, {
         aggregateType: 'Contract',

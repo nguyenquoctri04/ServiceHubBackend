@@ -55,7 +55,11 @@ export class ContractActivateHandler implements ITriggerHandler {
           revisionNumber: contract.revision,
           renderedPdfHash: contractFile?.hashContract || 'SNAPSHOT_ACTIVATED',
           signedPdfUrl: contractFile?.pdfUrl || null,
-          termsSnapshot: {},
+          termsSnapshot: {
+            depositAmount: (contract as any).depositAmount ? Number((contract as any).depositAmount) : 0,
+            termsParameters: (contract as any).termsParameters || {},
+            terms: (contract as any).terms || [],
+          },
           triggersSnapshot: {},
           signedAt: contract.signedAt || now,
           createdAt: now,

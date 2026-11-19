@@ -20,6 +20,9 @@ describe('TriggerEventsService', () => {
       triggerDefinition: {
         findUnique: jest.fn(),
       },
+      contract: {
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
     };
 
     mockInbox = {

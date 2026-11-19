@@ -234,6 +234,8 @@ export class CursorTriggerSchedulerWorker implements OnModuleInit, OnModuleDestr
             startDate: item.contract.startDate,
             endDate: item.contract.endDate,
             isExecutionPaused: item.contract.isExecutionPaused,
+            depositAmount: item.contract.depositAmount,
+            termsParameters: (item.contract as any).termsParameters || {},
           },
           input: inputPayload,
           now: now.toISOString(),

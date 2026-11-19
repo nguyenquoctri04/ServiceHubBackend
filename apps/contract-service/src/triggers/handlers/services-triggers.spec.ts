@@ -259,6 +259,43 @@ describe('Subphase 4.3: Services, On-demand & Milestones Triggers (5 Triggers)',
         }),
       );
     });
+
+    it('should respect custom termsParameters.silentAcceptanceHours when inputSnapshot omits acceptanceDays', async () => {
+      const result = await silentAcceptance.execute({
+        executionId: 'exec-silent-custom',
+        contract: {
+          id: 'c-srv-5b',
+          contractNumber: 'CTR-SRV-005B',
+          providerId: 'p-1',
+          customerId: 'cust-1',
+          revision: 1,
+          termsParameters: {
+            silentAcceptanceHours: 72,
+          },
+        } as any,
+        triggerVersion: {} as any,
+        tx: mockTx,
+        now: new Date('2026-11-14T10:00:00Z'),
+        outboxService: mockOutbox,
+        inputSnapshot: {
+          milestoneId: 'ms-phase-2',
+          serviceName: 'Lắp đặt đường ống',
+        },
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.resultPayload.acceptanceDays).toBe(3); // 72 hours / 24 = 3 days
+      expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
+        mockTx,
+        expect.objectContaining({
+          eventType: 'contract.service_auto_accepted.v1',
+          payload: expect.objectContaining({
+            acceptanceDays: 3,
+            contractId: 'c-srv-5b',
+          }),
+        }),
+      );
+    });
   });
 
   describe('TRIG_WARRANTY_EXPIRY', () => {
@@ -342,6 +379,42 @@ describe('Subphase 4.3: Services, On-demand & Milestones Triggers (5 Triggers)',
         mockTx,
         expect.objectContaining({
           eventType: 'billing.warranty_deposit_released.v1',
+        }),
+      );
+    });
+
+    it('should respect custom termsParameters.warrantyPeriodMonths when inputSnapshot omits warrantyMonths', async () => {
+      const result = await warrantyExpiry.execute({
+        executionId: 'exec-warranty-custom',
+        contract: {
+          id: 'c-srv-8',
+          contractNumber: 'CTR-SRV-008',
+          providerId: 'p-1',
+          customerId: 'cust-1',
+          revision: 1,
+          termsParameters: {
+            warrantyPeriodMonths: 12,
+          },
+        } as any,
+        triggerVersion: {} as any,
+        tx: mockTx,
+        now: new Date('2026-11-14T12:00:00Z'),
+        outboxService: mockOutbox,
+        inputSnapshot: {
+          serviceName: 'Lắp đặt hệ thống điện lạnh thông minh',
+        },
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.resultPayload.warrantyMonths).toBe(12);
+      expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
+        mockTx,
+        expect.objectContaining({
+          eventType: 'contract.warranty_expired.v1',
+          payload: expect.objectContaining({
+            contractId: 'c-srv-8',
+            warrantyMonths: 12,
+          }),
         }),
       );
     });

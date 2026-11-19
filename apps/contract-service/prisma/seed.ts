@@ -1117,6 +1117,7 @@ async function main() {
                 signedAt = new Date("2025-06-02");
             }
 
+            const accommodationDeposit = (3000000 + ((pNum * 7 + cIdx * 5) % 4) * 1000000); // 3M, 4M, 5M, 6M
             contractInserts.push({
                 id: cId,
                 contractNumber: contractCode,
@@ -1128,6 +1129,13 @@ async function main() {
                 status,
                 requireSignature,
                 signedAt,
+                depositAmount: accommodationDeposit as any,
+                termsParameters: {
+                    depositRefundDays: 15,
+                    meterBillingDay: 25,
+                    paymentDueDays: 5,
+                    curePeriodDays: 10,
+                },
                 createdAt: startDate,
                 updatedAt: signedAt || startDate,
             });
@@ -1243,6 +1251,7 @@ async function main() {
             endDate = new Date("2026-01-15");
         }
 
+        const extDeposit = extIdx % 4 === 0 ? 500000 : 0;
         contractInserts.push({
             id: cId,
             contractNumber: contractCode,
@@ -1254,6 +1263,13 @@ async function main() {
             status,
             requireSignature: true,
             signedAt,
+            depositAmount: extDeposit as any,
+            termsParameters: {
+                silentAcceptanceHours: 48,
+                warrantyPeriodMonths: 3,
+                cancellationFreeHours: 2,
+                lateCancellationFee: 50000,
+            },
             createdAt: startDate,
             updatedAt: signedAt || startDate,
         });
@@ -1322,7 +1338,11 @@ async function main() {
         revisionNumber: 1,
         renderedPdfHash: sha256(`HASH-${c.id}`),
         signedPdfUrl: null,
-        termsSnapshot: { terms: activeTerms },
+        termsSnapshot: {
+            depositAmount: Number((c as any).depositAmount || 0),
+            termsParameters: (c as any).termsParameters || {},
+            terms: activeTerms,
+        },
         triggersSnapshot: { triggers: ["TRIG_PAYMENT_REMIND", "TRIG_CONTRACT_ACTIVATE", "TRIG_EXPIRY_NOTICE_30D", "TRIG_DEPOSIT_CHECK", "TRIG_CHECKIN_INSPECTION_CONFIRM", "TRIG_SILENT_ACCEPTANCE"] },
         signedAt: now,
         createdAt: now,

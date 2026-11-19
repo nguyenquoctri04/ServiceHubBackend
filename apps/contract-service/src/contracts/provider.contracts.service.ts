@@ -8,6 +8,7 @@ import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { createHash } from 'node:crypto';
 import { ContractPdfRendererService } from './contract-pdf-renderer.service';
 import { ContractRealtimeService } from './contract-realtime.service';
+import { PenaltyCapValidatorService } from '../triggers/validators/penalty-cap-validator.service';
 /**
  * Payload interface for creating a contract.
  */
@@ -33,6 +34,8 @@ export interface UpdateContractPayload {
   requireSignature?: boolean;
   services?: { servicePriceId: string; quantity?: number }[];
   termIds?: string[];
+  depositAmount?: number;
+  termsParameters?: Record<string, any>;
 }
 
 /**
@@ -100,6 +103,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     private readonly contractRealtime: ContractRealtimeService,
     private readonly outboxService: OutboxService,
     private readonly inboxService: InboxService,
+    private readonly penaltyCapValidator: PenaltyCapValidatorService,
   ) { }
 
   async onModuleInit() {
@@ -434,7 +438,26 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const hasChanged = isRequestDraft || roomIdChanged || startDateChanged || endDateChanged || requireSignatureChanged || templateChanged || servicesChanged || termsChanged;
+    const depositAmountChanged = dto.depositAmount !== undefined && Number(dto.depositAmount) !== Number(existing.depositAmount || 0);
+    const termsParametersChanged = dto.termsParameters !== undefined && JSON.stringify(dto.termsParameters) !== JSON.stringify(existing.termsParameters || {});
+
+    // Thẩm định an toàn tham số hợp đồng theo luật định (PenaltyCapValidatorService)
+    if (dto.depositAmount !== undefined || dto.termsParameters !== undefined) {
+      const valResult = this.penaltyCapValidator.validateClauseParameters({
+        parameters: {
+          ...(dto.termsParameters || {}),
+          ...(dto.depositAmount !== undefined ? { depositAmount: Number(dto.depositAmount) } : {}),
+        },
+      });
+      if (!valResult.isValid) {
+        throw new RpcException({
+          statusCode: 400,
+          message: valResult.errors.join(' '),
+        });
+      }
+    }
+
+    const hasChanged = isRequestDraft || roomIdChanged || startDateChanged || endDateChanged || requireSignatureChanged || templateChanged || servicesChanged || termsChanged || depositAmountChanged || termsParametersChanged;
     const hasExistingSigningFile = Boolean(existing.files?.[0]?.hashContract);
 
     // Nếu không có bất kỳ thông tin nào thay đổi và đã có sẵn file hợp đồng
@@ -495,6 +518,8 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           ...(dto.termIds !== undefined && {
             terms: { deleteMany: {}, create: dto.termIds.map((termId) => ({ termId, createdAt: new Date() })) },
           }),
+          ...(dto.depositAmount !== undefined && { depositAmount: dto.depositAmount }),
+          ...(dto.termsParameters !== undefined && { termsParameters: dto.termsParameters }),
         },
         include: { services: true, terms: { include: { term: true } }, files: true },
       });
@@ -853,7 +878,8 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       terms: contract.terms.map((item) => ({ id: item.term.id, content: item.term.content })),
       room: roomInfo,
       totalMonthlyPrice,
-      depositAmount: 0,
+      depositAmount: (contract as any).depositAmount ? Number((contract as any).depositAmount) : 0,
+      termsParameters: (contract as any).termsParameters || null,
     });
 
     // 7. Tính mã băm cryptographic SHA-256 trên buffer file PDF thật sự

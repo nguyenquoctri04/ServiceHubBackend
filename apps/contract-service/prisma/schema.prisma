@@ -21,6 +21,8 @@ model Contract {
   requireSignature  Boolean            @default(false) @map("require_signature")
   signedAt          DateTime?          @map("signed_at")
   isExecutionPaused Boolean            @default(false) @map("is_execution_paused")
+  depositAmount     Decimal?           @map("deposit_amount") @db.Decimal(18, 2)
+  termsParameters   Json?              @map("terms_parameters") @db.JsonB
   createdAt         DateTime           @map("created_at")
   updatedAt         DateTime           @map("updated_at")
   billingPeriods    BillingPeriod[]

@@ -16,6 +16,7 @@ describe('ProviderContractsService', () => {
       { emitStatusChanged: jest.fn() } as any, // contractRealtime
       outboxService as any, // outboxService
       {} as any, // inboxService
+      { validateClauseParameters: jest.fn().mockReturnValue({ isValid: true, errors: [], warnings: [] }) } as any, // penaltyCapValidator
     );
 
   describe('findContracts', () => {
@@ -167,6 +168,7 @@ describe('ProviderContractsService', () => {
         contractRealtime as any,
         outboxService as any,
         {} as any,
+        { validateClauseParameters: jest.fn().mockReturnValue({ isValid: true, errors: [], warnings: [] }) } as any,
       );
 
       const count = await service.expirePendingSignatureContracts();
@@ -256,6 +258,120 @@ describe('ProviderContractsService', () => {
 
       expect(tx.$queryRaw).toHaveBeenCalled();
       expect(tx.contract.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('updateContract with depositAmount and termsParameters', () => {
+    it('saves depositAmount and termsParameters and passes deposit to PDF renderer', async () => {
+      const tx = {
+        contract: {
+          update: jest.fn().mockResolvedValue({
+            id: 'contract-1',
+            providerId: 'provider-1',
+            contractNumber: 'HD-2026-0001',
+            depositAmount: 5000000,
+            termsParameters: { silentAcceptanceHours: 24 },
+            services: [{ servicePriceId: 'sp-1', quantity: 1 }],
+            terms: [],
+            files: [],
+          }),
+        },
+      };
+
+      const prisma = {
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'contract-1',
+            providerId: 'provider-1',
+            contractNumber: 'HD-2026-0001',
+            status: 'DRAFT',
+            services: [],
+            terms: [],
+            files: [],
+          }),
+        },
+        $transaction: jest.fn((cb) => cb(tx)),
+      };
+
+      const pdfRenderer = {
+        renderContractPdf: jest.fn().mockResolvedValue(Buffer.from('mock pdf')),
+      };
+
+      const service = new ProviderContractsService(
+        prisma as any,
+        {} as any,
+        { send: jest.fn().mockResolvedValue([]) } as any,
+        {} as any,
+        {} as any,
+        { send: jest.fn().mockResolvedValue([]) } as any,
+        {} as any,
+        pdfRenderer as any,
+        { emitStatusChanged: jest.fn() } as any,
+        { publishLocal: jest.fn() } as any,
+        {} as any,
+        { validateClauseParameters: jest.fn().mockReturnValue({ isValid: true, errors: [], warnings: [] }) } as any,
+      );
+
+      const result = await service.updateContract('provider-1', 'contract-1', {
+        depositAmount: 5000000,
+        termsParameters: { silentAcceptanceHours: 24 },
+        services: [{ servicePriceId: 'sp-1', quantity: 1 }],
+      });
+
+      expect(tx.contract.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            depositAmount: 5000000,
+            termsParameters: { silentAcceptanceHours: 24 },
+          }),
+        }),
+      );
+      expect(result.hasChanges).toBe(true);
+    });
+
+    it('rejects update if penaltyCapValidator reports illegal parameter', async () => {
+      const prisma = {
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'contract-1',
+            providerId: 'provider-1',
+            contractNumber: 'HD-2026-0001',
+            status: 'DRAFT',
+            services: [],
+            terms: [],
+            files: [],
+          }),
+        },
+      };
+
+      const penaltyCapValidator = {
+        validateClauseParameters: jest.fn().mockReturnValue({
+          isValid: false,
+          errors: ['Tiền đặt cọc vượt quá 3 tháng tiền thuê theo quy định.'],
+          warnings: [],
+        }),
+      };
+
+      const service = new ProviderContractsService(
+        prisma as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        { send: jest.fn() } as any,
+        {} as any,
+        { renderContractPdf: jest.fn() } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        penaltyCapValidator as any,
+      );
+
+      await expect(
+        service.updateContract('provider-1', 'contract-1', {
+          depositAmount: 50000000,
+        }),
+      ).rejects.toThrow(RpcException);
     });
   });
 });

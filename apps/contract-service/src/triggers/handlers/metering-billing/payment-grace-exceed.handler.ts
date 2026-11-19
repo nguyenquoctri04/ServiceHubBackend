@@ -14,7 +14,8 @@ export class PaymentGraceExceedHandler implements ITriggerHandler {
 
     const invoiceId = inputSnapshot?.invoiceId || 'UNKNOWN_INVOICE';
     const overdueAmount = Number(inputSnapshot?.overdueAmount || 0);
-    const curePeriodDays = Number(inputSnapshot?.curePeriodDays || 10);
+    const customCureDays = (contract as any)?.termsParameters?.curePeriodDays;
+    const curePeriodDays = Number(inputSnapshot?.curePeriodDays || customCureDays || 10);
     const cureDeadline = new Date(now.getTime() + curePeriodDays * 24 * 3600 * 1000);
 
     await outboxService.publishLocal(tx, {

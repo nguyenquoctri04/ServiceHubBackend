@@ -43,6 +43,13 @@ export class CreateContractDto {
 
   @IsOptional()
   requireSignature?: boolean;
+
+  @IsNumber()
+  @IsOptional()
+  depositAmount?: number;
+
+  @IsOptional()
+  termsParameters?: Record<string, any>;
 }
 
 export class UpdateContractDto {
@@ -54,6 +61,8 @@ export class UpdateContractDto {
   @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => ContractServiceDto) @IsOptional()
   services?: ContractServiceDto[];
   @IsArray() @IsUUID('4', { each: true }) @IsOptional() termIds?: string[];
+  @IsNumber() @IsOptional() depositAmount?: number;
+  @IsOptional() termsParameters?: Record<string, any>;
 }
 
 export class ContractActionDto {

@@ -2,11 +2,12 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ClauseTier } from '@prisma/client-contract';
 
 export interface ClauseValidationContext {
-  tier: ClauseTier;
-  category: string;
+  tier?: ClauseTier;
+  category?: string;
   parameters: Record<string, any>;
   isB2B?: boolean;
   requiresSignature?: boolean;
+  monthlyPrice?: number;
 }
 
 export interface ValidationResult {
@@ -60,12 +61,20 @@ export class PenaltyCapValidatorService {
     }
 
     // 3. Kiểm tra tiền đặt cọc nhà ở (chuẩn Luật Nhà ở & Thực tiễn BĐS)
-    if (ctx.category === 'LIFECYCLE' || ctx.category === 'HOUSING') {
+    if (ctx.category === 'LIFECYCLE' || ctx.category === 'HOUSING' || ctx.monthlyPrice !== undefined) {
       const depositMonths = parameters.depositMonths;
       if (typeof depositMonths === 'number' && depositMonths > PenaltyCapValidatorService.MAX_HOUSING_DEPOSIT_MONTHS) {
         errors.push(
           `Tiền đặt cọc nhà ở (${depositMonths} tháng) vượt quá ngưỡng cho phép tối đa ${PenaltyCapValidatorService.MAX_HOUSING_DEPOSIT_MONTHS} tháng.`,
         );
+      }
+      if (ctx.monthlyPrice && ctx.monthlyPrice > 0 && typeof parameters.depositAmount === 'number') {
+        const maxDepositAllowed = ctx.monthlyPrice * PenaltyCapValidatorService.MAX_HOUSING_DEPOSIT_MONTHS;
+        if (parameters.depositAmount > maxDepositAllowed) {
+          errors.push(
+            `Tiền đặt cọc (${parameters.depositAmount.toLocaleString('vi-VN')} đ) vượt quá trần tối đa 3 tháng tiền thuê (${maxDepositAllowed.toLocaleString('vi-VN')} đ) theo quy định Luật Nhà ở.`,
+          );
+        }
       }
     }
 
@@ -74,6 +83,28 @@ export class PenaltyCapValidatorService {
       warnings.push(
         'Điều khoản chấm dứt hợp đồng ngay không có thời hạn khắc phục (Cure Period) tiềm ẩn rủi ro tranh chấp pháp lý theo Điều 428 Bộ luật Dân sự 2015.',
       );
+    }
+    if (parameters.curePeriodDays !== undefined) {
+      const days = Number(parameters.curePeriodDays);
+      if (days < 5 || days > 30) {
+        errors.push('Thời gian gia hạn nợ trước khi xử phạt phải từ 5 đến 30 ngày theo Điều 428 BLDS 2015.');
+      }
+    }
+
+    // 5. Kiểm tra thời hạn hoàn cọc (depositRefundDays)
+    if (parameters.depositRefundDays !== undefined) {
+      const refundDays = Number(parameters.depositRefundDays);
+      if (refundDays < 3 || refundDays > 30) {
+        errors.push('Thời hạn hoàn trả tiền đặt cọc phải từ 3 đến 30 ngày sau khi thanh lý hợp đồng.');
+      }
+    }
+
+    // 6. Kiểm tra thời gian chờ nghiệm thu (silentAcceptanceHours)
+    if (parameters.silentAcceptanceHours !== undefined) {
+      const hours = Number(parameters.silentAcceptanceHours);
+      if (hours < 12 || hours > 336) {
+        errors.push('Thời gian chờ nghiệm thu dịch vụ phải từ 12 giờ đến 14 ngày.');
+      }
     }
 
     return {

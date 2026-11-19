@@ -1815,7 +1815,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * P-1: Quét và tự động hủy các hợp đồng PENDING_SIGNATURE quá hạn 48h SLA để giải phóng phòng
+   * P-1: Quét và tự động hủy các hợp đồng PENDING_SIGNATURE quá hạn 7 ngày ký số để giải phóng phòng (đồng bộ TRIG_SIGN_EXPIRY)
    * Đồng thời phát Outbox contract.cancelled.v1 và bắn socket realtime cho Provider & Customer.
    */
   async expirePendingSignatureContracts(): Promise<number> {
@@ -1823,11 +1823,11 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     this.isExpiringSigning = true;
 
     try {
-      const fortyEightHoursAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+      const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
       const expiredContracts = await this.prisma.contract.findMany({
         where: {
           status: ContractStatus.PENDING_SIGNATURE,
-          updatedAt: { lte: fortyEightHoursAgo },
+          updatedAt: { lte: sevenDaysAgo },
         },
         take: 50,
         select: {
@@ -1842,7 +1842,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
 
       if (!expiredContracts || expiredContracts.length === 0) return 0;
       this.logger.log(
-        `[expirePendingSignatureContracts] Tìm thấy ${expiredContracts.length} hợp đồng PENDING_SIGNATURE quá hạn 48h. Tiến hành hủy...`,
+        `[expirePendingSignatureContracts] Tìm thấy ${expiredContracts.length} hợp đồng PENDING_SIGNATURE quá hạn 7 ngày ký số. Tiến hành hủy...`,
       );
 
       let processedCount = 0;
@@ -1895,7 +1895,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
               recipientUserIds: [contract.providerId, contract.customerId],
             });
             this.logger.log(
-              `[expirePendingSignatureContracts] Hợp đồng ${contract.contractNumber} (${contract.id}) đã tự động hủy do quá hạn 48h ký số.`,
+              `[expirePendingSignatureContracts] Hợp đồng ${contract.contractNumber} (${contract.id}) đã tự động hủy do quá hạn 7 ngày ký số.`,
             );
           }
         } catch (itemErr: any) {

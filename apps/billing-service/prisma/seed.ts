@@ -105,9 +105,9 @@ async function main() {
         const rId = roomId(((pNum - 1) * 40) + ((cNum - 1) % 12) + 1);
         const cIdx = ((cNum - 1) % 12) + 1; // 1 to 12
 
-        // Chỉ seed hóa đơn và chỉ số cho các hợp đồng đang ACTIVE (cIdx 5 đến 10)
-        // cIdx 1, 2 là DRAFT; cIdx 3, 4 là PENDING; cIdx 11, 12 là EXPIRED/TERMINATED
-        if (cIdx < 5 || cIdx > 10) {
+        // Chỉ seed hóa đơn cho các hợp đồng đang ACTIVE (cIdx 5 đến 10) hoặc PENDING_PAYMENT (cIdx 4)
+        // cIdx 1, 2 là DRAFT; cIdx 3 là PENDING_SIGNATURE; cIdx 11, 12 là EXPIRED/TERMINATED
+        if (cIdx < 4 || cIdx > 10) {
             continue;
         }
 
@@ -116,6 +116,71 @@ async function main() {
         const waterPriceId = servicePriceId((pNum - 1) * 3 + 3);
 
         const baseRent = propertyBaseRents[pNum - 1];
+
+        // Hợp đồng PENDING_PAYMENT: Chỉ có duy nhất 1 hóa đơn tiền đặt cọc giữ chỗ ở trạng thái UNPAID
+        if (cIdx === 4) {
+            const depInvId = invoiceId(invoiceCounter++);
+            invoiceInserts.push({
+                id: depInvId,
+                invoiceNumber: `HDCOC-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}-${String(invoiceCounter).padStart(5, "0")}`,
+                customerId: custId,
+                contractId: cId,
+                billingPeriodId: null,
+                providerId: providerId(pNum),
+                total: baseRent,
+                status: "UNPAID",
+                createdAt: new Date(now.getTime() - 12 * 3600000),
+                updatedAt: new Date(now.getTime() - 12 * 3600000),
+            });
+            invoiceItemInserts.push({
+                id: invoiceItemId(invoiceItemCounter++),
+                invoiceId: depInvId,
+                servicePriceId: housingPriceId,
+                quantity: 1,
+                unit: "tháng",
+                unitPrice: baseRent,
+                amount: baseRent,
+                createdAt: new Date(now.getTime() - 12 * 3600000),
+            });
+            continue;
+        }
+
+        // Tạo 1 hóa đơn tiền đặt cọc ban đầu (PAID) khi bắt đầu hợp đồng để bảo đảm tính minh bạch giữa Hợp đồng và Hóa đơn
+        const depInvId = invoiceId(invoiceCounter++);
+        const contractStartDate = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+        invoiceInserts.push({
+            id: depInvId,
+            invoiceNumber: `HDCOC-${contractStartDate.getFullYear()}${String(contractStartDate.getMonth() + 1).padStart(2, "0")}-${String(invoiceCounter).padStart(5, "0")}`,
+            customerId: custId,
+            contractId: cId,
+            billingPeriodId: null,
+            providerId: providerId(pNum),
+            total: baseRent,
+            status: "PAID",
+            createdAt: contractStartDate,
+            updatedAt: contractStartDate,
+        });
+        invoiceItemInserts.push({
+            id: invoiceItemId(invoiceItemCounter++),
+            invoiceId: depInvId,
+            servicePriceId: housingPriceId,
+            quantity: 1,
+            unit: "tháng",
+            unitPrice: baseRent,
+            amount: baseRent,
+            createdAt: contractStartDate,
+        });
+        paymentInserts.push({
+            id: paymentId(paymentCounter++),
+            invoiceId: depInvId,
+            paymentMethod: "TRANSFER",
+            paymentLinkId: `PAYLINK-DEP-${cNum}`,
+            status: "SUCCESS" as PaymentStatus,
+            paidAt: contractStartDate,
+            createdAt: contractStartDate,
+            qrCode: null,
+            checkOutUrl: null,
+        });
 
         // Tạo 6 kỳ hóa đơn liên tiếp: 5 tháng trước đến tháng hiện tại để hiển thị đầy đủ biểu đồ 6 tháng
         for (let m = 0; m < 6; m++) {
@@ -155,6 +220,17 @@ async function main() {
             const startWaterId = readingId(readingCounter++);
             const endWaterId = readingId(readingCounter++);
 
+            const elecMeterPhotos = [
+                "https://images.unsplash.com/photo-1558494949-ef010cbdcc31?w=800",
+                "https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=800",
+                "https://images.unsplash.com/photo-1581092160607-ee22621dd758?w=800",
+            ];
+            const waterMeterPhotos = [
+                "https://images.unsplash.com/photo-1585704032915-c3400ca199e7?w=800",
+                "https://images.unsplash.com/photo-1584820927498-cfe5211fd8bf?w=800",
+                "https://images.unsplash.com/photo-1548839140-29a749e1bc4e?w=800",
+            ];
+
             readingInserts.push({
                 id: startElecId,
                 roomId: rId,
@@ -162,7 +238,7 @@ async function main() {
                 meterId: elecMeterDbId,
                 recordedBy: userId(1),
                 value: startElecVal,
-                imgUrl: `https://storage.servicehub.vn/meters/elec-${startElecId}.jpg`,
+                imgUrl: elecMeterPhotos[startElecId.charCodeAt(startElecId.length - 1) % elecMeterPhotos.length],
                 source: "MANUAL" as ReadingSource,
                 status: "VALID" as ReadingStatus,
                 createdAt: new Date(invoiceYear, invoiceMonth - 2, 28),
@@ -176,7 +252,7 @@ async function main() {
                 meterId: elecMeterDbId,
                 recordedBy: userId(1),
                 value: endElecVal,
-                imgUrl: `https://storage.servicehub.vn/meters/elec-${endElecId}.jpg`,
+                imgUrl: elecMeterPhotos[endElecId.charCodeAt(endElecId.length - 1) % elecMeterPhotos.length],
                 source: "IMAGE" as ReadingSource,
                 status: "VALID" as ReadingStatus,
                 createdAt: invoiceDate,
@@ -190,7 +266,7 @@ async function main() {
                 meterId: waterMeterDbId,
                 recordedBy: userId(1),
                 value: startWaterVal,
-                imgUrl: `https://storage.servicehub.vn/meters/water-${startWaterId}.jpg`,
+                imgUrl: waterMeterPhotos[startWaterId.charCodeAt(startWaterId.length - 1) % waterMeterPhotos.length],
                 source: "MANUAL" as ReadingSource,
                 status: "VALID" as ReadingStatus,
                 createdAt: new Date(invoiceYear, invoiceMonth - 2, 28),
@@ -204,7 +280,7 @@ async function main() {
                 meterId: waterMeterDbId,
                 recordedBy: userId(1),
                 value: endWaterVal,
-                imgUrl: `https://storage.servicehub.vn/meters/water-${endWaterId}.jpg`,
+                imgUrl: waterMeterPhotos[endWaterId.charCodeAt(endWaterId.length - 1) % waterMeterPhotos.length],
                 source: "IMAGE" as ReadingSource,
                 status: "VALID" as ReadingStatus,
                 createdAt: invoiceDate,
@@ -347,6 +423,62 @@ async function main() {
         const custId = userId(101 + ((extC * 3) % 60));
         const extPriceMap: Record<number, number> = { 11: 31, 12: 33, 13: 35, 14: 37, 15: 39, 16: 41, 17: 43, 18: 45, 19: 47, 20: 48, 21: 50, 22: 51, 23: 52, 24: 53, 25: 54, 26: 56 };
         const extPriceId = servicePriceId(extPriceMap[pNum] || 31);
+        const extIdx = extC - 120;
+
+        let status: "DRAFT" | "PENDING_SIGNATURE" | "ACTIVE" | "PENDING_PAYMENT" | "CANCELLED" = "ACTIVE";
+        if (pNum === 26) {
+            const vhStep = Math.floor(extIdx / 16);
+            if (vhStep === 1) {
+                status = "ACTIVE";
+            } else if (vhStep === 2) {
+                status = "PENDING_SIGNATURE";
+            } else {
+                status = "DRAFT";
+            }
+        } else if (extIdx <= 5) {
+            status = "DRAFT";
+        } else if (extIdx <= 8) {
+            status = "PENDING_SIGNATURE";
+        } else if (extIdx <= 10) {
+            status = "PENDING_PAYMENT";
+        } else if (extIdx > 35) {
+            status = "CANCELLED";
+        }
+
+        // Hợp đồng DRAFT, PENDING_SIGNATURE, CANCELLED: Tuyệt đối KHÔNG có hóa đơn quá khứ
+        if (status === "DRAFT" || status === "PENDING_SIGNATURE" || status === "CANCELLED") {
+            continue;
+        }
+
+        // Hợp đồng PENDING_PAYMENT: Chỉ có DUY NHẤT 1 hóa đơn trả trước ở trạng thái UNPAID
+        if (status === "PENDING_PAYMENT") {
+            const invDate = new Date(now.getTime() - 6 * 3600000);
+            const invId = invoiceId(invoiceCounter++);
+            const serviceAmount = 250000 + ((extC % 5) * 150000);
+            invoiceInserts.push({
+                id: invId,
+                invoiceNumber: `HDDV-${invDate.getFullYear()}${String(invDate.getMonth() + 1).padStart(2, "0")}-${String(invoiceCounter).padStart(5, "0")}`,
+                customerId: custId,
+                contractId: cId,
+                billingPeriodId: null,
+                providerId: providerId(pNum),
+                total: serviceAmount,
+                status: "UNPAID",
+                createdAt: invDate,
+                updatedAt: invDate,
+            });
+            invoiceItemInserts.push({
+                id: invoiceItemId(invoiceItemCounter++),
+                invoiceId: invId,
+                servicePriceId: extPriceId,
+                quantity: 1,
+                unit: "gói",
+                unitPrice: serviceAmount,
+                amount: serviceAmount,
+                createdAt: invDate,
+            });
+            continue;
+        }
 
         for (let m = 0; m < 6; m++) {
             const invDate = new Date(now.getFullYear(), now.getMonth() - (5 - m), 10 + (extC % 15));

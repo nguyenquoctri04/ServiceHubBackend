@@ -19,7 +19,7 @@ describe('ViolationsService.findByProvider', () => {
         }]),
       },
     };
-    return { service: new ViolationsService(prisma as any, {} as any, {} as any), prisma };
+    return { service: new ViolationsService(prisma as any, {} as any, {} as any, {} as any), prisma };
   };
 
   it('does not expose reporter identity and derives permissions from the active actor', async () => {
@@ -56,7 +56,7 @@ describe('ViolationsService.findByProvider', () => {
       violationCase: { create: jest.fn().mockResolvedValue(mockViolation) },
     };
     const secureRpc = { send: jest.fn().mockResolvedValue({ success: true }) };
-    const service = new ViolationsService(prisma as any, {} as any, secureRpc as any);
+    const service = new ViolationsService(prisma as any, {} as any, secureRpc as any, {} as any);
 
     const result = await service.createReport({
       providerId: 'provider-1',
@@ -90,7 +90,7 @@ describe('ViolationsService.findByProvider', () => {
       violationCase: { create: jest.fn().mockResolvedValue(mockViolation) },
     };
     const secureRpc = { send: jest.fn().mockRejectedValue(new Error('Notification service unavailable')) };
-    const service = new ViolationsService(prisma as any, {} as any, secureRpc as any);
+    const service = new ViolationsService(prisma as any, {} as any, secureRpc as any, {} as any);
 
     const result = await service.createReport({
       providerId: 'provider-1',
@@ -119,7 +119,7 @@ describe('ViolationsService.findByProvider', () => {
       violationCase: { create: jest.fn().mockResolvedValue(mockViolation) },
     };
     const secureRpc = { send: jest.fn().mockResolvedValue({ success: true }) };
-    const service = new ViolationsService(prisma as any, {} as any, secureRpc as any);
+    const service = new ViolationsService(prisma as any, {} as any, secureRpc as any, {} as any);
 
     const result = await service.createReport({
       providerId: 'provider-1',
@@ -137,7 +137,7 @@ describe('ViolationsService.findByProvider', () => {
     const prisma = {
       contract: { findFirst: jest.fn().mockResolvedValue(mockContract) },
     };
-    const service = new ViolationsService(prisma as any, {} as any, {} as any);
+    const service = new ViolationsService(prisma as any, {} as any, {} as any, {} as any);
 
     await expect(
       service.createReport({
@@ -160,7 +160,7 @@ describe('ViolationsService.findByProvider', () => {
     const prisma = {
       contract: { findFirst: jest.fn().mockResolvedValue(mockContract) },
     };
-    const service = new ViolationsService(prisma as any, {} as any, {} as any);
+    const service = new ViolationsService(prisma as any, {} as any, {} as any, {} as any);
 
     await expect(
       service.createReport({
@@ -177,7 +177,7 @@ describe('ViolationsService.findByProvider', () => {
     const prisma = {
       contract: { findFirst: jest.fn().mockResolvedValue(mockContract) },
     };
-    const service = new ViolationsService(prisma as any, {} as any, {} as any);
+    const service = new ViolationsService(prisma as any, {} as any, {} as any, {} as any);
 
     await expect(
       service.createReport({
@@ -202,7 +202,7 @@ describe('ViolationsService.findByProvider', () => {
     const prisma = {
       contract: { findFirst: jest.fn().mockResolvedValue(mockContract) },
     };
-    const service = new ViolationsService(prisma as any, {} as any, {} as any);
+    const service = new ViolationsService(prisma as any, {} as any, {} as any, {} as any);
 
     await expect(
       service.createReport({
@@ -213,5 +213,249 @@ describe('ViolationsService.findByProvider', () => {
         evidenceUrls: ['http://169.254.169.254/latest/meta-data/'],
       }),
     ).rejects.toThrow();
+  });
+
+  describe('Phase 5: Human Gate & Invariant Guards', () => {
+    it('blocks SYSTEM actor from executing TERMINATE_CONTRACT with 403 Forbidden', async () => {
+      const service = new ViolationsService({} as any, {} as any, {} as any, {} as any);
+
+      await expect(
+        service.handleAction({
+          providerId: 'provider-1',
+          violationCaseId: 'vc-1',
+          actionType: 'TERMINATE_CONTRACT',
+          description: 'Automated termination attempt',
+          performedBy: 'SYSTEM',
+          resolveViolation: false,
+        }),
+      ).rejects.toMatchObject({
+        error: expect.objectContaining({
+          statusCode: 403,
+          message: expect.stringContaining('Human Gate Invariant'),
+        }),
+      });
+    });
+
+    it('blocks SYSTEM actor from executing FINE or RESTRICT with 403 Forbidden', async () => {
+      const service = new ViolationsService({} as any, {} as any, {} as any, {} as any);
+
+      await expect(
+        service.handleAction({
+          providerId: 'provider-1',
+          violationCaseId: 'vc-1',
+          actionType: 'FINE',
+          description: 'Automated fine attempt',
+          performedBy: 'SYSTEM',
+          resolveViolation: false,
+          amount: 200000,
+        }),
+      ).rejects.toMatchObject({
+        error: expect.objectContaining({ statusCode: 403 }),
+      });
+
+      await expect(
+        service.handleAction({
+          providerId: 'provider-1',
+          violationCaseId: 'vc-1',
+          actionType: 'RESTRICT',
+          description: 'Automated restriction attempt',
+          performedBy: 'SYSTEM',
+          resolveViolation: false,
+        }),
+      ).rejects.toMatchObject({
+        error: expect.objectContaining({ statusCode: 403 }),
+      });
+    });
+
+    it('blocks SYSTEM actor from unilaterally resolving violation with 403 Forbidden', async () => {
+      const service = new ViolationsService({} as any, {} as any, {} as any, {} as any);
+
+      await expect(
+        service.handleAction({
+          providerId: 'provider-1',
+          violationCaseId: 'vc-1',
+          actionType: 'WARNING',
+          description: 'Automated warning',
+          performedBy: 'SYSTEM',
+          resolveViolation: true,
+        }),
+      ).rejects.toMatchObject({
+        error: expect.objectContaining({ statusCode: 403 }),
+      });
+    });
+
+    it('allows human Provider to execute TERMINATE_CONTRACT and resolve auto-generated violation', async () => {
+      const mockViolation = {
+        id: 'vc-auto-1',
+        contractId: 'contract-1',
+        providerId: 'provider-1',
+        isAutoGenerated: true,
+        status: 'REPORTED',
+        contract: {
+          id: 'contract-1',
+          customerId: 'customer-1',
+          status: 'ACTIVE',
+          contractNumber: 'CTR-001',
+          roomId: 'r-1',
+          revision: 1,
+        },
+      };
+
+      const mockTx = {
+        violationCase: {
+          findFirst: jest.fn().mockResolvedValue(mockViolation),
+          update: jest.fn().mockResolvedValue({ id: 'vc-auto-1', status: 'RESOLVED' }),
+        },
+        violationAction: {
+          create: jest.fn().mockResolvedValue({ id: 'act-1' }),
+        },
+        contract: {
+          update: jest.fn().mockResolvedValue({
+            id: 'contract-1',
+            status: 'TERMINATED',
+            contractNumber: 'CTR-001',
+            roomId: 'r-1',
+            revision: 2,
+          }),
+        },
+      };
+
+      const prisma = {
+        $transaction: jest.fn(async (cb) => cb(mockTx)),
+      };
+      const secureRpc = { send: jest.fn().mockResolvedValue({ success: true }) };
+      const outboxService = { publishLocal: jest.fn().mockResolvedValue(true) };
+
+      const service = new ViolationsService(prisma as any, {} as any, secureRpc as any, outboxService as any);
+
+      const result = await service.handleAction({
+        providerId: 'provider-1',
+        violationCaseId: 'vc-auto-1',
+        actionType: 'TERMINATE_CONTRACT',
+        description: 'Chấm dứt hợp đồng do hết thời hạn khắc phục nợ cước 3 ngày.',
+        performedBy: 'provider-user-human',
+        resolveViolation: true,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.terminated).toBe(true);
+      expect(mockTx.contract.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'contract-1' },
+          data: expect.objectContaining({ status: 'TERMINATED' }),
+        }),
+      );
+      expect(mockTx.violationCase.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'vc-auto-1' },
+          data: expect.objectContaining({ status: 'RESOLVED' }),
+        }),
+      );
+      expect(outboxService.publishLocal).toHaveBeenCalled();
+    });
+  });
+
+  describe('Phase 5: Auto-generated Violation Reports', () => {
+    it('creates auto-generated violation report with Cure Period notification for customer and review alert for provider', async () => {
+      const mockContract = {
+        id: 'contract-1',
+        customerId: 'customer-1',
+        status: 'ACTIVE',
+        contractNumber: 'CTR-AUTO-001',
+      };
+      const mockRule = { id: 'rule-debt-1', name: 'OVERDUE_PAYMENT_CRITICAL' };
+      const mockViolation = {
+        id: 'case-auto-1',
+        contractId: 'contract-1',
+        isAutoGenerated: true,
+        triggerExecutionId: 'exec-auto-100',
+        status: 'REPORTED',
+      };
+
+      const prisma = {
+        contract: { findFirst: jest.fn().mockResolvedValue(mockContract) },
+        violationCase: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue(mockViolation),
+        },
+        violationRule: { findFirst: jest.fn().mockResolvedValue(mockRule) },
+      };
+
+      const secureRpc = { send: jest.fn().mockResolvedValue({ success: true }) };
+      const service = new ViolationsService(prisma as any, {} as any, secureRpc as any, {} as any);
+
+      const result = await service.createReport({
+        providerId: 'provider-1',
+        contractId: 'contract-1',
+        reportedBy: 'SYSTEM',
+        description: 'Nợ cước quá hạn nghiêm trọng 16 ngày (Hóa đơn: INV-999).',
+        violationType: 'OVERDUE_PAYMENT_CRITICAL',
+        isAutoGenerated: true,
+        triggerExecutionId: 'exec-auto-100',
+      });
+
+      expect(result).toEqual(mockViolation);
+      expect(prisma.violationCase.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            isAutoGenerated: true,
+            triggerExecutionId: 'exec-auto-100',
+            status: 'REPORTED',
+          }),
+        }),
+      );
+
+      // Verify notification sent to Customer (3-day cure period) and Provider (Human Gate review)
+      expect(secureRpc.send).toHaveBeenCalledTimes(2);
+      expect(secureRpc.send).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({
+          userId: 'customer-1',
+          title: expect.stringContaining('Cảnh báo thời hạn khắc phục nợ cước (3 ngày)'),
+        }),
+      );
+      expect(secureRpc.send).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({
+          userId: 'provider-1',
+          title: expect.stringContaining('Nợ cước quá hạn nghiêm trọng - Đề xuất xử lý'),
+        }),
+      );
+    });
+
+    it('returns existing auto-generated case without duplication (Idempotent)', async () => {
+      const mockContract = { id: 'contract-1', customerId: 'customer-1', status: 'ACTIVE' };
+      const existingCase = {
+        id: 'existing-auto-case',
+        contractId: 'contract-1',
+        isAutoGenerated: true,
+        triggerExecutionId: 'exec-auto-100',
+        status: 'REPORTED',
+      };
+
+      const prisma = {
+        contract: { findFirst: jest.fn().mockResolvedValue(mockContract) },
+        violationCase: {
+          findFirst: jest.fn().mockResolvedValue(existingCase),
+          create: jest.fn(),
+        },
+      };
+
+      const service = new ViolationsService(prisma as any, {} as any, {} as any, {} as any);
+
+      const result = await service.createReport({
+        providerId: 'provider-1',
+        contractId: 'contract-1',
+        reportedBy: 'SYSTEM',
+        description: 'Duplicate trigger event',
+        isAutoGenerated: true,
+        triggerExecutionId: 'exec-auto-100',
+      });
+
+      expect(result).toEqual(existingCase);
+      expect(prisma.violationCase.create).not.toHaveBeenCalled();
+    });
   });
 });

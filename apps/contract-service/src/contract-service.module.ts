@@ -3,6 +3,7 @@ import { ConfigModule } from "@nestjs/config";
 import { PrismaModule } from "./prisma/prisma.module";
 import { ContractsModule } from "./contracts/contracts.module";
 import { ViolationsModule } from "./violations/violations.module";
+import { TriggersModule } from "./triggers/triggers.module";
 import { CommonModule, ReliabilityModule } from "@app/common";
 
 @Module({
@@ -16,6 +17,7 @@ import { CommonModule, ReliabilityModule } from "@app/common";
     PrismaModule,
     ContractsModule,
     ViolationsModule,
+    TriggersModule,
   ],
   controllers: [],
   providers: [],

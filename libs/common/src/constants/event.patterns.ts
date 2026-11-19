@@ -1,5 +1,6 @@
 export class ContractEventPatterns {
   public static readonly SENT_FOR_SIGNING = 'contract.sent_for_signing.v1';
+  public static readonly SIGNED = 'contract.signed.v1';
   public static readonly ACTIVATED = 'contract.activated.v1';
   public static readonly CANCELLED = 'contract.cancelled.v1';
   public static readonly ACTIVATION_FAILED = 'contract.activation_failed.v1';

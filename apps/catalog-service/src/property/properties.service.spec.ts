@@ -6,7 +6,8 @@ describe('PropertiesService', () => {
   } as any;
 
   const locationService = { geocode: jest.fn() };
-  const service = new PropertiesService(prisma, locationService as any);
+  const inboxService = { handleEvent: jest.fn() };
+  const service = new PropertiesService(prisma, locationService as any, inboxService as any);
 
   beforeEach(() => {
     jest.clearAllMocks();

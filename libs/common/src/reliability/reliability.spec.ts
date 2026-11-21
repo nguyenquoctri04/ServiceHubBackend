@@ -89,6 +89,7 @@ describe('Saga & Transactional Outbox Reliability Infrastructure', () => {
     it('publishLocal phải lưu bản ghi với trạng thái PENDING và tự sinh orderingKey từ aggregateId nếu thiếu', async () => {
       const mockTx = {
         outboxMessage: {
+          findFirst: jest.fn().mockResolvedValue(null),
           create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'out-1', ...data })),
         },
       };

@@ -3,6 +3,7 @@ import { ProviderProfileController } from './provider-profile.controller';
 import { ProviderCacheService } from '../provider-cache.service';
 import { ProviderBffService } from '../provider-bff.service';
 import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
+import { AuditEmitterService } from '../../shared/audit-emitter.service';
 import { UpdateProviderProfileDto } from '../dto/update-provider-profile.dto';
 import { CreateLegalDocumentDto } from '../dto/create-legal-document.dto';
 import { ProviderIdentityPatterns } from '@app/common/constants/provider.patterns';
@@ -31,6 +32,7 @@ describe('ProviderProfileController', () => {
         { provide: 'CONTRACT_SERVICE', useValue: {} },
         { provide: 'BILLING_SERVICE', useValue: {} },
         { provide: 'NOTIFICATION_SERVICE', useValue: {} },
+        { provide: AuditEmitterService, useValue: { emit: jest.fn() } },
       ],
     }).compile();
 

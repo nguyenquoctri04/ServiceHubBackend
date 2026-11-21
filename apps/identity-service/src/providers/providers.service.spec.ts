@@ -106,7 +106,7 @@ describe('ProvidersService', () => {
         data: expect.objectContaining({
           providerName: 'New Name',
         }),
-        include: { legalDocuments: true },
+        include: { legalDocuments: { orderBy: { createdAt: 'desc' } } },
       });
       expect(result).toEqual(updated);
     });
@@ -178,11 +178,27 @@ describe('ProvidersService', () => {
 
   describe('getMyProviders', () => {
     it('should return list of providers', async () => {
-      const providers = [{ id: 'prov-1' }];
+      const providers = [{
+        id: 'prov-1',
+        providerName: 'Test',
+        logoUrl: 'logo.png',
+        providerType: 'PROPERTY_MANAGER',
+        status: 'ACTIVE',
+        address: '123 St',
+        identity: { verifications: [{ documents: [{ fullName: 'Nguyen Van A' }] }] },
+      }];
       prisma.provider.findMany.mockResolvedValue(providers);
       
       const result = await service.getMyProviders('ident-1');
-      expect(result).toEqual(providers);
+      expect(result).toEqual([{
+        id: 'prov-1',
+        providerName: 'Test',
+        logoUrl: 'logo.png',
+        providerType: 'PROPERTY_MANAGER',
+        status: 'ACTIVE',
+        address: '123 St',
+        ownerName: 'Nguyen Van A',
+      }]);
       expect(prisma.provider.findMany).toHaveBeenCalledWith({
         where: { identityId: 'ident-1' },
         select: expect.any(Object),

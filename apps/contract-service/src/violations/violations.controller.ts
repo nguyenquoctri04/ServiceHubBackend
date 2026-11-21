@@ -13,8 +13,8 @@ export class ViolationsController {
   }
 
   @MessagePattern({ cmd: ProviderContractPatterns.VIOLATIONS_COUNT })
-  async countViolations(@Payload() data: { providerId: string, status?: string }) {
-    return this.service.countByProvider(data.providerId, data.status);
+  async countViolations(@Payload() data: { providerId: string, status?: string, type?: string, actorId?: string }) {
+    return this.service.countByProvider(data.providerId, data.status, data.type, data.actorId);
   }
 
   @MessagePattern({ cmd: ProviderContractPatterns.VIOLATIONS_CREATE })

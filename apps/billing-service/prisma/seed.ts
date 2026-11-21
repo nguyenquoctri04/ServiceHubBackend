@@ -420,22 +420,16 @@ async function main() {
     for (let extC = 121; extC <= 168; extC++) {
         const cId = contractId(extC);
         const pNum = 11 + ((extC - 121) % 16); // Provider 11 -> 26
+        if (pNum === 26) {
+            continue; // Provider 26 (support@vinhomes.vn) được xử lý cấu hình đa dạng ở Khối C riêng biệt
+        }
         const custId = userId(101 + ((extC * 3) % 60));
         const extPriceMap: Record<number, number> = { 11: 31, 12: 33, 13: 35, 14: 37, 15: 39, 16: 41, 17: 43, 18: 45, 19: 47, 20: 48, 21: 50, 22: 51, 23: 52, 24: 53, 25: 54, 26: 56 };
         const extPriceId = servicePriceId(extPriceMap[pNum] || 31);
         const extIdx = extC - 120;
 
         let status: "DRAFT" | "PENDING_SIGNATURE" | "ACTIVE" | "PENDING_PAYMENT" | "CANCELLED" = "ACTIVE";
-        if (pNum === 26) {
-            const vhStep = Math.floor(extIdx / 16);
-            if (vhStep === 1) {
-                status = "ACTIVE";
-            } else if (vhStep === 2) {
-                status = "PENDING_SIGNATURE";
-            } else {
-                status = "DRAFT";
-            }
-        } else if (extIdx <= 5) {
+        if (extIdx <= 5) {
             status = "DRAFT";
         } else if (extIdx <= 8) {
             status = "PENDING_SIGNATURE";
@@ -540,6 +534,176 @@ async function main() {
             }
         }
     }
+
+    // --- C. HÓA ĐƠN ĐA DẠNG DÀNH RIÊNG CHO PROVIDER 26 (support@vinhomes.vn - EXTERNAL_SERVICE) ---
+    const p26Id = providerId(26);
+    const p26Contract1 = contractId(136); // HD-DV-0136 (Gói Vệ sinh định kỳ sắp hết hạn sau 5 ngày)
+    const p26Contract2 = contractId(152); // HD-DV-0152 (Gói Giặt rèm & bảo dưỡng)
+    const p26PriceId = servicePriceId(56);
+
+    // Dữ liệu 6 tháng cho Provider 26: T6 -> T10 tăng trưởng đạt 46.5M; T11 đạt 22.5M kèm 16.0M nợ cước
+    const p26MonthlyProfiles = [
+        { monthOffset: 5, totalPaid: 18500000, invoicesCount: 4 }, // T6 (5 tháng trước)
+        { monthOffset: 4, totalPaid: 26000000, invoicesCount: 6 }, // T7 (4 tháng trước)
+        { monthOffset: 3, totalPaid: 33500000, invoicesCount: 8 }, // T8 (3 tháng trước)
+        { monthOffset: 2, totalPaid: 41000000, invoicesCount: 10 }, // T9 (2 tháng trước)
+        { monthOffset: 1, totalPaid: 46500000, invoicesCount: 12 }, // T10 (1 tháng trước)
+    ];
+
+    for (const profile of p26MonthlyProfiles) {
+        const invDate = new Date(now.getFullYear(), now.getMonth() - profile.monthOffset, 12);
+        const invAmountPerItem = Math.floor(profile.totalPaid / profile.invoicesCount);
+        for (let i = 0; i < profile.invoicesCount; i++) {
+            const invId = invoiceId(invoiceCounter++);
+            const assignedContract = (i % 2 === 0) ? p26Contract1 : p26Contract2;
+            const custId = userId(101 + ((i * 7 + profile.monthOffset) % 50));
+            const subInvDate = new Date(invDate.getTime() + i * 86400000);
+
+            invoiceInserts.push({
+                id: invId,
+                invoiceNumber: `HDDV-${subInvDate.getFullYear()}${String(subInvDate.getMonth() + 1).padStart(2, "0")}-${String(invoiceCounter).padStart(5, "0")}`,
+                customerId: custId,
+                contractId: assignedContract,
+                billingPeriodId: null,
+                providerId: p26Id,
+                total: invAmountPerItem,
+                status: "PAID" as InvoiceStatus,
+                createdAt: subInvDate,
+                updatedAt: new Date(subInvDate.getTime() + 3600000),
+            });
+
+            invoiceItemInserts.push({
+                id: invoiceItemId(invoiceItemCounter++),
+                invoiceId: invId,
+                servicePriceId: p26PriceId,
+                quantity: 1,
+                unit: "gói",
+                unitPrice: invAmountPerItem,
+                amount: invAmountPerItem,
+                createdAt: subInvDate,
+            });
+
+            paymentInserts.push({
+                id: paymentId(paymentCounter++),
+                invoiceId: invId,
+                paymentMethod: i % 2 === 0 ? "TRANSFER" : "CASH",
+                paymentLinkId: `PAYLINK-${invId.substring(invId.length - 8)}`,
+                status: "SUCCESS" as PaymentStatus,
+                paidAt: new Date(subInvDate.getTime() + 3600000),
+                createdAt: new Date(subInvDate.getTime() + 3600000),
+            });
+        }
+    }
+
+    // Tháng hiện tại (T11 / monthOffset: 0):
+    // 1. 6 Hóa đơn PAID (Tổng: 22.500.000 đ)
+    const p26PaidCurrentAmounts = [4000000, 3500000, 4500000, 3500000, 3500000, 3500000];
+    p26PaidCurrentAmounts.forEach((amt, idx) => {
+        const invId = invoiceId(invoiceCounter++);
+        const assignedContract = (idx % 2 === 0) ? p26Contract1 : p26Contract2;
+        const custId = userId(101 + ((idx * 9) % 50));
+        const invDate = new Date(now.getFullYear(), now.getMonth(), 2 + idx * 3);
+
+        invoiceInserts.push({
+            id: invId,
+            invoiceNumber: `HDDV-${invDate.getFullYear()}${String(invDate.getMonth() + 1).padStart(2, "0")}-${String(invoiceCounter).padStart(5, "0")}`,
+            customerId: custId,
+            contractId: assignedContract,
+            billingPeriodId: null,
+            providerId: p26Id,
+            total: amt,
+            status: "PAID" as InvoiceStatus,
+            createdAt: invDate,
+            updatedAt: new Date(invDate.getTime() + 3600000),
+        });
+
+        invoiceItemInserts.push({
+            id: invoiceItemId(invoiceItemCounter++),
+            invoiceId: invId,
+            servicePriceId: p26PriceId,
+            quantity: 1,
+            unit: "gói",
+            unitPrice: amt,
+            amount: amt,
+            createdAt: invDate,
+        });
+
+        paymentInserts.push({
+            id: paymentId(paymentCounter++),
+            invoiceId: invId,
+            paymentMethod: "TRANSFER",
+            paymentLinkId: `PAYLINK-${invId.substring(invId.length - 8)}`,
+            status: "SUCCESS" as PaymentStatus,
+            paidAt: new Date(invDate.getTime() + 3600000),
+            createdAt: new Date(invDate.getTime() + 3600000),
+        });
+    });
+
+    // 2. 2 Hóa đơn UNPAID (Tổng: 6.500.000 đ)
+    const p26UnpaidCurrentAmounts = [3000000, 3500000];
+    p26UnpaidCurrentAmounts.forEach((amt, idx) => {
+        const invId = invoiceId(invoiceCounter++);
+        const assignedContract = (idx === 0) ? p26Contract1 : p26Contract2;
+        const custId = userId(120 + idx);
+        const invDate = new Date(now.getTime() - (3 + idx * 2) * 86400000); // 3-5 ngày trước
+
+        invoiceInserts.push({
+            id: invId,
+            invoiceNumber: `HDDV-${invDate.getFullYear()}${String(invDate.getMonth() + 1).padStart(2, "0")}-${String(invoiceCounter).padStart(5, "0")}`,
+            customerId: custId,
+            contractId: assignedContract,
+            billingPeriodId: null,
+            providerId: p26Id,
+            total: amt,
+            status: "UNPAID" as InvoiceStatus,
+            createdAt: invDate,
+            updatedAt: invDate,
+        });
+
+        invoiceItemInserts.push({
+            id: invoiceItemId(invoiceItemCounter++),
+            invoiceId: invId,
+            servicePriceId: p26PriceId,
+            quantity: 1,
+            unit: "gói",
+            unitPrice: amt,
+            amount: amt,
+            createdAt: invDate,
+        });
+    });
+
+    // 3. 2 Hóa đơn OVERDUE (Tổng: 9.500.000 đ - Quá hạn 12-15 ngày)
+    const p26OverdueCurrentAmounts = [4500000, 5000000];
+    p26OverdueCurrentAmounts.forEach((amt, idx) => {
+        const invId = invoiceId(invoiceCounter++);
+        const assignedContract = (idx === 0) ? p26Contract1 : p26Contract2;
+        const custId = userId(130 + idx);
+        const invDate = new Date(now.getTime() - (15 + idx * 2) * 86400000); // 15-17 ngày trước
+
+        invoiceInserts.push({
+            id: invId,
+            invoiceNumber: `HDDV-${invDate.getFullYear()}${String(invDate.getMonth() + 1).padStart(2, "0")}-${String(invoiceCounter).padStart(5, "0")}`,
+            customerId: custId,
+            contractId: assignedContract,
+            billingPeriodId: null,
+            providerId: p26Id,
+            total: amt,
+            status: "OVERDUE" as InvoiceStatus,
+            createdAt: invDate,
+            updatedAt: invDate,
+        });
+
+        invoiceItemInserts.push({
+            id: invoiceItemId(invoiceItemCounter++),
+            invoiceId: invId,
+            servicePriceId: p26PriceId,
+            quantity: 1,
+            unit: "gói",
+            unitPrice: amt,
+            amount: amt,
+            createdAt: invDate,
+        });
+    });
 
     // Insert theo chunks
     for (let i = 0; i < readingInserts.length; i += 1000) {

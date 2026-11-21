@@ -1524,6 +1524,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getExpiringContracts(providerId: string) {
+    const now = new Date();
     const nextMonth = new Date();
     nextMonth.setMonth(nextMonth.getMonth() + 1);
 
@@ -1531,9 +1532,18 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       where: {
         providerId,
         status: 'ACTIVE',
-        endDate: { lte: nextMonth, not: null },
+        endDate: {
+          gte: now,
+          lte: nextMonth,
+        },
       },
-      select: { contractNumber: true, endDate: true },
+      orderBy: { endDate: 'asc' },
+      select: {
+        id: true,
+        contractNumber: true,
+        endDate: true,
+        roomId: true,
+      },
     });
     return expiring;
   }

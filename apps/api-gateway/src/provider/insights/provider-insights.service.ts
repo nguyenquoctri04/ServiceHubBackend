@@ -163,6 +163,12 @@ export class ProviderInsightsService implements OnModuleDestroy {
       });
     }
 
+    // Nếu người dùng đánh giá nhận định không chính xác (INACCURATE), chủ động xóa cache
+    // để lượt truy cập kế tiếp không phục vụ lại kết quả cũ bị phàn nàn
+    if (dto.rating === 'INACCURATE') {
+      await this.invalidateProviderCache(providerId);
+    }
+
     return { success: true };
   }
 
@@ -534,6 +540,31 @@ export class ProviderInsightsService implements OnModuleDestroy {
       data,
       expiresAt: Date.now() + CACHE_TTL_SECONDS * 1000,
     });
+  }
+
+  /**
+   * Xóa bộ nhớ đệm nhận định của Provider khi có phản hồi tiêu cực
+   */
+  private async invalidateProviderCache(providerId: string): Promise<void> {
+    try {
+      if (this.redisClient && this.redisClient.status === 'ready') {
+        const pattern = `sh:insight:*:${providerId}:*`;
+        const keys = await this.redisClient.keys(pattern);
+        if (keys && keys.length > 0) {
+          await this.redisClient.del(...keys);
+        }
+      }
+      for (const key of this.inMemoryCache.keys()) {
+        if (key.includes(`:${providerId}:`)) {
+          this.inMemoryCache.delete(key);
+        }
+      }
+      this.logger.debug(
+        `[AI_CACHE_INVALIDATED] Cleared cached insights for provider: ${providerId} upon negative feedback`,
+      );
+    } catch (err: any) {
+      this.logger.warn(`Failed to invalidate insight cache on feedback: ${err.message}`);
+    }
   }
 
   async onModuleDestroy() {

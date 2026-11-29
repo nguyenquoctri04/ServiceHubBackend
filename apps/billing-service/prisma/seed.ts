@@ -1,4 +1,4 @@
-import { PrismaClient, InvoiceStatus, PaymentMethod, PaymentStatus, ReadingSource, ReadingStatus, MeterStatus } from "@prisma/client-billing";
+import { PrismaClient, InvoiceStatus, PaymentMethod, PaymentStatus, ReadingSource, ReadingStatus, MeterStatus, LedgerType, LedgerStatus, PayoutBatchStatus } from "@prisma/client-billing";
 
 const prisma = new PrismaClient();
 const now = new Date();
@@ -18,6 +18,8 @@ const usageId = (n: number) => `82000000-0000-4000-8000-${String(n).padStart(12,
 const invoiceId = (n: number) => `83000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const invoiceItemId = (n: number) => `84000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const paymentId = (n: number) => `85000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const ledgerId = (n: number) => `86000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const payoutBatchId = (n: number) => `87000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 // Giá thuê phòng cơ sở theo 10 Bất động sản
 const propertyBaseRents = [
@@ -36,7 +38,9 @@ const propertyBaseRents = [
 async function main() {
     console.log("--> Đang seed Billing Service...");
 
-    // 1. CLEAR DỮ LIỆU CŨ THEO ĐÚNG THỨ TỰ PHỤ THUỘC
+    // 1. CLEAR DỮ LIỆU CŨ THEO ĐÚNG THỨ TỰ PHỤ THUỘC (Ledger tham chiếu Invoice & PayoutBatch)
+    await prisma.ledger.deleteMany();
+    await prisma.payoutBatch.deleteMany();
     await prisma.idempotencyRecord.deleteMany();
     await prisma.outboxMessage.deleteMany();
     await prisma.inboxMessage.deleteMany();
@@ -722,6 +726,108 @@ async function main() {
         await prisma.payment.createMany({ data: paymentInserts.slice(i, i + 500), skipDuplicates: true });
     }
 
+    // 4. TẠO BẢN GHI SỔ CÁI DOANH THU (LEDGER) & ĐỢT CHI TRẢ (PAYOUT BATCH)
+    // Đảm bảo đồng bộ 100% giữa Dashboard (Doanh thu đã thu, Tăng trưởng, Dòng tiền) và Trang Doanh thu (Doanh thu tích lũy, Đã chuyển, Chờ chuyển)
+    const ledgerInserts: any[] = [];
+    const batchInserts: any[] = [];
+    let ledgerCounter = 1;
+    let batchCounter = 1;
+
+    // A. Bút toán INCOME cho từng hóa đơn đã thanh toán (PAID)
+    const paidInvoicesList = invoiceInserts.filter((inv) => inv.status === "PAID");
+    const paymentMap = new Map<string, any>();
+    for (const p of paymentInserts) {
+        if (p.status === "SUCCESS") {
+            paymentMap.set(p.invoiceId, p);
+        }
+    }
+
+    for (const inv of paidInvoicesList) {
+        const pay = paymentMap.get(inv.id);
+        const completedDate = pay?.paidAt || inv.updatedAt || inv.createdAt;
+        const recordedDate = pay?.createdAt || inv.createdAt;
+
+        ledgerInserts.push({
+            id: ledgerId(ledgerCounter++),
+            providerId: inv.providerId,
+            invoiceId: inv.id,
+            payoutBatchId: null,
+            type: "INCOME" as LedgerType,
+            amount: inv.total,
+            currency: "VND",
+            status: "SUCCEEDED" as LedgerStatus,
+            referenceId: `INVOICE_PAYMENT:${inv.id}`,
+            idempotencyKey: `PAYOS_IDEMP:${inv.id}`,
+            externalTransactionId: `TXN-PAYOS-${inv.id.substring(inv.id.length - 8)}`,
+            errorMessage: null,
+            createdAt: recordedDate,
+            updatedAt: completedDate,
+            completedAt: completedDate,
+        });
+    }
+
+    // B. Đợt chi trả (PAYOUT BATCH) và bút toán PAYOUT cho các tháng quá khứ
+    // - Các tháng trước: 100% chi trả thành công (SUCCEEDED / COMPLETED), không để batch PROCESSING để tránh lỗi reconcile PayOS
+    // - Tháng hiện tại: Tiền vừa thu tháng này nằm ở availableBalance ("Còn chờ chuyển")
+    const providersList = [...new Set(paidInvoicesList.map((inv) => inv.providerId))];
+    const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+
+    for (const pid of providersList) {
+        const providerInvoices = paidInvoicesList.filter((inv) => inv.providerId === pid);
+        const historicalInvoices = providerInvoices.filter((inv) => new Date(inv.createdAt) < currentMonthStart);
+
+        // Nhóm hóa đơn lịch sử theo từng tháng
+        const byMonth = new Map<string, typeof historicalInvoices>();
+        for (const inv of historicalInvoices) {
+            const d = new Date(inv.createdAt);
+            const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+            if (!byMonth.has(key)) byMonth.set(key, []);
+            byMonth.get(key)!.push(inv);
+        }
+
+        const sortedMonths = [...byMonth.keys()].sort();
+        for (let i = 0; i < sortedMonths.length; i++) {
+            const monthKey = sortedMonths[i];
+            const monthInvs = byMonth.get(monthKey)!;
+            const monthTotal = monthInvs.reduce((sum, inv) => sum + Number(inv.total), 0);
+            const [year, month] = monthKey.split("-").map(Number);
+            const payoutDate = new Date(year, month, 5, 10, 0, 0); // Ngày 5 tháng kế tiếp
+
+            const bId = payoutBatchId(batchCounter++);
+            const bCode = `BATCH-${year}${String(month).padStart(2, "0")}-01`;
+            batchInserts.push({
+                id: bId,
+                batchId: bCode,
+                status: "COMPLETED" as PayoutBatchStatus,
+                createdAt: payoutDate,
+            });
+            ledgerInserts.push({
+                id: ledgerId(ledgerCounter++),
+                providerId: pid,
+                invoiceId: null,
+                payoutBatchId: bId,
+                type: "PAYOUT" as LedgerType,
+                amount: monthTotal,
+                currency: "VND",
+                status: "SUCCEEDED" as LedgerStatus,
+                referenceId: `PAYOUT:${bCode}:${pid}`,
+                idempotencyKey: `PAYOUT_IDEMP:${bCode}:${pid}`,
+                externalTransactionId: `TXN-PO-${bCode}-${pid.substring(pid.length - 4)}`,
+                errorMessage: null,
+                createdAt: payoutDate,
+                updatedAt: payoutDate,
+                completedAt: payoutDate,
+            });
+        }
+    }
+
+    for (let i = 0; i < batchInserts.length; i += 500) {
+        await prisma.payoutBatch.createMany({ data: batchInserts.slice(i, i + 500), skipDuplicates: true });
+    }
+    for (let i = 0; i < ledgerInserts.length; i += 500) {
+        await prisma.ledger.createMany({ data: ledgerInserts.slice(i, i + 500), skipDuplicates: true });
+    }
+
     console.log(`✅ Seed Billing Service thành công:`);
     console.log(`   - ${meterInserts.length} Đồng hồ đo điện và nước.`);
     console.log(`   - ${readingInserts.length} Lần ghi chỉ số tiêu thụ.`);
@@ -729,6 +835,8 @@ async function main() {
     console.log(`   - ${invoiceInserts.length} Hóa đơn (Đầy đủ PAID, UNPAID, OVERDUE).`);
     console.log(`   - ${invoiceItemInserts.length} Chi tiết mục hóa đơn.`);
     console.log(`   - ${paymentInserts.length} Giao dịch thanh toán (TRANSFER, CASH - SUCCESS/FAILED/PENDING).`);
+    console.log(`   - ${batchInserts.length} Đợt chi trả PayoutBatch.`);
+    console.log(`   - ${ledgerInserts.length} Bút toán sổ cái Ledger (INCOME & PAYOUT - Đồng bộ 100% với Dashboard & Trang Doanh thu).`);
 }
 
 main()

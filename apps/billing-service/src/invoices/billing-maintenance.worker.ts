@@ -14,8 +14,10 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(BillingMaintenanceWorker.name);
   private purgeTimer?: NodeJS.Timeout;
   private reconcileTimer?: NodeJS.Timeout;
+  private overdueTimer?: NodeJS.Timeout;
   private isPurging = false;
   private isReconciling = false;
+  private isCheckingOverdue = false;
   private lastPurgeDate?: string;
 
   constructor(
@@ -43,12 +45,25 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
     }, 30 * 60 * 1000);
     this.reconcileTimer.unref();
 
-    this.logger.log('BillingMaintenanceWorker đã khởi động (Retention: hàng ngày lúc 02:00, Reconciliation: 30m/lần)');
+    // 3. Quét và cập nhật hóa đơn quá hạn mỗi 15 phút (lần đầu sau 30 giây khởi động)
+    setTimeout(() => {
+      void this.markOverdueInvoices();
+    }, 30 * 1000);
+
+    this.overdueTimer = setInterval(() => {
+      void this.markOverdueInvoices();
+    }, 15 * 60 * 1000);
+    this.overdueTimer.unref();
+
+    this.logger.log(
+      'BillingMaintenanceWorker đã khởi động (Retention: hàng ngày lúc 02:00, Reconciliation: 30m/lần, OverdueCheck: 15m/lần)',
+    );
   }
 
   onModuleDestroy() {
     if (this.purgeTimer) clearInterval(this.purgeTimer);
     if (this.reconcileTimer) clearInterval(this.reconcileTimer);
+    if (this.overdueTimer) clearInterval(this.overdueTimer);
   }
 
   /**
@@ -175,6 +190,134 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
       this.logger.error(`[Reconciliation] Lỗi trong chu kỳ đối soát: ${error?.message || error}`);
     } finally {
       this.isReconciling = false;
+    }
+  }
+
+  /**
+   * Quét các hóa đơn UNPAID và đối chiếu thời hạn thanh toán theo điều khoản hợp đồng (termsParameters.paymentDueDays).
+   * Nếu đã quá hạn, tự động cập nhật status = 'OVERDUE' và phát sự kiện Outbox.
+   * Xử lý theo vòng lặp cursor batching (BATCH_SIZE = 50, MAX_ITEMS_PER_RUN = 500).
+   */
+  async markOverdueInvoices() {
+    if (this.isCheckingOverdue) return;
+    this.isCheckingOverdue = true;
+
+    try {
+      const BATCH_SIZE = 50;
+      const MAX_ITEMS_PER_RUN = 500;
+      let cursor: string | undefined = undefined;
+      let totalProcessed = 0;
+      let totalMarkedOverdue = 0;
+      const contractTermsCache = new Map<string, number>();
+
+      while (totalProcessed < MAX_ITEMS_PER_RUN) {
+        const queryOptions: any = {
+          where: {
+            status: 'UNPAID',
+          },
+          take: BATCH_SIZE,
+          orderBy: { id: 'asc' },
+        };
+
+        if (cursor) {
+          queryOptions.skip = 1;
+          queryOptions.cursor = { id: cursor };
+        }
+
+        const unpaidInvoices = await this.prisma.invoice.findMany(queryOptions);
+        if (!unpaidInvoices || unpaidInvoices.length === 0) break;
+
+        const now = Date.now();
+
+        for (const invoice of unpaidInvoices) {
+          totalProcessed++;
+
+          let paymentDueDays = 5;
+
+          if (invoice.contractId) {
+            if (contractTermsCache.has(invoice.contractId)) {
+              paymentDueDays = contractTermsCache.get(invoice.contractId)!;
+            } else {
+              try {
+                const contract = await this.secureRpc.send<any>(
+                  this.contractClient,
+                  { cmd: ProviderContractPatterns.FIND_ONE },
+                  { providerId: invoice.providerId, contractId: invoice.contractId },
+                  5000,
+                );
+                const customDueDays = Number(contract?.termsParameters?.paymentDueDays);
+                if (Number.isFinite(customDueDays) && customDueDays > 0) {
+                  paymentDueDays = customDueDays;
+                }
+              } catch (contractErr: any) {
+                this.logger.warn(
+                  `[OverdueCheck] Không thể tải điều khoản hợp đồng ${invoice.contractId}, sử dụng mặc định 5 ngày: ${contractErr?.message || contractErr}`,
+                );
+              }
+              contractTermsCache.set(invoice.contractId, paymentDueDays);
+            }
+          }
+
+          const createdAtTime = new Date(invoice.createdAt).getTime();
+          const dueTime = createdAtTime + paymentDueDays * 24 * 60 * 60 * 1000;
+
+          if (now > dueTime) {
+            try {
+              await this.prisma.$transaction(async (tx: any) => {
+                const nextRevision = (invoice.revision || 1) + 1;
+                await tx.invoice.update({
+                  where: { id: invoice.id },
+                  data: {
+                    status: 'OVERDUE',
+                    revision: nextRevision,
+                    updatedAt: new Date(),
+                  },
+                });
+
+                await this.outboxService.publishLocal(tx, {
+                  aggregateType: 'Invoice',
+                  aggregateId: invoice.id,
+                  aggregateRevision: nextRevision,
+                  orderingKey: invoice.contractId || invoice.id,
+                  eventType: BillingEventPatterns.INVOICE_MARKED_OVERDUE,
+                  payload: {
+                    invoiceId: invoice.id,
+                    invoiceNumber: invoice.invoiceNumber,
+                    contractId: invoice.contractId,
+                    providerId: invoice.providerId,
+                    customerId: invoice.customerId,
+                    total: Number(invoice.total),
+                    overdueAt: new Date().toISOString(),
+                    paymentDueDays,
+                  },
+                });
+              });
+
+              totalMarkedOverdue++;
+              this.logger.log(
+                `[OverdueCheck] Hóa đơn ${invoice.invoiceNumber} (${invoice.id}) đã quá hạn (${paymentDueDays} ngày). Chuyển status -> OVERDUE.`,
+              );
+            } catch (updateErr: any) {
+              this.logger.error(
+                `[OverdueCheck] Lỗi cập nhật quá hạn hóa đơn ${invoice.id}: ${updateErr?.message || updateErr}`,
+              );
+            }
+          }
+        }
+
+        cursor = unpaidInvoices[unpaidInvoices.length - 1].id;
+        if (unpaidInvoices.length < BATCH_SIZE) break;
+      }
+
+      if (totalMarkedOverdue > 0) {
+        this.logger.log(
+          `[OverdueCheck] Hoàn tất quét quá hạn: Đã chuyển ${totalMarkedOverdue}/${totalProcessed} hóa đơn sang OVERDUE.`,
+        );
+      }
+    } catch (error: any) {
+      this.logger.error(`[OverdueCheck] Lỗi trong chu kỳ quét quá hạn: ${error?.message || error}`);
+    } finally {
+      this.isCheckingOverdue = false;
     }
   }
 }

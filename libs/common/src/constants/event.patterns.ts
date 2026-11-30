@@ -13,6 +13,7 @@ export class BillingEventPatterns {
   public static readonly INVOICE_CANCELLED = 'billing.invoice_cancelled.v1';
   public static readonly REFUND_REQUESTED = 'billing.refund_requested.v1';
   public static readonly FINE_INVOICE_CREATED = 'billing.fine_invoice_created.v1';
+  public static readonly INVOICE_MARKED_OVERDUE = 'billing.invoice_marked_overdue.v1';
 }
 
 export class ViolationEventPatterns {

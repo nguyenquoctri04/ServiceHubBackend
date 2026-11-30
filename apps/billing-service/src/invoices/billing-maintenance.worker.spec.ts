@@ -175,5 +175,122 @@ describe('BillingMaintenanceWorker', () => {
       }));
     });
   });
+
+  describe('markOverdueInvoices', () => {
+    it('marks invoice as OVERDUE and publishes event when past paymentDueDays from contract', async () => {
+      const pastDate = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000); // 10 days ago
+      const unpaidInvoice = {
+        id: 'inv-overdue-1',
+        invoiceNumber: 'INV-2026-001',
+        contractId: 'ctr-1',
+        providerId: 'prv-1',
+        customerId: 'cus-1',
+        total: 2500000,
+        status: 'UNPAID',
+        revision: 1,
+        createdAt: pastDate,
+      };
+
+      prisma.invoice.findMany.mockResolvedValueOnce([unpaidInvoice]);
+      secureRpc.send.mockResolvedValueOnce({
+        id: 'ctr-1',
+        termsParameters: {
+          paymentDueDays: 7,
+        },
+      });
+
+      await worker.markOverdueInvoices();
+
+      expect(secureRpc.send).toHaveBeenCalledWith(
+        contractClient,
+        { cmd: ProviderContractPatterns.FIND_ONE },
+        { providerId: 'prv-1', contractId: 'ctr-1' },
+        5000,
+      );
+
+      expect(prisma.invoice.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'inv-overdue-1' },
+          data: expect.objectContaining({
+            status: 'OVERDUE',
+            revision: 2,
+          }),
+        }),
+      );
+
+      expect(outboxService.publishLocal).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          aggregateType: 'Invoice',
+          aggregateId: 'inv-overdue-1',
+          aggregateRevision: 2,
+          eventType: BillingEventPatterns.INVOICE_MARKED_OVERDUE,
+          payload: expect.objectContaining({
+            invoiceId: 'inv-overdue-1',
+            invoiceNumber: 'INV-2026-001',
+            paymentDueDays: 7,
+            total: 2500000,
+          }),
+        }),
+      );
+    });
+
+    it('uses fallback 5 days when contract has no termsParameters or RPC fails', async () => {
+      const pastDate = new Date(Date.now() - 6 * 24 * 60 * 60 * 1000); // 6 days ago (over 5 days)
+      const unpaidInvoice = {
+        id: 'inv-fallback-1',
+        invoiceNumber: 'INV-2026-002',
+        contractId: 'ctr-no-terms',
+        providerId: 'prv-1',
+        customerId: 'cus-1',
+        total: 1500000,
+        status: 'UNPAID',
+        revision: 1,
+        createdAt: pastDate,
+      };
+
+      prisma.invoice.findMany.mockResolvedValueOnce([unpaidInvoice]);
+      secureRpc.send.mockRejectedValueOnce(new Error('RPC Timeout'));
+
+      await worker.markOverdueInvoices();
+
+      expect(prisma.invoice.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'inv-fallback-1' },
+          data: expect.objectContaining({
+            status: 'OVERDUE',
+          }),
+        }),
+      );
+    });
+
+    it('does NOT mark invoice OVERDUE when still within payment due period', async () => {
+      const recentDate = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000); // 2 days ago (within 5 days)
+      const freshInvoice = {
+        id: 'inv-fresh-1',
+        invoiceNumber: 'INV-2026-003',
+        contractId: 'ctr-1',
+        providerId: 'prv-1',
+        customerId: 'cus-1',
+        total: 1000000,
+        status: 'UNPAID',
+        revision: 1,
+        createdAt: recentDate,
+      };
+
+      prisma.invoice.findMany.mockResolvedValueOnce([freshInvoice]);
+      secureRpc.send.mockResolvedValueOnce({
+        id: 'ctr-1',
+        termsParameters: {
+          paymentDueDays: 5,
+        },
+      });
+
+      await worker.markOverdueInvoices();
+
+      expect(prisma.invoice.update).not.toHaveBeenCalled();
+      expect(outboxService.publishLocal).not.toHaveBeenCalled();
+    });
+  });
 });
 

@@ -135,6 +135,7 @@ export class ProviderProfileController {
       pendingRequests: contracts.pendingRequests,
       monthlyRevenue: invoices.monthlyRevenue,
       unpaidRevenue: invoices.unpaidRevenue,
+      unpaidInvoicesCount: Number(invoices?.unpaidInvoicesCount || 0),
       violationCount: violationCount.status === 'fulfilled' ? violationCount.value : 0,
       pendingViolationCount: pendingViolationCount.status === 'fulfilled' ? pendingViolationCount.value : 0,
       totalMeters: meters?.totalMeters || 0,

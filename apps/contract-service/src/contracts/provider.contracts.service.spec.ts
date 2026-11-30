@@ -127,6 +127,42 @@ describe('ProviderContractsService', () => {
         service.createContract('provider-1', { customerId: 'customer-1', roomId: 'room-1', services: [] }),
       ).rejects.toThrow(RpcException);
     });
+
+    it('blocks creation when provider has an active restriction', async () => {
+      const prisma = {
+        restriction: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'rest-active-1',
+            providerId: 'provider-1',
+            reason: 'Giấy tờ tuân thủ pháp lý đã hết hạn',
+            scopeType: 'PROVIDER',
+          }),
+        },
+      };
+      const service = createService(prisma);
+
+      await expect(
+        service.createContract('provider-1', { customerId: 'customer-1', services: [] }),
+      ).rejects.toThrow(RpcException);
+    });
+
+    it('blocks sending a contract when provider has an active restriction', async () => {
+      const prisma = {
+        restriction: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'rest-active-2',
+            providerId: 'provider-1',
+            reason: 'Giấy phép kinh doanh đã hết hạn',
+            scopeType: 'PROVIDER',
+          }),
+        },
+      };
+      const service = createService(prisma);
+
+      await expect(
+        service.sendContract('provider-1', 'contract-1'),
+      ).rejects.toThrow(RpcException);
+    });
   });
 
   describe('expirePendingSignatureContracts (P-1)', () => {

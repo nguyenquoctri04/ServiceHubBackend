@@ -19,3 +19,9 @@ export class BillingEventPatterns {
 export class ViolationEventPatterns {
   public static readonly FINE_IMPOSED = 'violation.fine_imposed.v1';
 }
+
+export class ComplianceEventPatterns {
+  public static readonly DOCUMENT_EXPIRING = 'compliance.document_expiring.v1';
+  public static readonly DOCUMENT_EXPIRED = 'compliance.document_expired.v1';
+  public static readonly PROVIDER_LOCKED = 'compliance.provider_locked.v1';
+}

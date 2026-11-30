@@ -2,7 +2,7 @@ import { Injectable, Inject, Logger, OnModuleInit, OnModuleDestroy } from '@nest
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
-import { ContractStatus, Contract, ContractTemplate, Term, Prisma } from '@prisma/client-contract';
+import { ContractStatus, Contract, ContractTemplate, Term, Prisma, RestrictionScopeType } from '@prisma/client-contract';
 import { CatalogPatterns, NotificationPatterns, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, OutboxService, InboxService, ContractEventPatterns, EventEnvelope } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { createHash } from 'node:crypto';
@@ -191,10 +191,39 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Kiểm tra xem Nhà cung cấp có đang bị áp dụng Lệnh hạn chế (Restriction) hay không.
+   * Chặn các hành vi: Tạo mới, cập nhật, hoặc gửi hợp đồng khi đang bị áp dụng chế tài.
+   */
+  private async assertProviderNotRestricted(providerId: string): Promise<void> {
+    if (this.prisma.restriction?.findFirst) {
+      const now = new Date();
+      const activeRestriction = await this.prisma.restriction.findFirst({
+        where: {
+          providerId,
+          isDeleted: false,
+          startAt: { lte: now },
+          OR: [{ endAt: null }, { endAt: { gt: now } }],
+          scopeType: { in: [RestrictionScopeType.PLATFORM, RestrictionScopeType.PROVIDER] },
+        },
+        select: { id: true, reason: true },
+      });
+
+      if (activeRestriction) {
+        throw new RpcException({
+          statusCode: 403,
+          message: `Tài khoản nhà cung cấp đang bị áp dụng lệnh hạn chế: ${activeRestriction.reason}`,
+        });
+      }
+    }
+  }
+
+  /**
    * Creates a new contract with associated services and terms.
    */
   async createContract(providerId: string, dto: CreateContractPayload): Promise<Contract> {
     this.logger.log(`Creating new contract for customer: ${dto.customerId}`);
+    await this.assertProviderNotRestricted(providerId);
+
     await this.checkCustomer(dto.customerId);
 
     if (dto.roomId) {
@@ -315,6 +344,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
    */
   async updateContract(providerId: string, contractId: string, dto: UpdateContractPayload): Promise<ContractWithRelations & { hasChanges?: boolean }> {
     this.logger.log(`Updating contract: ${contractId}`);
+    await this.assertProviderNotRestricted(providerId);
     const existing = await this.prisma.contract.findFirst({
       where: { id: contractId, providerId },
       include: { services: true, terms: { include: { term: true } }, files: true },
@@ -527,9 +557,9 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
 
     const updated = typeof this.prisma.$transaction === 'function'
       ? await this.prisma.$transaction(executeUpdate, {
-          isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
-          timeout: 10000,
-        })
+        isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+        timeout: 10000,
+      })
       : await executeUpdate(this.prisma);
 
     // Khi có thay đổi thực sự: Tự động tạo file PDF snapshot và băm SHA-256 mới
@@ -558,6 +588,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
    */
   async sendContract(providerId: string, contractId: string): Promise<Contract> {
     this.logger.log(`Sending contract: ${contractId}`);
+    await this.assertProviderNotRestricted(providerId);
     const existing = await this.prisma.contract.findFirst({ where: { id: contractId, providerId } });
 
     if (!existing) throw new RpcException({ statusCode: 404, message: 'Contract not found' });

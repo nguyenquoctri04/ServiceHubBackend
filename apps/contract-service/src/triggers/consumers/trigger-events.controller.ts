@@ -1,7 +1,7 @@
 import { Controller, Logger } from '@nestjs/common';
 import { EventPattern, Payload } from '@nestjs/microservices';
 import { TriggerEventsService, EventEnvelope } from './trigger-events.service';
-import { BillingEventPatterns, ContractEventPatterns } from '@app/common/constants/event.patterns';
+import { BillingEventPatterns, ContractEventPatterns, ComplianceEventPatterns } from '@app/common/constants/event.patterns';
 
 @Controller()
 export class TriggerEventsController {
@@ -55,6 +55,18 @@ export class TriggerEventsController {
   async onCatalogBookingCompleted(@Payload() envelope: EventEnvelope<any>) {
     this.logger.debug(`[TriggerEventsController] Received catalog.booking.completed.v1`);
     await this.service.handleServiceCompleted(envelope);
+  }
+
+  @EventPattern(ComplianceEventPatterns.DOCUMENT_EXPIRING)
+  async onComplianceDocumentExpiring(@Payload() envelope: EventEnvelope<any>) {
+    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || ComplianceEventPatterns.DOCUMENT_EXPIRING}`);
+    await this.service.handleComplianceDocumentExpiring(envelope);
+  }
+
+  @EventPattern(ComplianceEventPatterns.DOCUMENT_EXPIRED)
+  async onComplianceDocumentExpired(@Payload() envelope: EventEnvelope<any>) {
+    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || ComplianceEventPatterns.DOCUMENT_EXPIRED}`);
+    await this.service.handleComplianceDocumentExpired(envelope);
   }
 }
 

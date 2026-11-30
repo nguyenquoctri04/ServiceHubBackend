@@ -5,7 +5,7 @@ import { OutboxService } from '@app/common/reliability/outbox.service';
 import { DisputeFreezeService } from '../dispute/dispute-freeze.service';
 import { TriggerExecutionLedgerService } from '../ledger/trigger-execution-ledger.service';
 import { BusinessHoursFilter } from '../scheduler/business-hours.filter';
-import { TriggerExecutionStatus } from '@prisma/client-contract';
+import { TriggerExecutionStatus, ContractStatus, ViolationCaseStatus, ViolationTargetType } from '@prisma/client-contract';
 
 export interface EventEnvelope<T = any> {
   id: string;
@@ -419,6 +419,300 @@ export class TriggerEventsService {
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
     } catch (err: any) {
       this.logger.error(`[handleServiceCompleted] Failed to process event ${envelope.id}: ${err?.message || err}`);
+      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
+      throw err;
+    }
+  }
+
+  /**
+   * Lắng nghe sự kiện giấy tờ pháp lý sắp hết hạn (compliance.document_expiring.v1)
+   * Kích hoạt hoặc lập lịch TRIG_COMPLIANCE_WARN
+   */
+  async handleComplianceDocumentExpiring(
+    envelope: EventEnvelope<{
+      providerId: string;
+      providerName?: string;
+      documentId: string;
+      documentType: string;
+      documentName?: string;
+      documentNumber?: string;
+      expiryDate: string;
+      daysRemaining: number;
+    }>,
+  ) {
+    const consumerName = 'trigger-compliance-expiring-consumer';
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId: envelope.id,
+      eventType: envelope.eventType,
+      producer: envelope.source,
+      orderingKey: envelope.orderingKey,
+    });
+
+    if (!claimed) return;
+
+    const payload = envelope.payload;
+    if (!payload?.providerId) {
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+      return;
+    }
+
+    try {
+      let contract = await this.prisma.contract.findFirst({
+        where: {
+          providerId: payload.providerId,
+          status: { notIn: [ContractStatus.CANCELLED, ContractStatus.TERMINATED] },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, contractNumber: true, revision: true },
+      });
+
+      if (!contract) {
+        contract = await this.prisma.contract.findFirst({
+          where: { providerId: payload.providerId },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, contractNumber: true, revision: true },
+        });
+      }
+
+      if (!contract) {
+        this.logger.warn(`[handleComplianceDocumentExpiring] Không tìm thấy bất kỳ hợp đồng nào cho Provider ${payload.providerId}. Bỏ qua kích hoạt trigger.`);
+        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+        return;
+      }
+
+      const trigger = await this.prisma.triggerDefinition.findUnique({
+        where: { code: 'TRIG_COMPLIANCE_WARN' },
+        include: {
+          versions: {
+            where: { status: 'EFFECTIVE' },
+            orderBy: { version: 'desc' },
+            take: 1,
+          },
+        },
+      });
+
+      if (trigger && trigger.versions.length > 0) {
+        const version = trigger.versions[0];
+        const occurrenceKey = `comp_warn_${payload.documentId}_${new Date().toISOString().slice(0, 10)}`;
+
+        const { execution } = await this.ledger.recordOrGetExecution({
+          triggerVersionId: version.id,
+          triggerCode: trigger.code,
+          contractId: contract.id,
+          occurrenceKey,
+          idempotencyKey: `idemp_comp_warn_${envelope.id}`,
+          inputSnapshot: {
+            providerId: payload.providerId,
+            documentType: payload.documentType,
+            documentName: payload.documentName,
+            documentNumber: payload.documentNumber,
+            expiresAt: payload.expiryDate,
+            daysRemaining: payload.daysRemaining,
+          },
+          nextAttemptAt: new Date(),
+        });
+
+        if (execution.status === TriggerExecutionStatus.SCHEDULED) {
+          await this.prisma.$transaction(async (tx) => {
+            await this.outboxService.publishLocal(tx, {
+              aggregateType: 'Contract',
+              aggregateId: contract.id,
+              aggregateRevision: contract.revision,
+              orderingKey: contract.id,
+              eventType: 'compliance.document_expiring.v1',
+              payload: {
+                contractId: contract.id,
+                contractNumber: contract.contractNumber,
+                providerId: payload.providerId,
+                documentType: payload.documentType,
+                documentNumber: payload.documentNumber,
+                expiresAt: payload.expiryDate,
+                daysRemaining: payload.daysRemaining,
+                warnedAt: new Date().toISOString(),
+                message: `Cảnh báo tuân thủ: Giấy tờ "${payload.documentName || payload.documentType}" (Số: ${payload.documentNumber}) sẽ hết hạn sau ${payload.daysRemaining} ngày. Vui lòng cập nhật gia hạn hồ sơ.`,
+                executionId: execution.id,
+              },
+            });
+
+            await this.ledger.transitionStatus(execution.id, TriggerExecutionStatus.SUCCEEDED, {
+              resultPayload: {
+                providerId: payload.providerId,
+                documentType: payload.documentType,
+                documentNumber: payload.documentNumber,
+                daysRemaining: payload.daysRemaining,
+                warned: true,
+              },
+            });
+          });
+        }
+      }
+
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+    } catch (err: any) {
+      this.logger.error(`[handleComplianceDocumentExpiring] Lỗi xử lý event ${envelope.id}: ${err?.message || err}`);
+      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
+      throw err;
+    }
+  }
+
+  /**
+   * Lắng nghe sự kiện giấy tờ pháp lý đã hết hạn (compliance.document_expired.v1)
+   * Kích hoạt TRIG_COMPLIANCE_LOCK (High Risk -> Human Approval Gate / Violation Case)
+   */
+  async handleComplianceDocumentExpired(
+    envelope: EventEnvelope<{
+      providerId: string;
+      providerName?: string;
+      documentId: string;
+      documentType: string;
+      documentName?: string;
+      documentNumber?: string;
+      expiryDate: string;
+      daysExpired: number;
+    }>,
+  ) {
+    const consumerName = 'trigger-compliance-expired-consumer';
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId: envelope.id,
+      eventType: envelope.eventType,
+      producer: envelope.source,
+      orderingKey: envelope.orderingKey,
+    });
+
+    if (!claimed) return;
+
+    const payload = envelope.payload;
+    if (!payload?.providerId) {
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+      return;
+    }
+
+    try {
+      let contract = await this.prisma.contract.findFirst({
+        where: {
+          providerId: payload.providerId,
+          status: { notIn: [ContractStatus.CANCELLED, ContractStatus.TERMINATED] },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, contractNumber: true, revision: true },
+      });
+
+      if (!contract) {
+        contract = await this.prisma.contract.findFirst({
+          where: { providerId: payload.providerId },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, contractNumber: true, revision: true },
+        });
+      }
+
+      if (!contract) {
+        this.logger.warn(`[handleComplianceDocumentExpired] Không tìm thấy bất kỳ hợp đồng nào cho Provider ${payload.providerId}. Bỏ qua kích hoạt trigger.`);
+        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+        return;
+      }
+
+      const trigger = await this.prisma.triggerDefinition.findUnique({
+        where: { code: 'TRIG_COMPLIANCE_LOCK' },
+        include: {
+          versions: {
+            where: { status: 'EFFECTIVE' },
+            orderBy: { version: 'desc' },
+            take: 1,
+          },
+        },
+      });
+
+      if (trigger && trigger.versions.length > 0) {
+        const version = trigger.versions[0];
+        const occurrenceKey = `comp_lock_${payload.documentId}_${new Date().toISOString().slice(0, 10)}`;
+
+        const { execution } = await this.ledger.recordOrGetExecution({
+          triggerVersionId: version.id,
+          triggerCode: trigger.code,
+          contractId: contract.id,
+          occurrenceKey,
+          idempotencyKey: `idemp_comp_lock_${envelope.id}`,
+          inputSnapshot: {
+            providerId: payload.providerId,
+            documentType: payload.documentType,
+            documentName: payload.documentName,
+            documentNumber: payload.documentNumber,
+            expiredAt: payload.expiryDate,
+            daysExpired: payload.daysExpired,
+          },
+          nextAttemptAt: new Date(),
+        });
+
+        if (execution.status === TriggerExecutionStatus.SCHEDULED) {
+          // Tuân thủ Invariant: Chế tài rủi ro cao yêu cầu Human Gate
+          await this.prisma.$transaction(async (tx) => {
+            await this.ledger.transitionStatus(execution.id, TriggerExecutionStatus.AWAITING_APPROVAL, {
+              resultPayload: {
+                matched: true,
+                requiresApproval: true,
+                reason: `Giấy tờ tuân thủ pháp lý "${payload.documentName || payload.documentType}" đã quá hạn ${payload.daysExpired} ngày.`,
+              },
+            });
+
+            let rule = await tx.violationRule.findFirst({
+              where: { name: 'COMPLIANCE_DOCUMENT_EXPIRED' },
+            });
+            if (!rule) {
+              rule = await tx.violationRule.create({
+                data: {
+                  name: 'COMPLIANCE_DOCUMENT_EXPIRED',
+                  description: 'Giấy tờ tuân thủ pháp lý của Provider hết hiệu lực',
+                  targetType: ViolationTargetType.PROVIDER,
+                  isActive: true,
+                  createdAt: new Date(),
+                  updatedAt: new Date(),
+                },
+              });
+            }
+
+            await tx.violationCase.create({
+              data: {
+                violationRuleId: rule.id,
+                contractId: contract.id,
+                providerId: payload.providerId,
+                reportedBy: payload.providerId,
+                status: ViolationCaseStatus.REPORTED,
+                description: `[Tự động] Đề xuất khóa/hạn chế: Giấy tờ "${payload.documentName || payload.documentType}" (Số: ${payload.documentNumber}) đã hết hạn từ ${payload.expiryDate}`,
+                occurredAt: new Date(),
+                isAutoGenerated: true,
+                triggerExecutionId: execution.id,
+                createdAt: new Date(),
+                updatedAt: new Date(),
+              },
+            });
+
+            await this.outboxService.publishLocal(tx, {
+              aggregateType: 'Contract',
+              aggregateId: contract.id,
+              aggregateRevision: contract.revision,
+              orderingKey: contract.id,
+              eventType: 'compliance.provider_locked.v1',
+              payload: {
+                executionId: execution.id,
+                contractId: contract.id,
+                contractNumber: contract.contractNumber,
+                providerId: payload.providerId,
+                documentType: payload.documentType,
+                documentNumber: payload.documentNumber,
+                expiredAt: payload.expiryDate,
+                daysExpired: payload.daysExpired,
+                message: `Đã phát hiện giấy tờ pháp lý "${payload.documentName || payload.documentType}" hết hạn. Đã tạo vụ việc vi phạm để Admin duyệt khóa quyền.`,
+              },
+            });
+          });
+        }
+      }
+
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+    } catch (err: any) {
+      this.logger.error(`[handleComplianceDocumentExpired] Lỗi xử lý event ${envelope.id}: ${err?.message || err}`);
       await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
       throw err;
     }

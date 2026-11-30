@@ -91,6 +91,33 @@ describe('GeminiProviderService', () => {
       const slotAgain = await service.acquireRateLimitSlot();
       expect(slotAgain).toBe(true);
     });
+
+    it('should acquire Redis slot atomically with TTL and fall back to in-memory if Redis eval throws', async () => {
+      const mockEval = jest.fn().mockResolvedValueOnce(1).mockRejectedValueOnce(new Error('Redis down'));
+      (service as any).redisClient = {
+        status: 'ready',
+        eval: mockEval,
+        quit: jest.fn().mockResolvedValue(undefined),
+      };
+
+      const redisAllowed = await service.acquireRateLimitSlot();
+      expect(redisAllowed).toBe(true);
+      expect(mockEval).toHaveBeenCalledWith(
+        expect.stringContaining('EXPIRE'),
+        2,
+        'sh:ai:semaphore:slots',
+        'sh:ai:ratelimit:bucket',
+        expect.any(String),
+        '60000',
+        '2',
+        '10',
+        '30',
+        expect.any(String),
+      );
+
+      const fallbackAllowed = await service.acquireRateLimitSlot();
+      expect(fallbackAllowed).toBe(true);
+    });
   });
 
   describe('generateInsight', () => {

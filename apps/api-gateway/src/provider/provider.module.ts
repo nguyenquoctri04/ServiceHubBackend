@@ -7,6 +7,7 @@ import { ProviderContractModule } from './contract/provider-contract.module';
 import { ProviderNotificationModule } from './notification/provider-notification.module';
 import { ProviderProfileModule } from './profile/provider-profile.module';
 import { ProviderInsightsModule } from './insights/provider-insights.module';
+import { ProviderSearchModule } from './search/provider-search.module';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { ProviderInsightsModule } from './insights/provider-insights.module';
     ProviderNotificationModule,
     ProviderProfileModule,
     ProviderInsightsModule,
+    ProviderSearchModule,
   ],
   providers: [ProviderCacheService, ProviderBffService],
 })

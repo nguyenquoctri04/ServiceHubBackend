@@ -12,6 +12,11 @@ export class ViolationsController {
     return this.service.findByProvider(data.providerId, data.actorId, data.status, data.contractIds);
   }
 
+  @MessagePattern({ cmd: ProviderContractPatterns.VIOLATIONS_SEARCH })
+  async searchViolations(@Payload() data: { providerId: string; query: string; limit?: number; actorId?: string }) {
+    return this.service.searchByProvider(data.providerId, data.query, data.limit, data.actorId);
+  }
+
   @MessagePattern({ cmd: ProviderContractPatterns.VIOLATIONS_COUNT })
   async countViolations(@Payload() data: { providerId: string, status?: string, type?: string, actorId?: string }) {
     return this.service.countByProvider(data.providerId, data.status, data.type, data.actorId);

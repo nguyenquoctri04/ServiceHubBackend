@@ -512,8 +512,8 @@ export class ProviderInsightsService implements OnModuleDestroy {
         if (raw) {
           return JSON.parse(raw);
         }
-      } catch (err) {
-        this.logger.warn(`Redis get cache error: ${err.message}`);
+      } catch (err: any) {
+        this.logger.warn(`Redis get cache error: ${err?.message || err}`);
       }
     }
 
@@ -530,8 +530,8 @@ export class ProviderInsightsService implements OnModuleDestroy {
       try {
         await this.redisClient.setex(key, CACHE_TTL_SECONDS, JSON.stringify(data));
         return;
-      } catch (err) {
-        this.logger.warn(`Redis set cache error: ${err.message}`);
+      } catch (err: any) {
+        this.logger.warn(`Redis set cache error: ${err?.message || err}`);
       }
     }
 

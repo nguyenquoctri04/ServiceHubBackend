@@ -168,7 +168,7 @@ export class InvoicesService {
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
     const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
 
-    const [monthlyInvoices, unpaidInvoices] = await Promise.all([
+    const [monthlyInvoices, unpaidInvoices, allTimeInvoices, allTimePaidInvoices, revenueSummary] = await Promise.all([
       this.prisma.invoice.aggregate({
         where: {
           providerId,
@@ -178,6 +178,7 @@ export class InvoicesService {
           },
         },
         _sum: { total: true },
+        _count: { id: true },
       }),
       this.prisma.invoice.aggregate({
         where: {
@@ -185,7 +186,19 @@ export class InvoicesService {
           status: { in: ['UNPAID', 'OVERDUE'] },
         },
         _sum: { total: true },
+        _count: { id: true },
       }),
+      this.prisma.invoice.aggregate({
+        where: { providerId },
+        _sum: { total: true },
+        _count: { id: true },
+      }),
+      this.prisma.invoice.aggregate({
+        where: { providerId, status: 'PAID' },
+        _sum: { total: true },
+        _count: { id: true },
+      }),
+      this.getRevenueSummary(providerId).catch(() => null),
     ]);
 
     let monthlyRevenue = Number(monthlyInvoices._sum.total ?? 0);
@@ -209,9 +222,27 @@ export class InvoicesService {
       }
     }
 
+    const unpaidRevenue = Number(unpaidInvoices._sum.total ?? 0);
+    const allTimeInvoiceTotal = Number(allTimeInvoices._sum.total ?? 0);
+    const allTimePaidInvoiceTotal = Number(allTimePaidInvoices._sum.total ?? 0);
+    const ledgerCollected = Number(revenueSummary?.totalCollected ?? 0);
+
+    const allTimePaidRevenue = Math.max(allTimePaidInvoiceTotal, ledgerCollected);
+    const allTimeRevenue = Math.max(allTimeInvoiceTotal, allTimePaidRevenue + unpaidRevenue);
+
     return {
       monthlyRevenue,
-      unpaidRevenue: Number(unpaidInvoices._sum.total ?? 0),
+      unpaidRevenue,
+      allTimeRevenue,
+      allTimePaidRevenue,
+      totalInvoicesCount: allTimeInvoices._count.id ?? 0,
+      paidInvoicesCount: allTimePaidInvoices._count.id ?? 0,
+      unpaidInvoicesCount: unpaidInvoices._count.id ?? 0,
+      totalCollected: revenueSummary?.totalCollected ?? allTimePaidRevenue,
+      totalSent: revenueSummary?.totalSent ?? 0,
+      availableBalance:
+        revenueSummary?.availableBalance ?? Math.max(0, allTimePaidRevenue - (revenueSummary?.totalSent ?? 0)),
+      pendingPayout: revenueSummary?.pendingPayout ?? 0,
     };
   }
 

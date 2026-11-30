@@ -307,11 +307,14 @@ export class MetersService {
         status: 'VALID',
       },
       distinct: ['roomId', 'meterId'],
-      select: { id: true },
+      select: { id: true, roomId: true },
     });
 
     const recordedMeters = totalMeters > 0 ? Math.min(readings.length, totalMeters) : readings.length;
+    const recordedRoomIds = Array.from(
+      new Set(readings.map((r) => r.roomId).filter(Boolean)),
+    ) as string[];
 
-    return { totalMeters, recordedMeters };
+    return { totalMeters, recordedMeters, recordedRoomIds };
   }
 }

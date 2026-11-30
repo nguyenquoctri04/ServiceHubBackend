@@ -3,8 +3,11 @@ import { ClientProxy } from '@nestjs/microservices';
 import { ProviderIdentityPatterns } from '@app/common';
 import { GatewayProxyService } from '../proxy/gateway-proxy.service';
 
+export type ProviderWorkspaceType = 'PROPERTY_MANAGER' | 'EXTERNAL_SERVICE';
+
 interface CacheEntry {
   providerId: string;
+  providerType?: ProviderWorkspaceType;
   expiresAt: number;
 }
 
@@ -14,6 +17,8 @@ interface ActiveProviderUser {
 }
 
 const TTL_MS = 5 * 60 * 1000;
+const IDENTITY_RPC_TIMEOUT_MS = 2500;
+const MAX_CACHE_ENTRIES = 1000;
 
 @Injectable()
 export class ProviderCacheService {
@@ -25,6 +30,13 @@ export class ProviderCacheService {
   ) {}
 
   async resolveActiveProvider(user: ActiveProviderUser): Promise<string> {
+    const { providerId } = await this.resolveActiveProviderContext(user);
+    return providerId;
+  }
+
+  async resolveActiveProviderContext(
+    user: ActiveProviderUser,
+  ): Promise<{ providerId: string; providerType?: ProviderWorkspaceType }> {
     const { id: identityId, providerId } = user;
     if (!providerId) {
       throw new ForbiddenException('Chưa chọn không gian làm việc nhà cung cấp.');
@@ -34,17 +46,34 @@ export class ProviderCacheService {
     const now = Date.now();
     const cached = this.cache.get(cacheKey);
     if (cached && cached.expiresAt > now) {
-      return cached.providerId;
+      return { providerId: cached.providerId, providerType: cached.providerType };
     }
     const provider = await this.proxy.send(
       this.identityClient,
       { cmd: ProviderIdentityPatterns.GET_BY_ID_FOR_IDENTITY },
       { identityId, providerId },
+      undefined,
+      IDENTITY_RPC_TIMEOUT_MS,
     );
     if (provider?.id !== providerId) {
       throw new ForbiddenException('Không có quyền truy cập không gian làm việc nhà cung cấp này.');
     }
-    this.cache.set(cacheKey, { providerId, expiresAt: now + TTL_MS });
-    return providerId;
+    const providerType =
+      provider?.providerType === 'PROPERTY_MANAGER' || provider?.providerType === 'EXTERNAL_SERVICE'
+        ? (provider.providerType as ProviderWorkspaceType)
+        : undefined;
+    if (!this.cache.has(cacheKey) && this.cache.size >= MAX_CACHE_ENTRIES) {
+      for (const [k, entry] of this.cache.entries()) {
+        if (entry.expiresAt <= now) {
+          this.cache.delete(k);
+        }
+      }
+      if (this.cache.size >= MAX_CACHE_ENTRIES) {
+        const oldestKey = this.cache.keys().next().value;
+        if (oldestKey) this.cache.delete(oldestKey);
+      }
+    }
+    this.cache.set(cacheKey, { providerId, providerType, expiresAt: now + TTL_MS });
+    return { providerId, providerType };
   }
 }

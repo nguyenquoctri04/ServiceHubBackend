@@ -49,6 +49,11 @@ export class ProviderContractsController {
     return this.providerContractsService.findContracts(payload);
   }
 
+  @MessagePattern({ cmd: ProviderContractPatterns.SEARCH })
+  async searchContracts(@Payload() payload: { providerId: string; query: string; limit?: number }) {
+    return this.providerContractsService.searchContracts(payload);
+  }
+
   @MessagePattern({ cmd: ProviderContractPatterns.CUSTOMERS_BLOCK })
   async blockCustomer(@Payload() payload: { providerId: string; customerId: string; reason: string; blockBy: string; contractId?: string }) {
     return this.providerContractsService.blockCustomer(payload);

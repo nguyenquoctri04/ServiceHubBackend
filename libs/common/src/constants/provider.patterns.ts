@@ -6,6 +6,7 @@ export class ProviderContractPatterns {
   public static readonly REVOKE = 'contracts.revoke';
   public static readonly CANCEL = 'contracts.cancel';
   public static readonly FIND = 'contracts.find';
+  public static readonly SEARCH = 'contracts.search';
   public static readonly FIND_ONE = 'contracts.findOne';
   public static readonly FIND_BY_IDS = 'contracts.findByIds';
   public static readonly FIND_ACTIVE_BY_ROOM_IDS = 'contracts.findActiveByRoomIds';
@@ -15,6 +16,7 @@ export class ProviderContractPatterns {
   public static readonly TEMPLATES_FIND_ONE = 'contracts.templates.findOne';
   public static readonly TERMS_FIND = 'contracts.terms.find';
   public static readonly VIOLATIONS_FIND = 'contracts.violations.find';
+  public static readonly VIOLATIONS_SEARCH = 'contracts.violations.search';
   public static readonly CUSTOMERS_FIND = 'contracts.customers.find';
   public static readonly CUSTOMERS_BLOCK = 'provider.customers.block';
   public static readonly RESTRICTIONS_FIND = 'contracts.restrictions.find';

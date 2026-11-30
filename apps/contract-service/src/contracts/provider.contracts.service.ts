@@ -1081,19 +1081,26 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Enriches an entire page with bounded, provider-scoped RPC calls. */
-  private async enrichContractsData(contracts: ContractWithRelations[]): Promise<EnrichedContract[]> {
+  private async enrichContractsData(
+    contracts: ContractWithRelations[],
+    preloadedIdentities?: any[],
+  ): Promise<EnrichedContract[]> {
     if (contracts.length === 0) return [];
 
     const providerId = contracts[0].providerId;
     const customerIds = [...new Set(contracts.map((contract) => contract.customerId))];
     const roomIds = [...new Set(contracts.flatMap((contract) => contract.roomId ? [contract.roomId] : []))];
     const priceIds = [...new Set(contracts.flatMap((contract) => contract.services.map((service) => service.servicePriceId)))];
-    const [identities, rooms, prices] = await Promise.all([
-      customerIds.length > 0
+
+    const preloadedMap = new Map((preloadedIdentities || []).map((id: any) => [id.id, id]));
+    const missingCustomerIds = customerIds.filter((id) => !preloadedMap.has(id));
+
+    const [fetchedIdentities, rooms, prices] = await Promise.all([
+      missingCustomerIds.length > 0
         ? this.secureRpc.send<any[]>(
           this.identityClient,
           { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
-          { identityIds: customerIds },
+          { identityIds: missingCustomerIds },
         ).catch(() => [])
         : [],
       roomIds.length > 0
@@ -1111,7 +1118,10 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         ).catch(() => [])
         : [],
     ]);
-    const identitiesById = new Map((identities || []).map((identity) => [identity.id, identity] as const));
+    const identitiesById = new Map<string, any>([
+      ...preloadedMap.entries(),
+      ...(fetchedIdentities || []).map((identity: any) => [identity.id, identity] as const),
+    ]);
     const roomsById = new Map((rooms || []).map((room) => [room.id, room] as const));
     const pricesById = new Map((prices || []).map((price) => [price.id, price] as const));
 
@@ -1157,6 +1167,143 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     });
 
     return this.enrichContractsData(contracts);
+  }
+
+  /**
+   * Lightweight provider-scoped search across all contracts (not capped to recent N rows).
+   */
+  async searchContracts(payload: { providerId: string; query: string; limit?: number }) {
+    const providerId = payload.providerId;
+    const rawQuery = (payload.query || '').trim();
+    const boundedLimit = Math.min(Math.max(Number(payload.limit) || 10, 1), 20);
+
+    if (!rawQuery) {
+      return this.prisma.contract.findMany({
+        where: { providerId },
+        orderBy: { createdAt: 'desc' },
+        take: boundedLimit,
+        include: {
+          services: true,
+          terms: { include: { term: true } },
+        },
+      });
+    }
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawQuery);
+
+    const directMatches = await this.prisma.contract.findMany({
+      where: {
+        providerId,
+        OR: [
+          { contractNumber: { contains: rawQuery, mode: 'insensitive' } },
+          ...(isUuid ? [{ id: rawQuery }] : []),
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      take: boundedLimit,
+      include: {
+        services: true,
+        terms: { include: { term: true } },
+      },
+    });
+
+    const combinedMap = new Map(directMatches.map((c) => [c.id, c]));
+
+    // Collect customer IDs for direct matches or, if room for more matches, search provider customers by name/phone/email
+    let preloadedIdentities: CustomerIdentity[] = [];
+    if (combinedMap.size < boundedLimit && rawQuery.length >= 2) {
+      const distinctCustomers = await this.prisma.contract.findMany({
+        where: { providerId },
+        distinct: ['customerId'],
+        orderBy: { createdAt: 'desc' },
+        take: 150,
+        select: { customerId: true },
+      });
+      const candidateCustomerIds = [
+        ...new Set([
+          ...directMatches.map((c) => c.customerId),
+          ...distinctCustomers.map((c) => c.customerId),
+        ].filter(Boolean)),
+      ];
+
+      if (candidateCustomerIds.length > 0) {
+        const chunks: string[][] = [];
+        for (let i = 0; i < candidateCustomerIds.length; i += 100) {
+          chunks.push(candidateCustomerIds.slice(i, i + 100));
+        }
+        const batchResults = await Promise.all(
+          chunks.map((chunk) =>
+            this.secureRpc
+              .send<CustomerIdentity[]>(
+                this.identityClient,
+                { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
+                { identityIds: chunk },
+                5000,
+              )
+              .catch(() => []),
+          ),
+        );
+        preloadedIdentities = batchResults.flat();
+        const identities = preloadedIdentities;
+
+        const normalizeVn = (s: string) =>
+          s
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/đ/g, 'd')
+            .replace(/Đ/g, 'D')
+            .toLowerCase();
+
+        const normalizedQuery = normalizeVn(rawQuery);
+        const matchedCustomerIds = identities
+          .filter((id) => {
+            const normName = normalizeVn(id.fullName || '');
+            const normPhone = normalizeVn(id.phone || '');
+            const normEmail = normalizeVn(id.email || '');
+
+            const nameWords = normName.split(/\s+/).filter(Boolean);
+            const matchesWords =
+              nameWords.length >= 2 &&
+              (normalizedQuery.includes(nameWords.slice(-2).join(' ')) ||
+                normalizedQuery.includes(nameWords.slice(1).join(' ')));
+
+            const matchesName =
+              normName.length >= 2 &&
+              (normName.includes(normalizedQuery) ||
+                normalizedQuery.includes(normName) ||
+                matchesWords ||
+                (normName.length >= 4 && normalizedQuery.includes(normName.slice(1))));
+
+            const matchesPhone =
+              normPhone.length >= 4 &&
+              (normPhone.includes(normalizedQuery) || normalizedQuery.includes(normPhone));
+
+            const matchesEmail =
+              normEmail.length >= 4 &&
+              (normEmail.includes(normalizedQuery) || normalizedQuery.includes(normEmail));
+
+            return matchesName || matchesPhone || matchesEmail;
+          })
+          .map((id) => id.id);
+
+        if (matchedCustomerIds.length > 0) {
+          const customerContracts = await this.prisma.contract.findMany({
+            where: { providerId, customerId: { in: matchedCustomerIds } },
+            orderBy: { createdAt: 'desc' },
+            take: boundedLimit,
+            include: {
+              services: true,
+              terms: { include: { term: true } },
+            },
+          });
+          for (const c of customerContracts) {
+            if (!combinedMap.has(c.id)) combinedMap.set(c.id, c);
+          }
+        }
+      }
+    }
+
+    const contractsToEnrich = [...combinedMap.values()].slice(0, boundedLimit) as ContractWithRelations[];
+    return this.enrichContractsData(contractsToEnrich, preloadedIdentities);
   }
 
   /**
@@ -1506,20 +1653,37 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       _count: { id: true },
     });
 
-    let active = 0, pending = 0, churn = 0;
+    const counts: Record<string, number> = {
+      DRAFT: 0,
+      PENDING_SIGNATURE: 0,
+      PENDING_PAYMENT: 0,
+      ACTIVE: 0,
+      EXPIRED: 0,
+      TERMINATED: 0,
+      CANCELLED: 0,
+    };
     stats.forEach((s) => {
-      if (s.status === 'ACTIVE') active += s._count.id;
-      if (s.status === 'PENDING_SIGNATURE' || s.status === 'DRAFT' || s.status === 'PENDING_PAYMENT') pending += s._count.id;
-      if (s.status === 'EXPIRED' || s.status === 'TERMINATED' || s.status === 'CANCELLED') churn += s._count.id;
+      counts[s.status] = s._count.id;
     });
 
+    const active = counts.ACTIVE;
+    const pending = counts.PENDING_SIGNATURE + counts.DRAFT + counts.PENDING_PAYMENT;
+    const churn = counts.EXPIRED + counts.TERMINATED + counts.CANCELLED;
     const total = active + pending + churn;
-    if (total === 0) return { active: 0, pending: 0, churn: 0 };
 
     return {
-      active: Math.round((active / total) * 100),
-      pending: Math.round((pending / total) * 100),
-      churn: Math.round((churn / total) * 100),
+      active: total > 0 ? Math.round((active / total) * 100) : 0,
+      pending: total > 0 ? Math.round((pending / total) * 100) : 0,
+      churn: total > 0 ? Math.round((churn / total) * 100) : 0,
+      counts,
+      totalCount: total,
+      DRAFT: counts.DRAFT,
+      PENDING_SIGNATURE: counts.PENDING_SIGNATURE,
+      PENDING_PAYMENT: counts.PENDING_PAYMENT,
+      ACTIVE: counts.ACTIVE,
+      EXPIRED: counts.EXPIRED,
+      TERMINATED: counts.TERMINATED,
+      CANCELLED: counts.CANCELLED,
     };
   }
 
@@ -1538,14 +1702,13 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         },
       },
       orderBy: { endDate: 'asc' },
-      select: {
-        id: true,
-        contractNumber: true,
-        endDate: true,
-        roomId: true,
+      include: {
+        services: true,
+        terms: { include: { term: true } },
       },
+      take: 10,
     });
-    return expiring;
+    return this.enrichContractsData(expiring as any);
   }
 
   async getRecentContracts(providerId: string) {

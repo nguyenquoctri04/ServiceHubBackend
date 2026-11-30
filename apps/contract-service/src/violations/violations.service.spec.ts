@@ -511,4 +511,36 @@ describe('ViolationsService.findByProvider', () => {
       expect(againstMe).toBe(1);
     });
   });
+
+  describe('searchByProvider', () => {
+    it('returns recent violations when query is empty instead of returning empty array', async () => {
+      const mockCases = [
+        {
+          id: 'case-1',
+          status: 'REPORTED',
+          description: 'Hát karaoke quá 23h',
+          occurredAt: new Date('2026-11-20T23:30:00Z'),
+          contract: { contractNumber: 'HD-001', customerId: 'cust-1', roomId: 'r-1' },
+          violationRule: { name: 'NOISE_DISTURBANCE' },
+          actions: [],
+        },
+      ];
+      const prisma = {
+        violationCase: {
+          findMany: jest.fn().mockResolvedValue(mockCases),
+        },
+      };
+      const service = new ViolationsService(prisma as any, {} as any, {} as any, {} as any);
+
+      const results = await service.searchByProvider('provider-1', '');
+      expect(results).toHaveLength(1);
+      expect(prisma.violationCase.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { providerId: 'provider-1' },
+          orderBy: { occurredAt: 'desc' },
+          take: 10,
+        }),
+      );
+    });
+  });
 });

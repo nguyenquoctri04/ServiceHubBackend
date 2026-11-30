@@ -15,6 +15,6 @@ import { ProviderBffService } from '../provider-bff.service';
     ProviderCacheService,
     ProviderBffService,
   ],
-  exports: [ProviderInsightsService],
+  exports: [ProviderInsightsService, GeminiProviderService],
 })
 export class ProviderInsightsModule {}

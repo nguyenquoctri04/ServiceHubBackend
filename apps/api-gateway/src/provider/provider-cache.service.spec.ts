@@ -26,6 +26,8 @@ describe('ProviderCacheService', () => {
       identityClient,
       { cmd: ProviderIdentityPatterns.GET_BY_ID_FOR_IDENTITY },
       { identityId: 'identity-1', providerId: 'provider-b' },
+      undefined,
+      2500,
     );
   });
 

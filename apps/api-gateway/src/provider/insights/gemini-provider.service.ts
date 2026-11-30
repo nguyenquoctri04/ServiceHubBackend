@@ -14,6 +14,34 @@ export interface ModelCallResult {
   latencyMs: number;
 }
 
+const GLOBAL_ACQUIRE_LUA_SCRIPT = `
+local semKey = KEYS[1]
+local bucketKey = KEYS[2]
+local now = tonumber(ARGV[1])
+local windowMs = tonumber(ARGV[2])
+local maxConcurrent = tonumber(ARGV[3])
+local maxRpm = tonumber(ARGV[4])
+local semTtlSec = tonumber(ARGV[5])
+local member = ARGV[6]
+
+local currentSlots = tonumber(redis.call('GET', semKey) or '0')
+if currentSlots >= maxConcurrent then
+  return 0
+end
+
+redis.call('ZREMRANGEBYSCORE', bucketKey, 0, now - windowMs)
+local count = redis.call('ZCARD', bucketKey)
+if count >= maxRpm then
+  return 0
+end
+
+local nextSlots = redis.call('INCR', semKey)
+redis.call('EXPIRE', semKey, semTtlSec)
+redis.call('ZADD', bucketKey, now, member)
+redis.call('EXPIRE', bucketKey, 120)
+return 1
+`;
+
 @Injectable()
 export class GeminiProviderService implements OnModuleDestroy {
   private readonly logger = new Logger(GeminiProviderService.name);
@@ -34,6 +62,7 @@ export class GeminiProviderService implements OnModuleDestroy {
   private lastFailureTime = 0;
   private readonly circuitResetTimeoutMs = 60000; // 60s
   private readonly maxConsecutiveFailures = 3;
+  private isDestroyed = false;
 
   constructor(private readonly configService: ConfigService) {
     this.apiKey = this.configService.get<string>('GEMINI_API_KEY') || process.env.GEMINI_API_KEY || '';
@@ -59,10 +88,15 @@ export class GeminiProviderService implements OnModuleDestroy {
         lazyConnect: true,
         maxRetriesPerRequest: 1,
         connectTimeout: 2000,
+        retryStrategy: (times: number) => (this.isDestroyed ? null : Math.min(times * 2000, 30000)),
+      });
+      this.redisClient.on('error', () => {
+        // Prevent unhandled error event; retryStrategy handles reconnects automatically
       });
       this.redisClient.connect().catch(() => {
-        this.logger.warn('Redis connection failed; using in-memory semaphore & rate limiter fallback.');
-        this.redisClient = null;
+        this.logger.warn(
+          'Redis initial connect failed; using in-memory semaphore & rate limiter fallback until Redis recovers.',
+        );
       });
     } catch {
       this.redisClient = null;
@@ -89,25 +123,22 @@ export class GeminiProviderService implements OnModuleDestroy {
     if (this.redisClient && this.redisClient.status === 'ready') {
       try {
         const semaphoreKey = 'sh:ai:semaphore:slots';
-        const currentSlots = await this.redisClient.incr(semaphoreKey);
-        if (currentSlots > 2) {
-          await this.redisClient.decr(semaphoreKey);
-          return false;
-        }
-
         const bucketKey = 'sh:ai:ratelimit:bucket';
-        const minuteAgo = now - 60000;
-        await this.redisClient.zremrangebyscore(bucketKey, 0, minuteAgo);
-        const count = await this.redisClient.zcard(bucketKey);
-        if (count >= 10) {
-          await this.redisClient.decr(semaphoreKey);
-          return false;
-        }
-        await this.redisClient.zadd(bucketKey, now, `${now}-${Math.random()}`);
-        await this.redisClient.expire(bucketKey, 120);
-        return true;
-      } catch (err) {
-        this.logger.warn(`Redis rate limit check failed, falling back to in-memory: ${err.message}`);
+        const allowed = await this.redisClient.eval(
+          GLOBAL_ACQUIRE_LUA_SCRIPT,
+          2,
+          semaphoreKey,
+          bucketKey,
+          String(now),
+          '60000',
+          '2',
+          '10',
+          '30',
+          `${now}-${Math.random()}`,
+        );
+        return Number(allowed) === 1;
+      } catch (err: any) {
+        this.logger.warn(`Redis rate limit check failed, falling back to in-memory: ${err?.message || err}`);
       }
     }
 
@@ -136,12 +167,31 @@ export class GeminiProviderService implements OnModuleDestroy {
           await this.redisClient.set(semaphoreKey, 0);
         }
         return;
-      } catch (err) {
-        this.logger.warn(`Redis release slot failed: ${err.message}`);
+      } catch (err: any) {
+        this.logger.warn(`Redis release slot failed: ${err?.message || err}`);
       }
     }
     if (this.inMemoryActiveCalls > 0) {
       this.inMemoryActiveCalls--;
+    }
+  }
+
+  /**
+   * Record an additional outgoing HTTP request to Gemini (e.g. multi-turn tool calling)
+   * into the rate limit token bucket so Google's RPM limit is accurately mirrored.
+   */
+  async recordAdditionalRpmCall(): Promise<void> {
+    const now = Date.now();
+    if (this.redisClient && this.redisClient.status === 'ready') {
+      try {
+        const bucketKey = 'sh:ai:ratelimit:bucket';
+        await this.redisClient.zadd(bucketKey, now, `${now}-${Math.random()}`);
+        await this.redisClient.expire(bucketKey, 120);
+      } catch (err: any) {
+        this.logger.warn(`Redis record additional RPM call failed: ${err.message}`);
+      }
+    } else {
+      this.inMemoryTokenTimestamps.push(now);
     }
   }
 
@@ -214,8 +264,8 @@ export class GeminiProviderService implements OnModuleDestroy {
 
       this.recordFailure();
       return null;
-    } catch (error) {
-      this.logger.error(`Error during Gemini insight generation: ${error.message}`);
+    } catch (error: any) {
+      this.logger.error(`Error during Gemini insight generation: ${error?.message || error}`);
       this.recordFailure();
       return null;
     } finally {
@@ -263,7 +313,7 @@ export class GeminiProviderService implements OnModuleDestroy {
     modelName: string,
     snapshot: ProviderInsightSnapshot,
   ): Promise<ProviderInsight | null> {
-    const url = `${this.baseUrl}/${modelName}:generateContent?key=${this.apiKey}`;
+    const url = `${this.baseUrl}/${modelName}:generateContent`;
     const systemInstructionText = this.buildSystemInstruction();
     const prompt = this.buildUserPrompt(snapshot);
 
@@ -340,7 +390,11 @@ export class GeminiProviderService implements OnModuleDestroy {
       this.logger.debug(
         `[GEMINI_API_POST] Model: ${modelName}, PromptChars: ${prompt.length}, Temperature: 0.45`,
       );
-      const response = await this.httpClient.post(url, requestBody);
+      const response = await this.httpClient.post(url, requestBody, {
+        headers: {
+          'x-goog-api-key': this.apiKey,
+        },
+      });
       const candidates = response.data?.candidates;
       if (!candidates || candidates.length === 0) {
         this.logger.warn(`[GEMINI_NO_CANDIDATES] Model: ${modelName} returned 0 candidates.`);
@@ -527,11 +581,10 @@ TUYỆT ĐỐI KHÔNG ĐỌC LẠI CÁC SỐ LIỆU ĐÓ NHƯ BẢN THỐNG KÊ 
 YÊU CẦU ĐẶC BIỆT CHO ĐOẠN TÓM TẮT (summary):
 1. Viết từ 2 đến 4 câu đĩnh đạc như một Giám đốc Vận hành (COO) báo cáo chiến lược cho Ban Giám Đốc.
 2. Bắt đầu TRỰC DIỆN bằng chẩn đoán nguyên nhân cốt lõi (Root Cause) và rủi ro liên miền:
-   ${
-     isExternal
-       ? '- Đối với Dịch vụ Tiện ích: Phân tích áp lực kép giữa uy tín thương hiệu (khiếu nại SLA) và nguy cơ đứt gãy dòng tiền mua vật tư do nợ cước tồn đọng, cùng cơ hội giữ chân khách hàng định kỳ (retention). Tuyệt đối KHÔNG nhắc đến phòng trống hay công tơ điện nước.'
-       : '- Đối với Cơ sở Lưu trú: Chỉ rõ sự tắc nghẽn thanh khoản (doanh số nằm trên giấy do phần lớn là nợ cước) và nguyên nhân hụt doanh thu là do phòng trống chưa khai thác chứ không phải do khách bỏ đi (churn = 0%). Cảnh báo đặc biệt về hợp đồng P.202 sắp hết hạn đang có vi phạm nội quy -> TUYỆT ĐỐI KHÔNG GIA HẠN TỰ ĐỘNG mà phải tái đàm phán tăng cọc siết kỷ luật hoặc chuẩn bị thu hồi phòng.'
-   }
+   ${isExternal
+        ? '- Đối với Dịch vụ Tiện ích: Phân tích áp lực kép giữa uy tín thương hiệu (khiếu nại SLA) và nguy cơ đứt gãy dòng tiền mua vật tư do nợ cước tồn đọng, cùng cơ hội giữ chân khách hàng định kỳ (retention). Tuyệt đối KHÔNG nhắc đến phòng trống hay công tơ điện nước.'
+        : '- Đối với Cơ sở Lưu trú: Chỉ rõ sự tắc nghẽn thanh khoản (doanh số nằm trên giấy do phần lớn là nợ cước) và nguyên nhân hụt doanh thu là do phòng trống chưa khai thác chứ không phải do khách bỏ đi (churn = 0%). Cảnh báo đặc biệt về hợp đồng P.202 sắp hết hạn đang có vi phạm nội quy -> TUYỆT ĐỐI KHÔNG GIA HẠN TỰ ĐỘNG mà phải tái đàm phán tăng cọc siết kỷ luật hoặc chuẩn bị thu hồi phòng.'
+      }
 3. Đề xuất giải pháp chiến lược: Tái cấu trúc chính sách cọc & đóng gói combo tiện ích từ Catalog để kích cầu thay vì hạ giá niêm yết.
 
 YÊU CẦU CHO CÁC BIẾN ĐỘNG (revenueDrivers):
@@ -546,12 +599,12 @@ ${JSON.stringify(snapshot, null, 2)}
 </snapshot>`;
   }
 
-  private recordSuccess(): void {
+  recordSuccess(): void {
     this.consecutiveFailures = 0;
     this.circuitState = 'CLOSED';
   }
 
-  private recordFailure(): void {
+  recordFailure(): void {
     this.consecutiveFailures++;
     this.lastFailureTime = Date.now();
     if (this.consecutiveFailures >= this.maxConsecutiveFailures || this.circuitState === 'HALF_OPEN') {
@@ -563,11 +616,16 @@ ${JSON.stringify(snapshot, null, 2)}
   }
 
   async onModuleDestroy() {
+    this.isDestroyed = true;
     if (this.redisClient) {
       try {
-        await this.redisClient.quit();
+        if (this.redisClient.status === 'ready') {
+          await this.redisClient.quit();
+        } else {
+          this.redisClient.disconnect(false);
+        }
       } catch {
-        this.redisClient.disconnect();
+        this.redisClient.disconnect(false);
       }
     }
   }

@@ -1,7 +1,7 @@
-import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Inject } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Inject, Optional } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
-import { ComplianceEventPatterns } from '@app/common';
+import { ComplianceEventPatterns, RedisService, tryAcquireRedisLock, releaseRedisLock } from '@app/common';
 
 export interface ExpiryScanResult {
   scanned: number;
@@ -12,6 +12,7 @@ export interface ExpiryScanResult {
 @Injectable()
 export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(LegalDocumentExpiryWorker.name);
+  private startupTimer?: NodeJS.Timeout;
   private scanTimer?: NodeJS.Timeout;
   private isScanning = false;
   private readonly processedToday = new Set<string>();
@@ -20,13 +21,15 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
   constructor(
     private readonly prisma: PrismaService,
     @Inject('CONTRACT_SERVICE') private readonly contractClient: ClientProxy,
+    @Optional() private readonly redisService?: RedisService,
   ) {}
 
   onModuleInit() {
     // 1. Chạy lần đầu sau 15 giây khởi động
-    setTimeout(() => {
+    this.startupTimer = setTimeout(() => {
       void this.scanAndProcessLegalDocuments();
     }, 15 * 1000);
+    this.startupTimer.unref();
 
     // 2. Định kỳ lặp lại mỗi 60 phút
     const intervalMs = parseInt(process.env.LEGAL_DOC_SCAN_INTERVAL_MS || String(60 * 60 * 1000), 10);
@@ -39,13 +42,26 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
   }
 
   onModuleDestroy() {
+    if (this.startupTimer) {
+      clearTimeout(this.startupTimer);
+      this.startupTimer = undefined;
+    }
     if (this.scanTimer) {
       clearInterval(this.scanTimer);
+      this.scanTimer = undefined;
     }
   }
 
+  private async tryAcquireDistributedLock(lockKey: string, ttlSeconds: number): Promise<string | null> {
+    return tryAcquireRedisLock(this.redisService, lockKey, ttlSeconds);
+  }
+
+  private async releaseDistributedLock(lockKey: string, token: string | null): Promise<void> {
+    return releaseRedisLock(this.redisService, lockKey, token);
+  }
+
   /**
-   * Quét toàn bộ giấy tờ pháp lý đã VERIFIED của các Provider
+   * Quét toàn bộ giấy tờ pháp lý đã VERIFIED của các Provider (cursor-paginated)
    * Phân loại:
    * 1. Hết hạn (expiryDate <= now) -> Bắn event compliance.document_expired.v1 sang contract-service
    * 2. Sắp hết hạn (0 < daysRemaining <= 30) -> Bắn event compliance.document_expiring.v1 sang contract-service
@@ -53,6 +69,12 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
   async scanAndProcessLegalDocuments(): Promise<ExpiryScanResult> {
     if (this.isScanning) {
       this.logger.debug('Scan đang chạy, bỏ qua lần lặp này.');
+      return { scanned: 0, expiringWarned: 0, expiredLocked: 0 };
+    }
+
+    const lockKey = 'sh:lock:legal-doc-expiry:scan';
+    const lockToken = await this.tryAcquireDistributedLock(lockKey, 120);
+    if (!lockToken) {
       return { scanned: 0, expiringWarned: 0, expiredLocked: 0 };
     }
 
@@ -73,38 +95,56 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
     };
 
     try {
-      const documents = await this.prisma.providerLegalDocument.findMany({
-        where: {
-          verificationStatus: 'VERIFIED',
-          expiryDate: { not: null },
-          provider: {
-            status: 'ACTIVE',
-          },
-        },
-        include: {
-          provider: {
-            select: {
-              id: true,
-              providerName: true,
-              status: true,
+      const BATCH_SIZE = 200;
+      const MAX_DOCS_PER_RUN = 5000;
+      let cursor: string | undefined = undefined;
+      let fetchedCount = 0;
+      const latestDocsMap = new Map<string, any>();
+
+      const docTimestamp = (d: any) =>
+        new Date(d.issueDate || d.createdAt || 0).getTime();
+
+      while (fetchedCount < MAX_DOCS_PER_RUN) {
+        const queryOptions: any = {
+          where: {
+            verificationStatus: 'VERIFIED',
+            expiryDate: { not: null },
+            provider: {
+              status: 'ACTIVE',
             },
           },
-        },
-        orderBy: [
-          { issueDate: 'desc' },
-          { createdAt: 'desc' },
-        ],
-      });
+          include: {
+            provider: {
+              select: {
+                id: true,
+                providerName: true,
+                status: true,
+              },
+            },
+          },
+          take: BATCH_SIZE,
+          orderBy: { id: 'asc' },
+        };
 
-      // Lọc lấy bản ghi mới nhất cho mỗi cặp (providerId, documentType).
-      // Tránh trường hợp giấy tờ cũ trong lịch sử đã hết hạn kích hoạt cảnh báo sai
-      // khi Provider đã nộp và được duyệt giấy tờ mới gia hạn cùng loại.
-      const latestDocsMap = new Map<string, typeof documents[0]>();
-      for (const doc of documents) {
-        const groupKey = `${doc.providerId}_${doc.documentType}`;
-        if (!latestDocsMap.has(groupKey)) {
-          latestDocsMap.set(groupKey, doc);
+        if (cursor) {
+          queryOptions.skip = 1;
+          queryOptions.cursor = { id: cursor };
         }
+
+        const batch = await this.prisma.providerLegalDocument.findMany(queryOptions);
+        if (!batch || batch.length === 0) break;
+
+        fetchedCount += batch.length;
+        for (const doc of batch) {
+          const groupKey = `${doc.providerId}_${doc.documentType}`;
+          const existing = latestDocsMap.get(groupKey);
+          if (!existing || docTimestamp(doc) > docTimestamp(existing)) {
+            latestDocsMap.set(groupKey, doc);
+          }
+        }
+
+        cursor = batch[batch.length - 1].id;
+        if (batch.length < BATCH_SIZE) break;
       }
 
       const activeDocuments = Array.from(latestDocsMap.values());
@@ -125,6 +165,7 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
 
             const payload = {
               id: `exp_${doc.id}_${todayStr}`,
+              specVersion: '1.0',
               eventType: ComplianceEventPatterns.DOCUMENT_EXPIRED,
               source: 'identity-service',
               orderingKey: doc.providerId,
@@ -155,6 +196,7 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
 
             const payload = {
               id: `warn_${doc.id}_${todayStr}`,
+              specVersion: '1.0',
               eventType: ComplianceEventPatterns.DOCUMENT_EXPIRING,
               source: 'identity-service',
               orderingKey: doc.providerId,
@@ -187,6 +229,7 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
       this.logger.error(`[LegalDocumentExpiry] Lỗi trong quá trình quét: ${err?.message || err}`);
     } finally {
       this.isScanning = false;
+      await this.releaseDistributedLock(lockKey, lockToken);
     }
 
     return result;

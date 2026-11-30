@@ -8,8 +8,29 @@ import {
   Param,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { diskStorage } from 'multer';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { JwtAuthGuard } from '@app/common';
 import { MediaService } from './media.service';
+
+const TEMP_UPLOAD_DIR = path.join(os.tmpdir(), 'servicehub-media-uploads');
+
+function createTempDiskStorage() {
+  return diskStorage({
+    destination: (_req, _file, cb) => {
+      fs.mkdir(TEMP_UPLOAD_DIR, { recursive: true }, (err) => {
+        cb(err, TEMP_UPLOAD_DIR);
+      });
+    },
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '').replace(/[^a-zA-Z0-9.]/g, '');
+      cb(null, `${randomUUID()}${ext}`);
+    },
+  });
+}
 
 @Controller('api/media')
 export class MediaController {
@@ -18,44 +39,59 @@ export class MediaController {
   @Post('upload')
   @UseGuards(JwtAuthGuard) // Đảm bảo chỉ người dùng đã đăng nhập mới được upload file
   @UseInterceptors(FileInterceptor('file', {
+    storage: createTempDiskStorage(),
     limits: {
       fileSize: 5 * 1024 * 1024, // Giới hạn file 5MB
     },
   }))
   async uploadFile(@UploadedFile() file: any) {
-    this.validateMediaFile(file);
+    try {
+      this.validateMediaFile(file);
 
-    const fileUrl = await this.mediaService.uploadFile(file);
-    return {
-      url: fileUrl,
-      originalName: file.originalname,
-      mimeType: file.mimetype,
-      size: file.size,
-    };
+      const fileUrl = await this.mediaService.uploadFile(file);
+      return {
+        url: fileUrl,
+        originalName: file.originalname,
+        mimeType: file.mimetype,
+        size: file.size,
+      };
+    } finally {
+      if (file?.path) {
+        await fs.promises.unlink(file.path).catch(() => undefined);
+      }
+    }
   }
 
   @Post('violation/upload')
   @UseGuards(JwtAuthGuard)
   @UseInterceptors(FileInterceptor('file', {
+    storage: createTempDiskStorage(),
     limits: {
       fileSize: 50 * 1024 * 1024, // 50MB for videos, 10MB for images
     },
   }))
   async uploadGenericViolationEvidence(@UploadedFile() file: any) {
-    this.validateEvidenceFile(file);
+    try {
+      this.validateEvidenceFile(file);
 
-    const fileUrl = await this.mediaService.uploadViolationEvidence(file, 'general');
-    return {
-      url: fileUrl,
-      originalName: (file.originalname || 'evidence').replace(/[^a-zA-Z0-9._-]/g, '_'),
-      mimeType: file.mimetype,
-      size: file.size,
-    };
+      const fileUrl = await this.mediaService.uploadViolationEvidence(file, 'general');
+      return {
+        url: fileUrl,
+        originalName: (file.originalname || 'evidence').replace(/[^a-zA-Z0-9._-]/g, '_'),
+        mimeType: file.mimetype,
+        size: file.size,
+      };
+    } finally {
+      if (file?.path) {
+        await fs.promises.unlink(file.path).catch(() => undefined);
+      }
+    }
   }
 
   @Post('violation/:serviceId/upload')
   @UseGuards(JwtAuthGuard)
   @UseInterceptors(FileInterceptor('file', {
+    storage: createTempDiskStorage(),
     limits: {
       fileSize: 50 * 1024 * 1024,
     },
@@ -64,19 +100,25 @@ export class MediaController {
     @Param('serviceId') serviceId: string,
     @UploadedFile() file: any,
   ) {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(serviceId)) {
-      throw new BadRequestException('Invalid service id');
+    try {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(serviceId)) {
+        throw new BadRequestException('Invalid service id');
+      }
+
+      this.validateEvidenceFile(file);
+
+      const fileUrl = await this.mediaService.uploadViolationEvidence(file, serviceId);
+      return {
+        url: fileUrl,
+        originalName: (file.originalname || 'evidence').replace(/[^a-zA-Z0-9._-]/g, '_'),
+        mimeType: file.mimetype,
+        size: file.size,
+      };
+    } finally {
+      if (file?.path) {
+        await fs.promises.unlink(file.path).catch(() => undefined);
+      }
     }
-
-    this.validateEvidenceFile(file);
-
-    const fileUrl = await this.mediaService.uploadViolationEvidence(file, serviceId);
-    return {
-      url: fileUrl,
-      originalName: (file.originalname || 'evidence').replace(/[^a-zA-Z0-9._-]/g, '_'),
-      mimeType: file.mimetype,
-      size: file.size,
-    };
   }
 
   private validateEvidenceFile(file: any) {

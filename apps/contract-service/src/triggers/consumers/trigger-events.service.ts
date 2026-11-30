@@ -452,7 +452,7 @@ export class TriggerEventsService {
     if (!claimed) return;
 
     const payload = envelope.payload;
-    if (!payload?.providerId) {
+    if (!payload?.providerId || (envelope.source && envelope.source !== 'identity-service')) {
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
       return;
     }
@@ -525,6 +525,7 @@ export class TriggerEventsService {
                 contractId: contract.id,
                 contractNumber: contract.contractNumber,
                 providerId: payload.providerId,
+                documentId: payload.documentId,
                 documentType: payload.documentType,
                 documentNumber: payload.documentNumber,
                 expiresAt: payload.expiryDate,
@@ -535,15 +536,20 @@ export class TriggerEventsService {
               },
             });
 
-            await this.ledger.transitionStatus(execution.id, TriggerExecutionStatus.SUCCEEDED, {
-              resultPayload: {
-                providerId: payload.providerId,
-                documentType: payload.documentType,
-                documentNumber: payload.documentNumber,
-                daysRemaining: payload.daysRemaining,
-                warned: true,
+            await this.ledger.transitionStatus(
+              execution.id,
+              TriggerExecutionStatus.SUCCEEDED,
+              {
+                resultPayload: {
+                  providerId: payload.providerId,
+                  documentType: payload.documentType,
+                  documentNumber: payload.documentNumber,
+                  daysRemaining: payload.daysRemaining,
+                  warned: true,
+                },
               },
-            });
+              tx,
+            );
           });
         }
       }
@@ -584,7 +590,7 @@ export class TriggerEventsService {
     if (!claimed) return;
 
     const payload = envelope.payload;
-    if (!payload?.providerId) {
+    if (!payload?.providerId || (envelope.source && envelope.source !== 'identity-service')) {
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
       return;
     }
@@ -648,13 +654,18 @@ export class TriggerEventsService {
         if (execution.status === TriggerExecutionStatus.SCHEDULED) {
           // Tuân thủ Invariant: Chế tài rủi ro cao yêu cầu Human Gate
           await this.prisma.$transaction(async (tx) => {
-            await this.ledger.transitionStatus(execution.id, TriggerExecutionStatus.AWAITING_APPROVAL, {
-              resultPayload: {
-                matched: true,
-                requiresApproval: true,
-                reason: `Giấy tờ tuân thủ pháp lý "${payload.documentName || payload.documentType}" đã quá hạn ${payload.daysExpired} ngày.`,
+            await this.ledger.transitionStatus(
+              execution.id,
+              TriggerExecutionStatus.AWAITING_APPROVAL,
+              {
+                resultPayload: {
+                  matched: true,
+                  requiresApproval: true,
+                  reason: `Giấy tờ tuân thủ pháp lý "${payload.documentName || payload.documentType}" đã quá hạn ${payload.daysExpired} ngày.`,
+                },
               },
-            });
+              tx,
+            );
 
             let rule = await tx.violationRule.findFirst({
               where: { name: 'COMPLIANCE_DOCUMENT_EXPIRED' },

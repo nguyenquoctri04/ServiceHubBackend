@@ -14,6 +14,7 @@ describe('BillingMaintenanceWorker', () => {
       invoice: {
         findMany: jest.fn(),
         update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       $transaction: jest.fn((cb) => cb(prisma)),
     };
@@ -208,9 +209,9 @@ describe('BillingMaintenanceWorker', () => {
         5000,
       );
 
-      expect(prisma.invoice.update).toHaveBeenCalledWith(
+      expect(prisma.invoice.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 'inv-overdue-1' },
+          where: { id: 'inv-overdue-1', status: 'UNPAID' },
           data: expect.objectContaining({
             status: 'OVERDUE',
             revision: 2,
@@ -254,14 +255,34 @@ describe('BillingMaintenanceWorker', () => {
 
       await worker.markOverdueInvoices();
 
-      expect(prisma.invoice.update).toHaveBeenCalledWith(
+      expect(prisma.invoice.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 'inv-fallback-1' },
+          where: { id: 'inv-fallback-1', status: 'UNPAID' },
           data: expect.objectContaining({
             status: 'OVERDUE',
           }),
         }),
       );
+    });
+
+    it('skips outbox publish when invoice status already changed concurrently (e.g. PAID)', async () => {
+      const pastDate = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+      prisma.invoice.findMany.mockResolvedValueOnce([{
+        id: 'inv-paid-race-1',
+        invoiceNumber: 'INV-2026-004',
+        contractId: null,
+        providerId: 'prv-1',
+        customerId: 'cus-1',
+        total: 1000000,
+        status: 'UNPAID',
+        revision: 1,
+        createdAt: pastDate,
+      }]);
+      prisma.invoice.updateMany.mockResolvedValueOnce({ count: 0 });
+
+      await worker.markOverdueInvoices();
+
+      expect(outboxService.publishLocal).not.toHaveBeenCalled();
     });
 
     it('does NOT mark invoice OVERDUE when still within payment due period', async () => {
@@ -288,7 +309,7 @@ describe('BillingMaintenanceWorker', () => {
 
       await worker.markOverdueInvoices();
 
-      expect(prisma.invoice.update).not.toHaveBeenCalled();
+      expect(prisma.invoice.updateMany).not.toHaveBeenCalled();
       expect(outboxService.publishLocal).not.toHaveBeenCalled();
     });
   });

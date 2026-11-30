@@ -21,6 +21,7 @@ import { MediaModule } from "./media/media.module";
 import { GatewayNotificationsModule } from "./notifications/notifications.module";
 import { AdminModule } from "./admin/admin.module";
 import { SharedModule } from "./shared/shared.module";
+import { HealthController } from "./health.controller";
 
 const microserviceQueueMap: Record<string, string> = {
   IDENTITY_SERVICE: SERVICE_QUEUES.IDENTITY,
@@ -64,7 +65,7 @@ const clientProviders: ClientsModuleAsyncOptions = Object.entries(microserviceQu
     MediaModule,
     GatewayNotificationsModule,
   ],
-  controllers: [],
+  controllers: [HealthController],
   providers: [
     // Áp rate limit cho MỌI route của api-gateway (điểm vào HTTP duy nhất
     // của hệ thống). Route nào cần limit riêng (vd auth) dùng @Throttle().

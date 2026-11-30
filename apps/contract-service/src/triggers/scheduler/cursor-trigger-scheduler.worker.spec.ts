@@ -166,6 +166,7 @@ describe('CursorTriggerSchedulerWorker', () => {
         expect.objectContaining({
           resultPayload: expect.objectContaining({ executed: true, matched: true }),
         }),
+        mockPrisma,
       );
       expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
         mockPrisma,
@@ -209,6 +210,7 @@ describe('CursorTriggerSchedulerWorker', () => {
         expect.objectContaining({
           resultPayload: expect.objectContaining({ requiresApproval: true }),
         }),
+        mockPrisma,
       );
       expect(mockPrisma.violationCase.create).toHaveBeenCalledWith({
         data: expect.objectContaining({

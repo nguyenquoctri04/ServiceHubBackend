@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { v2 as cloudinary } from 'cloudinary';
+import * as fs from 'node:fs';
 import * as streamifier from 'streamifier';
 
 @Injectable()
@@ -41,7 +42,11 @@ export class MediaService {
         },
       );
 
-      streamifier.createReadStream(file.buffer).pipe(uploadStream);
+      const sourceStream = file?.path
+        ? fs.createReadStream(file.path)
+        : streamifier.createReadStream(file.buffer);
+      sourceStream.on('error', (err) => reject(err));
+      sourceStream.pipe(uploadStream);
     });
   }
 }

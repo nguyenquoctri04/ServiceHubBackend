@@ -66,6 +66,7 @@ export interface RenderContractPdfInput {
 @Injectable()
 export class ContractPdfRendererService {
   private readonly logger = new Logger(ContractPdfRendererService.name);
+  private cachedFonts: { regular: string | null; bold: string | null; italic: string | null } | null = null;
 
   /**
    * Renders a real PDF document buffer dynamically from contract data and template JSON.
@@ -511,6 +512,10 @@ export class ContractPdfRendererService {
   }
 
   private resolveSystemFonts(): { regular: string | null; bold: string | null; italic: string | null } {
+    if (this.cachedFonts) {
+      return this.cachedFonts;
+    }
+
     const fontPairs = [
       {
         regular: 'C:\\Windows\\Fonts\\times.ttf',
@@ -528,6 +533,11 @@ export class ContractPdfRendererService {
         italic: 'C:\\Windows\\Fonts\\segoeuii.ttf',
       },
       {
+        regular: '/usr/share/fonts/dejavu/DejaVuSans.ttf',
+        bold: '/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf',
+        italic: '/usr/share/fonts/dejavu/DejaVuSans-Oblique.ttf',
+      },
+      {
         regular: '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
         bold: '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
         italic: '/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf',
@@ -542,17 +552,19 @@ export class ContractPdfRendererService {
     for (const pair of fontPairs) {
       try {
         if (fs.existsSync(pair.regular)) {
-          return {
+          this.cachedFonts = {
             regular: pair.regular,
             bold: fs.existsSync(pair.bold) ? pair.bold : null,
             italic: fs.existsSync(pair.italic) ? pair.italic : null,
           };
+          return this.cachedFonts;
         }
       } catch {
         // ignore
       }
     }
-    return { regular: null, bold: null, italic: null };
+    this.cachedFonts = { regular: null, bold: null, italic: null };
+    return this.cachedFonts;
   }
 
   private formatDate(date: Date | string): string {

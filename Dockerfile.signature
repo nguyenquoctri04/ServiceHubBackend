@@ -1,11 +1,12 @@
 # syntax=docker/dockerfile:1
 
-FROM node:20-alpine
+FROM node:20-alpine AS dev
 
 ARG APP_NAME
 
 ENV APP_NAME=${APP_NAME}
 ENV NODE_ENV=development
+ENV NODE_OPTIONS="--max-old-space-size=384"
 
 # GnuPG home riêng cho Signature Service
 ENV GNUPGHOME=/var/lib/signature-service/gnupg
@@ -19,7 +20,9 @@ RUN apk add --no-cache \
 
 COPY package*.json ./
 
-RUN npm ci
+RUN npm ci \
+    && rm -rf node_modules/@swc/core node_modules/@swc/core-win32-x64-msvc \
+              node_modules/@swc/cli
 
 COPY . .
 
@@ -37,3 +40,8 @@ RUN mkdir -p /usr/src/app/dist \
     && chmod -R 777 /usr/src/app
 
 CMD ["sh", "-c", "node_modules/.bin/nest start ${APP_NAME}"]
+
+FROM dev AS prod
+ENV NODE_ENV=production
+RUN npx nest build ${APP_NAME}
+CMD ["sh", "-c", "node dist/apps/${APP_NAME}/main"]

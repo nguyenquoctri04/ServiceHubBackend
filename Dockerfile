@@ -1,15 +1,16 @@
 # syntax=docker/dockerfile:1
 
-FROM node:20-alpine
+FROM node:20-alpine AS dev
 
 ARG APP_NAME
 
 ENV APP_NAME=${APP_NAME}
 ENV NODE_ENV=development
+ENV NODE_OPTIONS="--max-old-space-size=384"
 
 WORKDIR /usr/src/app
 
-RUN apk add --no-cache openssl
+RUN apk add --no-cache openssl font-dejavu
 
 COPY package*.json ./
 
@@ -33,3 +34,8 @@ RUN mkdir -p /usr/src/app/dist \
     && chmod -R 777 /usr/src/app
 
 CMD ["sh", "-c", "node_modules/.bin/nest start ${APP_NAME}"]
+
+FROM dev AS prod
+ENV NODE_ENV=production
+RUN npx nest build ${APP_NAME}
+CMD ["sh", "-c", "node dist/apps/${APP_NAME}/main"]

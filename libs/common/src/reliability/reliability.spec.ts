@@ -200,6 +200,7 @@ describe('Saga & Transactional Outbox Reliability Infrastructure', () => {
       };
 
       const mockPrisma = {
+        $transaction: jest.fn((cb) => cb(mockPrisma)),
         $queryRaw: jest.fn().mockResolvedValue([pendingRow]),
         outboxMessage: {
           update: jest.fn().mockResolvedValue({}),
@@ -207,6 +208,8 @@ describe('Saga & Transactional Outbox Reliability Infrastructure', () => {
       };
 
       await pollerService.processPendingMessages(mockPrisma, mockBrokerClient as ClientProxy);
+
+      expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
 
       expect(mockBrokerClient.emit).toHaveBeenCalledWith(
         'test.event.v1',
@@ -259,6 +262,55 @@ describe('Saga & Transactional Outbox Reliability Infrastructure', () => {
           where: { id: 'out-tampered-1' },
           data: expect.objectContaining({ status: 'TAMPERED' }),
         })
+      );
+    });
+
+    it('khi clientProxy.emit trả về Promise rejected, phải bắt lỗi, tăng attemptCount và KHÔNG đánh dấu PUBLISHED', async () => {
+      const now = new Date();
+      const payload = { test: 'async-fail' };
+      const payloadHash = require('crypto').createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+      const signature = outboxService.computeSignature('test.event.v1', 'agg-2', 1, payloadHash, now);
+
+      const pendingRow = {
+        id: 'out-fail-1',
+        eventType: 'test.event.v1',
+        source: 'billing-service',
+        subject: 'agg-2',
+        orderingKey: 'agg-2',
+        aggregateType: 'Invoice',
+        aggregateId: 'agg-2',
+        aggregateRevision: 1,
+        payload,
+        rowSignature: signature,
+        occurredAt: now,
+        attemptCount: 0,
+        maxAttempts: 5,
+      };
+
+      const asyncFailingBroker = {
+        emit: jest.fn().mockRejectedValue(new Error('Broker channel closed')),
+      };
+
+      const mockPrisma: any = {
+        $transaction: jest.fn((cb) => cb(mockPrisma)),
+        $queryRaw: jest.fn().mockResolvedValue([pendingRow]),
+        outboxMessage: {
+          update: jest.fn().mockResolvedValue({}),
+        },
+      };
+
+      const processed = await pollerService.processPendingMessages(mockPrisma, asyncFailingBroker as any);
+
+      expect(processed).toBe(0);
+      expect(mockPrisma.outboxMessage.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'out-fail-1' },
+          data: expect.objectContaining({
+            status: 'PENDING',
+            attemptCount: 1,
+            lastErrorMessage: 'Broker channel closed',
+          }),
+        }),
       );
     });
   });

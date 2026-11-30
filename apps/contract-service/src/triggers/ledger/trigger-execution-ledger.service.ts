@@ -142,8 +142,10 @@ export class TriggerExecutionLedgerService {
     executionId: string,
     toStatus: TriggerExecutionStatus,
     options: TransitionStatusOptions = {},
+    tx?: Prisma.TransactionClient,
   ): Promise<TriggerExecution> {
-    const current = await this.prisma.triggerExecution.findUnique({
+    const db = tx ?? this.prisma;
+    const current = await db.triggerExecution.findUnique({
       where: { id: executionId },
     });
 
@@ -188,7 +190,7 @@ export class TriggerExecutionLedgerService {
       }
     }
 
-    return this.prisma.triggerExecution.update({
+    return db.triggerExecution.update({
       where: { id: executionId },
       data: updateData,
     });

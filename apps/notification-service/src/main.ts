@@ -21,6 +21,7 @@ async function bootstrap() {
   app.useGlobalFilters(new GlobalExceptionFilter());
   app.useGlobalInterceptors(new ResponseInterceptor());
   app.useGlobalGuards(app.get(HmacGuard));
+  app.enableShutdownHooks();
 
   await app.startAllMicroservices();
   await app.listen(process.env.PORT_NOTIFICATION_SERVICE || 3009);

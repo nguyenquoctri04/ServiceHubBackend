@@ -20,9 +20,9 @@ async function bootstrap() {
 
   app.use(cookieParser());
 
-  // Increase payload limit for Base64 eKYC image uploads (~2 images × ~400KB)
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ limit: '50mb', extended: true }));
+  // Limit global JSON/URL-encoded body size to prevent heap DoS (file uploads use multipart/form-data)
+  app.use(express.json({ limit: '5mb' }));
+  app.use(express.urlencoded({ limit: '5mb', extended: true }));
 
   // Security headers
   const helmet = require('helmet');
@@ -31,6 +31,7 @@ async function bootstrap() {
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   app.useGlobalFilters(new GlobalExceptionFilter());
   app.useGlobalInterceptors(new ResponseInterceptor(), new TraceIdInterceptor());
+  app.enableShutdownHooks();
 
   await app.listen(process.env.PORT_API_GATEWAY || 3000);
   console.log(`✅ API Gateway is running on: ${await app.getUrl()} (Ready)`);

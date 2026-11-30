@@ -338,6 +338,9 @@ describe('TriggerEventsService', () => {
         expect.objectContaining({
           eventType: 'compliance.document_expiring.v1',
           aggregateId: 'cont-prov-1',
+          payload: expect.objectContaining({
+            documentId: 'doc-123',
+          }),
         }),
       );
       expect(mockLedger.transitionStatus).toHaveBeenCalledWith(
@@ -346,11 +349,32 @@ describe('TriggerEventsService', () => {
         expect.objectContaining({
           resultPayload: expect.objectContaining({ warned: true }),
         }),
+        mockPrisma,
       );
       expect(mockInbox.markProcessed).toHaveBeenCalledWith(
         mockPrisma,
         'trigger-compliance-expiring-consumer',
         'evt-comp-warn-1',
+      );
+    });
+
+    it('should ignore self-echoed compliance.document_expiring.v1 from contract-service outbox to avoid loop', async () => {
+      const envelope: EventEnvelope<any> = {
+        id: 'evt-self-echo',
+        eventType: 'compliance.document_expiring.v1',
+        source: 'servicehub.internal',
+        timestamp: new Date().toISOString(),
+        payload: { providerId: 'prov-1', contractId: 'cont-prov-1' },
+      };
+
+      await service.handleComplianceDocumentExpiring(envelope);
+
+      expect(mockLedger.recordOrGetExecution).not.toHaveBeenCalled();
+      expect(mockOutbox.publishLocal).not.toHaveBeenCalled();
+      expect(mockInbox.markProcessed).toHaveBeenCalledWith(
+        mockPrisma,
+        'trigger-compliance-expiring-consumer',
+        'evt-self-echo',
       );
     });
   });
@@ -399,6 +423,7 @@ describe('TriggerEventsService', () => {
         expect.objectContaining({
           resultPayload: expect.objectContaining({ requiresApproval: true }),
         }),
+        mockPrisma,
       );
       expect(mockPrisma.violationCase.create).toHaveBeenCalledWith(
         expect.objectContaining({

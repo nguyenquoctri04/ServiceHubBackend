@@ -262,12 +262,17 @@ export class CursorTriggerSchedulerWorker implements OnModuleInit, OnModuleDestr
         if (requiresApproval) {
           // High Risk: Transition to AWAITING_APPROVAL and create auto-generated ViolationCase
           await this.prisma.$transaction(async (tx) => {
-            await this.ledger.transitionStatus(item.id, TriggerExecutionStatus.AWAITING_APPROVAL, {
-              resultPayload: {
-                matched: true,
-                requiresApproval: true,
+            await this.ledger.transitionStatus(
+              item.id,
+              TriggerExecutionStatus.AWAITING_APPROVAL,
+              {
+                resultPayload: {
+                  matched: true,
+                  requiresApproval: true,
+                },
               },
-            });
+              tx,
+            );
 
             // Ensure violation rule exists
             let rule = await tx.violationRule.findFirst({
@@ -334,13 +339,18 @@ export class CursorTriggerSchedulerWorker implements OnModuleInit, OnModuleDestr
               });
             }
 
-            await this.ledger.transitionStatus(item.id, TriggerExecutionStatus.SUCCEEDED, {
-              resultPayload: {
-                matched: true,
-                executed: true,
-                handlerResult,
+            await this.ledger.transitionStatus(
+              item.id,
+              TriggerExecutionStatus.SUCCEEDED,
+              {
+                resultPayload: {
+                  matched: true,
+                  executed: true,
+                  handlerResult,
+                },
               },
-            });
+              tx,
+            );
 
             await this.outboxService.publishLocal(tx, {
               aggregateType: 'Contract',

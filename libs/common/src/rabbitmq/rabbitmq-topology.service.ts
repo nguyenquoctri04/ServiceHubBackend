@@ -75,12 +75,10 @@ export class RabbitMqTopologyService implements OnModuleInit {
       await ch.bindQueue(SERVICE_QUEUES.BILLING, TOPIC_EXCHANGE, 'contract.#');
       await ch.bindQueue(SERVICE_QUEUES.BILLING, TOPIC_EXCHANGE, 'violation.#');
 
-      // contract_queue nhận các sự kiện billing (invoice_paid, v.v.) và compliance (document_expiring, document_expired)
+      // contract_queue nhận các sự kiện billing (invoice_paid, v.v.) và compliance từ identity-service
       await ch.bindQueue(SERVICE_QUEUES.CONTRACT, TOPIC_EXCHANGE, 'billing.#');
-      await ch.bindQueue(SERVICE_QUEUES.CONTRACT, TOPIC_EXCHANGE, 'compliance.#');
-
-      // catalog_queue nhận các sự kiện compliance (provider_locked)
-      await ch.bindQueue(SERVICE_QUEUES.CATALOG, TOPIC_EXCHANGE, 'compliance.#');
+      await ch.bindQueue(SERVICE_QUEUES.CONTRACT, TOPIC_EXCHANGE, 'compliance.document_expiring.v1');
+      await ch.bindQueue(SERVICE_QUEUES.CONTRACT, TOPIC_EXCHANGE, 'compliance.document_expired.v1');
 
       // audit_queue nhận các sự kiện audit (audit.log, v.v.)
       await ch.bindQueue(SERVICE_QUEUES.AUDIT, TOPIC_EXCHANGE, 'audit.#');

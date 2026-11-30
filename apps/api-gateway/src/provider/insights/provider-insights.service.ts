@@ -11,11 +11,13 @@ import {
 } from './dto/provider-insight.dto';
 
 const CACHE_TTL_SECONDS = 6 * 3600; // 6 giờ
+const MAX_IN_MEMORY_CACHE_ENTRIES = 500;
 
 @Injectable()
 export class ProviderInsightsService implements OnModuleDestroy {
   private readonly logger = new Logger(ProviderInsightsService.name);
   private redisClient: Redis | null = null;
+  private isDestroyed = false;
   private readonly inMemoryCache = new Map<string, { data: ProviderInsight; expiresAt: number }>();
 
   constructor(
@@ -34,10 +36,14 @@ export class ProviderInsightsService implements OnModuleDestroy {
         lazyConnect: true,
         maxRetriesPerRequest: 1,
         connectTimeout: 2000,
+        retryStrategy: (times: number) =>
+          this.isDestroyed ? null : Math.min(times * 2000, 30000),
+      });
+      this.redisClient.on('error', () => {
+        // Ngăn unhandled 'error' event làm crash process; retryStrategy tự xử lý reconnect
       });
       this.redisClient.connect().catch(() => {
         this.logger.warn('Redis cache offline; using in-memory insight cache fallback.');
-        this.redisClient = null;
       });
     } catch {
       this.redisClient = null;
@@ -535,24 +541,44 @@ export class ProviderInsightsService implements OnModuleDestroy {
       }
     }
 
-    // In-memory fallback
+    // In-memory fallback (bounded + purge expired)
+    const now = Date.now();
+    for (const [k, entry] of this.inMemoryCache.entries()) {
+      if (entry.expiresAt <= now) {
+        this.inMemoryCache.delete(k);
+      }
+    }
+    if (!this.inMemoryCache.has(key) && this.inMemoryCache.size >= MAX_IN_MEMORY_CACHE_ENTRIES) {
+      const oldestKey = this.inMemoryCache.keys().next().value;
+      if (oldestKey) this.inMemoryCache.delete(oldestKey);
+    }
     this.inMemoryCache.set(key, {
       data,
-      expiresAt: Date.now() + CACHE_TTL_SECONDS * 1000,
+      expiresAt: now + CACHE_TTL_SECONDS * 1000,
     });
   }
 
   /**
-   * Xóa bộ nhớ đệm nhận định của Provider khi có phản hồi tiêu cực
+   * Xóa bộ nhớ đệm nhận định của Provider khi có phản hồi tiêu cực (dùng SCAN thay KEYS để không block Redis)
    */
   private async invalidateProviderCache(providerId: string): Promise<void> {
     try {
       if (this.redisClient && this.redisClient.status === 'ready') {
         const pattern = `sh:insight:*:${providerId}:*`;
-        const keys = await this.redisClient.keys(pattern);
-        if (keys && keys.length > 0) {
-          await this.redisClient.del(...keys);
-        }
+        let cursor = '0';
+        do {
+          const [nextCursor, keys] = await this.redisClient.scan(
+            cursor,
+            'MATCH',
+            pattern,
+            'COUNT',
+            100,
+          );
+          cursor = nextCursor;
+          if (keys.length > 0) {
+            await this.redisClient.del(...keys);
+          }
+        } while (cursor !== '0');
       }
       for (const key of this.inMemoryCache.keys()) {
         if (key.includes(`:${providerId}:`)) {
@@ -568,11 +594,16 @@ export class ProviderInsightsService implements OnModuleDestroy {
   }
 
   async onModuleDestroy() {
+    this.isDestroyed = true;
     if (this.redisClient) {
       try {
-        await this.redisClient.quit();
+        if (this.redisClient.status === 'ready') {
+          await this.redisClient.quit();
+        } else {
+          this.redisClient.disconnect(false);
+        }
       } catch {
-        this.redisClient.disconnect();
+        this.redisClient.disconnect(false);
       }
     }
   }

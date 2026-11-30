@@ -15,7 +15,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
           updateData.isExecutionPaused = false;
         } else if (updateData?.status && updateData?.isExecutionPaused !== false) {
           const contractId = params.args?.where?.id;
-          if (contractId) {
+          if (typeof contractId === 'string') {
             const current = await this.contract.findUnique({
               where: { id: contractId },
               select: { isExecutionPaused: true },

@@ -1,9 +1,9 @@
-import { Injectable, Inject, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Inject, Logger, OnModuleInit, OnModuleDestroy, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
 import { ContractStatus, Contract, ContractTemplate, Term, Prisma, RestrictionScopeType } from '@prisma/client-contract';
-import { CatalogPatterns, NotificationPatterns, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, OutboxService, InboxService, ContractEventPatterns, EventEnvelope } from '@app/common';
+import { CatalogPatterns, NotificationPatterns, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, OutboxService, InboxService, ContractEventPatterns, EventEnvelope, RedisService, tryAcquireRedisLock, releaseRedisLock } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { createHash } from 'node:crypto';
 import { ContractPdfRendererService } from './contract-pdf-renderer.service';
@@ -104,6 +104,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     private readonly outboxService: OutboxService,
     private readonly inboxService: InboxService,
     private readonly penaltyCapValidator: PenaltyCapValidatorService,
+    @Optional() private readonly redisService?: RedisService,
   ) { }
 
   async onModuleInit() {
@@ -128,36 +129,62 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async reconcileBrokenContractFiles() {
+    const lockKey = 'sh:lock:contract:reconcile-files';
+    const lockToken = await tryAcquireRedisLock(this.redisService, lockKey, 120);
+    if (!lockToken) return;
+
     try {
-      const brokenFiles = await this.prisma.contractFile.findMany({
-        where: {
-          OR: [
-            { pdfUrl: { contains: 'res.cloudinary.com' } },
-            { pdfUrl: { contains: 'storage.servicehub.vn' } },
-          ],
-        },
-        include: {
-          contract: {
-            include: { services: true, terms: { include: { term: true } }, files: true },
+      const BATCH_SIZE = 25;
+      const MAX_FILES_PER_STARTUP = 200;
+      let cursor: string | undefined = undefined;
+      let totalChecked = 0;
+
+      while (totalChecked < MAX_FILES_PER_STARTUP) {
+        const queryOptions: any = {
+          where: {
+            OR: [
+              { pdfUrl: { contains: 'res.cloudinary.com' } },
+              { pdfUrl: { contains: 'storage.servicehub.vn' } },
+            ],
           },
-        },
-      });
+          include: {
+            contract: {
+              include: { services: true, terms: { include: { term: true } }, files: true },
+            },
+          },
+          take: BATCH_SIZE,
+          orderBy: { id: 'asc' },
+        };
 
-      if (brokenFiles.length === 0) return;
-      this.logger.log(`Found ${brokenFiles.length} broken contract files with inaccessible URLs. Reconciling...`);
+        if (cursor) {
+          queryOptions.skip = 1;
+          queryOptions.cursor = { id: cursor };
+        }
 
-      for (const file of brokenFiles) {
-        if (file.contract) {
-          try {
-            await this.createSigningFile(file.contract.providerId, file.contract.id, file.contract);
-            this.logger.log(`Reconciled contract file for contract ${file.contract.id} (${file.contract.contractNumber})`);
-          } catch (err: any) {
-            this.logger.warn(`Failed to reconcile file for contract ${file.contract.id}: ${err?.message || err}`);
+        const brokenFiles: any[] = await this.prisma.contractFile.findMany(queryOptions);
+        if (!brokenFiles || brokenFiles.length === 0) break;
+
+        this.logger.log(`Found ${brokenFiles.length} broken contract files with inaccessible URLs. Reconciling...`);
+
+        for (const file of brokenFiles) {
+          totalChecked++;
+          if (file.contract) {
+            try {
+              await this.createSigningFile(file.contract.providerId, file.contract.id, file.contract);
+              this.logger.log(`Reconciled contract file for contract ${file.contract.id} (${file.contract.contractNumber})`);
+            } catch (err: any) {
+              this.logger.warn(`Failed to reconcile file for contract ${file.contract.id}: ${err?.message || err}`);
+            }
           }
         }
+
+        cursor = brokenFiles[brokenFiles.length - 1].id;
+        if (brokenFiles.length < BATCH_SIZE) break;
       }
     } catch (err: any) {
       this.logger.warn(`Error during reconcileBrokenContractFiles: ${err?.message || err}`);
+    } finally {
+      await releaseRedisLock(this.redisService, lockKey, lockToken);
     }
   }
 
@@ -197,9 +224,11 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
   private async assertProviderNotRestricted(providerId: string): Promise<void> {
     if (this.prisma.restriction?.findFirst) {
       const now = new Date();
+      // Chỉ chặn khi chính Provider bị khóa (customerId = null), không nhầm với lệnh Provider chặn Customer (customerId != null)
       const activeRestriction = await this.prisma.restriction.findFirst({
         where: {
           providerId,
+          customerId: null,
           isDeleted: false,
           startAt: { lte: now },
           OR: [{ endAt: null }, { endAt: { gt: now } }],
@@ -2050,6 +2079,11 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
    */
   async expirePendingSignatureContracts(): Promise<number> {
     if (this.isExpiringSigning) return 0;
+
+    const lockKey = 'sh:lock:contract:pending-signature-expiry';
+    const lockToken = await tryAcquireRedisLock(this.redisService, lockKey, 120);
+    if (!lockToken) return 0;
+
     this.isExpiringSigning = true;
 
     try {
@@ -2141,6 +2175,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       return 0;
     } finally {
       this.isExpiringSigning = false;
+      await releaseRedisLock(this.redisService, lockKey, lockToken);
     }
   }
 }

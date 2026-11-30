@@ -163,6 +163,28 @@ describe('ProviderContractsService', () => {
         service.sendContract('provider-1', 'contract-1'),
       ).rejects.toThrow(RpcException);
     });
+
+    it('filters provider restriction check by customerId: null so provider-to-customer bans do not lock out the provider', async () => {
+      const prisma = {
+        restriction: {
+          findFirst: jest.fn().mockResolvedValue(null),
+        },
+        contract: {
+          findFirst: jest.fn().mockResolvedValue(null),
+        },
+      };
+      const service = createService(prisma);
+
+      await expect(service.sendContract('provider-1', 'missing-contract')).rejects.toThrow(RpcException);
+      expect(prisma.restriction.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            providerId: 'provider-1',
+            customerId: null,
+          }),
+        }),
+      );
+    });
   });
 
   describe('expirePendingSignatureContracts (P-1)', () => {

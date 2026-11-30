@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Inject } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Inject, Optional } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -7,13 +7,18 @@ import {
   BillingEventPatterns,
   ProviderContractPatterns,
   SecureRpcService,
+  RedisService,
+  tryAcquireRedisLock,
+  releaseRedisLock,
 } from '@app/common';
 
 @Injectable()
 export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(BillingMaintenanceWorker.name);
   private purgeTimer?: NodeJS.Timeout;
+  private reconcileStartupTimer?: NodeJS.Timeout;
   private reconcileTimer?: NodeJS.Timeout;
+  private overdueStartupTimer?: NodeJS.Timeout;
   private overdueTimer?: NodeJS.Timeout;
   private isPurging = false;
   private isReconciling = false;
@@ -26,6 +31,7 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
     private readonly outboxService: OutboxService,
     private readonly secureRpc: SecureRpcService,
     @Inject('CONTRACT_SERVICE') private readonly contractClient: ClientProxy,
+    @Optional() private readonly redisService?: RedisService,
   ) {}
 
   onModuleInit() {
@@ -36,9 +42,10 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
     this.purgeTimer.unref();
 
     // 2. Chạy đối soát chéo mỗi 30 phút (lần đầu sau 1 phút khởi động)
-    setTimeout(() => {
+    this.reconcileStartupTimer = setTimeout(() => {
       void this.reconcileStaleInvoices();
     }, 60 * 1000);
+    this.reconcileStartupTimer.unref();
 
     this.reconcileTimer = setInterval(() => {
       void this.reconcileStaleInvoices();
@@ -46,9 +53,10 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
     this.reconcileTimer.unref();
 
     // 3. Quét và cập nhật hóa đơn quá hạn mỗi 15 phút (lần đầu sau 30 giây khởi động)
-    setTimeout(() => {
+    this.overdueStartupTimer = setTimeout(() => {
       void this.markOverdueInvoices();
     }, 30 * 1000);
+    this.overdueStartupTimer.unref();
 
     this.overdueTimer = setInterval(() => {
       void this.markOverdueInvoices();
@@ -62,8 +70,18 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
 
   onModuleDestroy() {
     if (this.purgeTimer) clearInterval(this.purgeTimer);
+    if (this.reconcileStartupTimer) clearTimeout(this.reconcileStartupTimer);
     if (this.reconcileTimer) clearInterval(this.reconcileTimer);
+    if (this.overdueStartupTimer) clearTimeout(this.overdueStartupTimer);
     if (this.overdueTimer) clearInterval(this.overdueTimer);
+  }
+
+  private async tryAcquireDistributedLock(lockKey: string, ttlSeconds: number): Promise<string | null> {
+    return tryAcquireRedisLock(this.redisService, lockKey, ttlSeconds);
+  }
+
+  private async releaseDistributedLock(lockKey: string, token: string | null): Promise<void> {
+    return releaseRedisLock(this.redisService, lockKey, token);
   }
 
   /**
@@ -200,6 +218,9 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
    */
   async markOverdueInvoices() {
     if (this.isCheckingOverdue) return;
+    const lockKey = 'sh:lock:billing:overdue-check';
+    const lockToken = await this.tryAcquireDistributedLock(lockKey, 180);
+    if (!lockToken) return;
     this.isCheckingOverdue = true;
 
     try {
@@ -263,16 +284,19 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
 
           if (now > dueTime) {
             try {
+              let updatedCount = 0;
               await this.prisma.$transaction(async (tx: any) => {
                 const nextRevision = (invoice.revision || 1) + 1;
-                await tx.invoice.update({
-                  where: { id: invoice.id },
+                const updateResult = await tx.invoice.updateMany({
+                  where: { id: invoice.id, status: 'UNPAID' },
                   data: {
                     status: 'OVERDUE',
                     revision: nextRevision,
                     updatedAt: new Date(),
                   },
                 });
+                updatedCount = updateResult?.count ?? 0;
+                if (updatedCount === 0) return;
 
                 await this.outboxService.publishLocal(tx, {
                   aggregateType: 'Invoice',
@@ -293,10 +317,12 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
                 });
               });
 
-              totalMarkedOverdue++;
-              this.logger.log(
-                `[OverdueCheck] Hóa đơn ${invoice.invoiceNumber} (${invoice.id}) đã quá hạn (${paymentDueDays} ngày). Chuyển status -> OVERDUE.`,
-              );
+              if (updatedCount > 0) {
+                totalMarkedOverdue++;
+                this.logger.log(
+                  `[OverdueCheck] Hóa đơn ${invoice.invoiceNumber} (${invoice.id}) đã quá hạn (${paymentDueDays} ngày). Chuyển status -> OVERDUE.`,
+                );
+              }
             } catch (updateErr: any) {
               this.logger.error(
                 `[OverdueCheck] Lỗi cập nhật quá hạn hóa đơn ${invoice.id}: ${updateErr?.message || updateErr}`,
@@ -318,6 +344,7 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
       this.logger.error(`[OverdueCheck] Lỗi trong chu kỳ quét quá hạn: ${error?.message || error}`);
     } finally {
       this.isCheckingOverdue = false;
+      await this.releaseDistributedLock(lockKey, lockToken);
     }
   }
 }

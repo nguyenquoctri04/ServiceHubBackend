@@ -95,4 +95,5 @@ export class InvoicesController {
   async handleViolationFineImposed(@Payload() envelope: EventEnvelope<any>) {
     await this.service.handleViolationFineImposedEvent(envelope);
   }
+
 }

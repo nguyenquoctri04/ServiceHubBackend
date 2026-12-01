@@ -13,6 +13,11 @@ export class AuthController {
     private readonly jwtService: JwtService
   ) {}
 
+  @Get("test")
+  async test() {
+    return "ABCD";
+  }
+
   // Giới hạn riêng, chặt hơn default: chống brute-force tạo tài khoản hàng loạt.
   @UseGuards(AuthThrottleGuard)
   @Post('register')

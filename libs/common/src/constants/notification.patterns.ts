@@ -57,6 +57,24 @@ export class NotificationPatterns {
     "notifications.emitContractStatusChanged";
   public static readonly PAYMENT_COMPLETED =
     "notifications.payment.completed";
+  public static readonly OPEN_DISPUTE_CONVERSATION =
+    "notifications.conversations.open-dispute";
+  public static readonly CLOSE_DISPUTE_CONVERSATION =
+    "notifications.conversations.close-dispute";
+  public static readonly GET_DISPUTE_CONVERSATION =
+    "notifications.conversations.get-dispute";
+  public static readonly GET_CONVERSATION_MESSAGES =
+    "notifications.conversations.get-messages";
+  public static readonly SEND_CONVERSATION_MESSAGE =
+    "notifications.conversations.send-message";
+  public static readonly SEND_DIRECT_MESSAGE =
+    "notifications.conversations.send-direct-message";
+  public static readonly GET_CONVERSATIONS =
+    "notifications.conversations.list";
+  public static readonly GET_UNREAD_CONVERSATION_COUNT =
+    "notifications.conversations.unread-count";
+  public static readonly DELETE_CONVERSATION =
+    "notifications.conversations.delete";
 }
 
 export class IdentityNotificationPatterns {

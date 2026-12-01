@@ -26,6 +26,18 @@ export class CustomerIdentitiesController {
         return this.service.getProviderDetailForCustomer(payload.providerId);
     }
 
+    @MessagePattern({ cmd: CustomerPatterns.GET_PROVIDER_IDENTITY_ID_FOR_CHAT })
+    async getProviderIdentityIdForChat(@Payload() payload: { providerId: string }) {
+        return this.service.getProviderIdentityIdForChat(payload.providerId);
+    }
+
+    @MessagePattern({ cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES })
+    async getConversationMemberNames(
+        @Payload() payload: { identityIds: string[] },
+    ) {
+        return this.service.getConversationMemberNames(payload.identityIds);
+    }
+
     @MessagePattern({ cmd: CustomerPatterns.GET_CUSTOMER_INFORMATION })
     async getCustomerInformation(
         @Payload()

@@ -13,14 +13,18 @@ async function bootstrap() {
     credentials: true,
   });
 
-  app.connectMicroservice<MicroserviceOptions>(
-    getRabbitMqOptions(SERVICE_QUEUES.NOTIFICATION),
-  );
-
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   app.useGlobalFilters(new GlobalExceptionFilter());
   app.useGlobalInterceptors(new ResponseInterceptor());
-  app.useGlobalGuards(app.get(HmacGuard));
+  const hmacGuard = app.get(HmacGuard);
+  app.useGlobalGuards(hmacGuard);
+
+  // Đăng ký global guard trước khi Nest tạo các message handler cho microservice.
+  // Hybrid app cần inheritAppConfig để RabbitMQ handlers dùng cùng cấu hình global.
+  const notificationMicroservice = app.connectMicroservice<MicroserviceOptions>(
+    getRabbitMqOptions(SERVICE_QUEUES.NOTIFICATION),
+    { inheritAppConfig: true },
+  );
 
   await app.startAllMicroservices();
   await app.listen(process.env.PORT_NOTIFICATION_SERVICE || 3009);

@@ -11,6 +11,8 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 
 import { NotificationsGateway } from './notifications.gateway';
+import { ConversationsController } from './conversations.controller';
+import { ConversationsService } from './conversations.service';
 
 const clientProviders: ClientsModuleAsyncOptions = [
   {
@@ -40,12 +42,14 @@ const clientProviders: ClientsModuleAsyncOptions = [
     NotificationsController,
     CustomerNotificationsController,
     ProviderNotificationsController,
+    ConversationsController,
   ],
   providers: [
     NotificationsService,
     CustomerNotificationsService,
     ProviderNotificationsService,
     NotificationsGateway,
+    ConversationsService,
   ],
   exports: [NotificationsGateway],
 })

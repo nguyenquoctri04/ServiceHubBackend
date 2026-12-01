@@ -118,12 +118,40 @@ export class MetersService {
     const { meter, room, contract } = context;
     if (!meter) throw new RpcException(new NotFoundException('Meter missing in context'));
 
+    const numericValue = Number(data.value);
+    if (!Number.isFinite(numericValue) || numericValue < 0) {
+      throw new RpcException(new BadRequestException('Chỉ số công tơ không hợp lệ'));
+    }
+
+    if (this.prisma.meterReading?.findFirst) {
+      const previousReading = await this.prisma.meterReading.findFirst({
+        where: {
+          meterId: meter.id,
+          status: 'VALID',
+          ...(data.roomId
+            ? { roomId: data.roomId }
+            : data.contractId
+              ? { contractId: data.contractId }
+              : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { value: true },
+      });
+      if (previousReading && numericValue <= Number(previousReading.value)) {
+        throw new RpcException(
+          new BadRequestException(
+            `Chỉ số mới (${numericValue}) phải lớn hơn chỉ số kỳ trước (${Number(previousReading.value)})`,
+          ),
+        );
+      }
+    }
+
     const reading = await this.prisma.meterReading.create({
       data: {
         meterId: meter.id,
         roomId: data.roomId ?? null,
         contractId: data.contractId ?? null,
-        value: data.value,
+        value: numericValue,
         source,
         imgUrl: data.imgUrl,
         recordedBy,
@@ -151,6 +179,31 @@ export class MetersService {
     ]);
     const roomsMap = Object.fromEntries((rooms || []).map((r: any) => [r.id, r]));
 
+    const meterIds = [...new Set(rows.map(r => r.meterId).filter(Boolean))];
+    const previousReadings =
+      meterIds.length > 0 && this.prisma.meterReading?.findMany
+        ? await this.prisma.meterReading.findMany({
+            where: {
+              meterId: { in: meterIds },
+              status: 'VALID',
+              OR: [
+                ...(roomIds.length > 0 ? [{ roomId: { in: roomIds } }] : []),
+                ...(contractIds.length > 0 ? [{ contractId: { in: contractIds } }] : []),
+              ],
+            },
+            orderBy: { createdAt: 'desc' },
+            select: { meterId: true, roomId: true, contractId: true, value: true },
+          })
+        : [];
+
+    const previousByScope = new Map<string, number>();
+    for (const r of previousReadings) {
+      const key = `${r.meterId}:${r.roomId || r.contractId || ''}`;
+      if (!previousByScope.has(key)) {
+        previousByScope.set(key, Number(r.value));
+      }
+    }
+
     const results = rows.map(row => {
       let isValid = true;
       let errors = [];
@@ -161,6 +214,18 @@ export class MetersService {
       if (row.contractId) {
         const contract = contractsMap?.[row.contractId];
         if (!contract || contract.providerId !== providerId) { isValid = false; errors.push('Invalid contractId or unauthorized'); }
+      }
+      const numericValue = Number(row.value);
+      if (row.value === undefined || row.value === null || !Number.isFinite(numericValue) || numericValue < 0) {
+        isValid = false;
+        errors.push('Chỉ số mới không hợp lệ');
+      } else {
+        const scopeKey = `${row.meterId}:${row.roomId || row.contractId || ''}`;
+        const prevVal = previousByScope.get(scopeKey);
+        if (prevVal !== undefined && numericValue <= prevVal) {
+          isValid = false;
+          errors.push(`Chỉ số mới (${numericValue}) phải lớn hơn chỉ số cũ (${prevVal})`);
+        }
       }
       
       return { row, isValid, errors };

@@ -50,8 +50,8 @@ export class ServicesService {
     // Note: BFF should now orchestrate this validation or pass the resolved address.
     const isExternalService = false; // Simplified; rely on BFF for business rules
     
-    const finalAddress = dto.address;
-    if (!finalAddress) {
+    const finalAddress = dto.address?.trim() || '';
+    if (isExternalService && !finalAddress) {
       throw new RpcException({ status: 400, message: 'Address is required to create a service' });
     }
 

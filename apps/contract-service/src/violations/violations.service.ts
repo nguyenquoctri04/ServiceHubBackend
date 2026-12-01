@@ -495,6 +495,28 @@ export class ViolationsService {
       if (terminates && violation.contract.status !== 'ACTIVE') {
         throw new RpcException({ statusCode: 400, message: 'Chỉ có thể chấm dứt hợp đồng đang hiệu lực.' });
       }
+      if (typeof tx.violationAction?.findFirst === 'function') {
+        const recentDuplicate = await tx.violationAction.findFirst({
+          where: {
+            violationCaseId: violation.id,
+            performedBy: data.performedBy,
+            actionType: data.actionType as ViolationActionType,
+            reason: data.description,
+            createdAt: { gte: new Date(now.getTime() - 10_000) },
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (recentDuplicate) {
+          return {
+            success: true,
+            action: recentDuplicate,
+            contractId: violation.contractId,
+            customerId: violation.contract.customerId,
+            terminated: false,
+            deduplicated: true,
+          };
+        }
+      }
       const action = await tx.violationAction.create({
         data: {
           violationCaseId: violation.id,

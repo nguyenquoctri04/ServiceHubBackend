@@ -2,9 +2,6 @@
 
 FROM node:20-alpine AS dev
 
-ARG APP_NAME
-
-ENV APP_NAME=${APP_NAME}
 ENV NODE_ENV=development
 ENV NODE_OPTIONS="--max-old-space-size=384"
 
@@ -20,16 +17,12 @@ RUN apk add --no-cache \
 
 COPY package*.json ./
 
-RUN npm ci \
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci \
     && rm -rf node_modules/@swc/core node_modules/@swc/core-win32-x64-msvc \
               node_modules/@swc/cli
 
 COPY . .
-
-# Generate Prisma Client nếu service có Prisma
-RUN if [ -f "apps/${APP_NAME}/prisma/schema.prisma" ]; then \
-      npx prisma generate --schema=apps/${APP_NAME}/prisma/schema.prisma; \
-    fi
 
 # Tạo thư mục GnuPG
 RUN mkdir -p ${GNUPGHOME} \
@@ -37,7 +30,15 @@ RUN mkdir -p ${GNUPGHOME} \
 
 # NestJS cần ghi dist
 RUN mkdir -p /usr/src/app/dist \
-    && chmod -R 777 /usr/src/app
+    && chmod 755 /usr/src/app/dist
+
+ARG APP_NAME
+ENV APP_NAME=${APP_NAME}
+
+# Generate Prisma Client nếu service có Prisma
+RUN if [ -f "apps/${APP_NAME}/prisma/schema.prisma" ]; then \
+      npx prisma generate --schema=apps/${APP_NAME}/prisma/schema.prisma; \
+    fi
 
 CMD ["sh", "-c", "node_modules/.bin/nest start ${APP_NAME}"]
 

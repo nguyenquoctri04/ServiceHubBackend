@@ -150,8 +150,8 @@ describe('UniversalSearchService', () => {
       const actionRes = await service.search('provider-123', { q: 'tao hop dong' });
       expect(actionRes.quickActions.some((a) => a.id === 'action-contracts-list')).toBe(true);
 
-      const ocrActionRes = await service.search('provider-123', { q: 'ocr' });
-      expect(ocrActionRes.quickActions.some((a) => a.id === 'action-meter-reading')).toBe(true);
+      const meterActionRes = await service.search('provider-123', { q: 'chot so' });
+      expect(meterActionRes.quickActions.some((a) => a.id === 'action-meter-reading')).toBe(true);
     });
 
     it('searches PROPERTY, SERVICE, VIOLATION and deep-links ROOM to /provider/properties/:propertyId and INVOICE to ?search=', async () => {
@@ -2018,6 +2018,12 @@ describe('UniversalSearchService', () => {
             availableBalance: 83566800,
           });
         }
+        if (pattern.cmd === 'billing.invoices.revenueGrowth') {
+          return Promise.resolve([
+            { month: 'T11', total: 70000000 },
+            { month: 'T12', total: 83271600 },
+          ]);
+        }
         return Promise.resolve(null);
       });
 
@@ -2035,6 +2041,9 @@ describe('UniversalSearchService', () => {
       expect(res.allTimeRevenueVnd).toBe(250000000);
       expect(res.allTimePaidRevenueVnd).toBe(183566800);
       expect(res.monthlyRevenueVnd).toBe(83271600);
+      expect(res.previousMonthRevenueVnd).toBe(70000000);
+      expect(res.monthlyDeltaAmountVnd).toBe(13271600);
+      expect(res.trend6Months).toHaveLength(2);
       expect(res.unpaidRevenueVnd).toBe(66433200);
       expect(res.availableBalanceVnd).toBe(83566800);
       expect(res.totalInvoicesCount).toBe(12);

@@ -789,7 +789,6 @@ async function main() {
         for (let i = 0; i < sortedMonths.length; i++) {
             const monthKey = sortedMonths[i];
             const monthInvs = byMonth.get(monthKey)!;
-            const monthTotal = monthInvs.reduce((sum, inv) => sum + Number(inv.total), 0);
             const [year, month] = monthKey.split("-").map(Number);
             const payoutDate = new Date(year, month, 5, 10, 0, 0); // Ngày 5 tháng kế tiếp
 
@@ -801,22 +800,24 @@ async function main() {
                 status: "COMPLETED" as PayoutBatchStatus,
                 createdAt: payoutDate,
             });
-            ledgerInserts.push({
-                id: ledgerId(ledgerCounter++),
-                providerId: pid,
-                invoiceId: null,
-                payoutBatchId: bId,
-                type: "PAYOUT" as LedgerType,
-                amount: monthTotal,
-                currency: "VND",
-                status: "SUCCEEDED" as LedgerStatus,
-                referenceId: `PAYOUT:${bCode}:${pid}`,
-                idempotencyKey: `PAYOUT_IDEMP:${bCode}:${pid}`,
-                externalTransactionId: `TXN-PO-${bCode}-${pid.substring(pid.length - 4)}`,
-                errorMessage: null,
-                createdAt: payoutDate,
-                updatedAt: payoutDate,
-                completedAt: payoutDate,
+            monthInvs.forEach((inv, invIdx) => {
+                ledgerInserts.push({
+                    id: ledgerId(ledgerCounter++),
+                    providerId: pid,
+                    invoiceId: inv.id,
+                    payoutBatchId: bId,
+                    type: "PAYOUT" as LedgerType,
+                    amount: inv.total,
+                    currency: "VND",
+                    status: "SUCCEEDED" as LedgerStatus,
+                    referenceId: `PAYOUT:${bCode}:${pid}:${inv.id}`,
+                    idempotencyKey: `PAYOUT_IDEMP:${bCode}:${pid}:${inv.id}`,
+                    externalTransactionId: invIdx === 0 ? `TXN-PO-${bCode}-${pid.substring(pid.length - 4)}` : null,
+                    errorMessage: null,
+                    createdAt: payoutDate,
+                    updatedAt: payoutDate,
+                    completedAt: payoutDate,
+                });
             });
         }
     }

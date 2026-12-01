@@ -74,7 +74,7 @@ const ALL_QUICK_ACTIONS: ScopedQuickAction[] = [
     title: 'Ghi chỉ số điện / nước',
     route: '/provider/meter-reading',
     scopes: ['PROPERTY_MANAGER'],
-    keywords: ['dien nuoc', 'chot so', 'import excel', 'ocr', 'dong ho'],
+    keywords: ['dien nuoc', 'chot so', 'import excel', 'dong ho'],
   },
   {
     id: 'action-revenue-report',
@@ -4188,12 +4188,20 @@ ${sanitizedQuery}
           }
 
           case 'FINANCIAL_REVENUE': {
-            const statsRpc = await this.safeBoundedRpc<any>(
-              this.billingClient,
-              { cmd: ProviderBillingPatterns.INVOICES_DASHBOARD_STATS },
-              { providerId },
-              this.snapshotRpcTimeoutMs,
-            );
+            const [statsRpc, growthRpc] = await Promise.all([
+              this.safeBoundedRpc<any>(
+                this.billingClient,
+                { cmd: ProviderBillingPatterns.INVOICES_DASHBOARD_STATS },
+                { providerId },
+                this.snapshotRpcTimeoutMs,
+              ),
+              this.safeBoundedRpc<Array<{ month: string; total: number }>>(
+                this.billingClient,
+                { cmd: ProviderBillingPatterns.INVOICES_REVENUE_GROWTH },
+                { providerId },
+                this.snapshotRpcTimeoutMs,
+              ),
+            ]);
 
             if (statsRpc.isUnavailable) {
               return this.createServiceUnavailableResponse(
@@ -4225,6 +4233,29 @@ ${sanitizedQuery}
             const totalInvoices = Number(stats?.totalInvoicesCount || 0);
             const paidInvoices = Number(stats?.paidInvoicesCount || 0);
             const unpaidInvoices = Number(stats?.unpaidInvoicesCount || 0);
+            const trend6Months = Array.isArray(growthRpc.data) ? growthRpc.data : [];
+            const previousMonthRevenueVnd =
+              trend6Months.length >= 2
+                ? Number(trend6Months[trend6Months.length - 2]?.total || 0)
+                : trend6Months.length === 1
+                  ? Number(trend6Months[0]?.total || 0)
+                  : undefined;
+            const currentPaidMonthVnd =
+              trend6Months.length >= 1
+                ? Number(trend6Months[trend6Months.length - 1]?.total || 0)
+                : undefined;
+            const monthlyDeltaAmountVnd =
+              previousMonthRevenueVnd !== undefined && currentPaidMonthVnd !== undefined
+                ? currentPaidMonthVnd - previousMonthRevenueVnd
+                : undefined;
+            const monthlyDeltaPercent =
+              previousMonthRevenueVnd !== undefined && monthlyDeltaAmountVnd !== undefined
+                ? previousMonthRevenueVnd > 0
+                  ? Number(((monthlyDeltaAmountVnd / previousMonthRevenueVnd) * 100).toFixed(2))
+                  : (currentPaidMonthVnd || 0) > 0
+                    ? 100
+                    : 0
+                : undefined;
 
             const timeRangeArg = args?.filters?.timeRange;
             const isAllTimeIntent =
@@ -4266,6 +4297,10 @@ ${sanitizedQuery}
               monthlyRevenueVnd: rev,
               unpaidRevenueVnd: unpaid,
               availableBalanceVnd: availableBalance,
+              ...(previousMonthRevenueVnd !== undefined ? { previousMonthRevenueVnd } : {}),
+              ...(monthlyDeltaAmountVnd !== undefined ? { monthlyDeltaAmountVnd } : {}),
+              ...(monthlyDeltaPercent !== undefined ? { monthlyDeltaPercent } : {}),
+              ...(trend6Months.length > 0 ? { trend6Months } : {}),
               collectionRatePercent,
               totalInvoicesCount: totalInvoices,
               paidInvoicesCount: paidInvoices,

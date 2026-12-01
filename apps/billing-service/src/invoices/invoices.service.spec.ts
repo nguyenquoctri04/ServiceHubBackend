@@ -168,6 +168,19 @@ describe('InvoicesService', () => {
     const { service } = makeService(prisma);
 
     const stats = await service.getDashboardStats('provider-1');
+    expect(prisma.invoice.aggregate).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: {
+          providerId: 'provider-1',
+          status: 'PAID',
+          updatedAt: {
+            gte: expect.any(Date),
+            lte: expect.any(Date),
+          },
+        },
+      }),
+    );
     expect(stats).toEqual({
       monthlyRevenue: 83271600,
       unpaidRevenue: 66433200,
@@ -181,6 +194,31 @@ describe('InvoicesService', () => {
       availableBalance: 83566800,
       pendingPayout: 0,
     });
+  });
+
+  it('returns 0 monthlyRevenue when current month has no PAID invoices instead of falling back to an older month', async () => {
+    const findFirst = jest.fn();
+    const prisma = {
+      invoice: {
+        findFirst,
+        aggregate: jest
+          .fn()
+          .mockResolvedValueOnce({ _sum: { total: null }, _count: { id: 0 } })
+          .mockResolvedValueOnce({ _sum: { total: 5000000 }, _count: { id: 1 } })
+          .mockResolvedValueOnce({ _sum: { total: 50000000 }, _count: { id: 5 } })
+          .mockResolvedValueOnce({ _sum: { total: 45000000 }, _count: { id: 4 } }),
+      },
+      ledger: {
+        groupBy: jest.fn().mockResolvedValue([
+          { type: 'INCOME', status: 'SUCCEEDED', _sum: { amount: 45000000 } },
+        ]),
+      },
+    };
+    const { service } = makeService(prisma);
+
+    const stats = await service.getDashboardStats('provider-1');
+    expect(stats.monthlyRevenue).toBe(0);
+    expect(findFirst).not.toHaveBeenCalled();
   });
 
   describe('handleContractActivationFailedEvent', () => {

@@ -17,12 +17,16 @@ interface ActiveProviderUser {
 }
 
 const TTL_MS = 5 * 60 * 1000;
-const IDENTITY_RPC_TIMEOUT_MS = 2500;
+const IDENTITY_RPC_TIMEOUT_MS = 10000;
 const MAX_CACHE_ENTRIES = 1000;
 
 @Injectable()
 export class ProviderCacheService {
   private readonly cache = new Map<string, CacheEntry>();
+  private readonly inFlight = new Map<
+    string,
+    Promise<{ providerId: string; providerType?: ProviderWorkspaceType }>
+  >();
 
   constructor(
     @Inject('IDENTITY_SERVICE') private readonly identityClient: ClientProxy,
@@ -48,6 +52,26 @@ export class ProviderCacheService {
     if (cached && cached.expiresAt > now) {
       return { providerId: cached.providerId, providerType: cached.providerType };
     }
+
+    const pending = this.inFlight.get(cacheKey);
+    if (pending) {
+      return pending;
+    }
+
+    const lookupPromise = this.fetchAndCacheProviderContext(cacheKey, identityId, providerId);
+    this.inFlight.set(cacheKey, lookupPromise);
+    try {
+      return await lookupPromise;
+    } finally {
+      this.inFlight.delete(cacheKey);
+    }
+  }
+
+  private async fetchAndCacheProviderContext(
+    cacheKey: string,
+    identityId: string,
+    providerId: string,
+  ): Promise<{ providerId: string; providerType?: ProviderWorkspaceType }> {
     const provider = await this.proxy.send(
       this.identityClient,
       { cmd: ProviderIdentityPatterns.GET_BY_ID_FOR_IDENTITY },
@@ -62,6 +86,7 @@ export class ProviderCacheService {
       provider?.providerType === 'PROPERTY_MANAGER' || provider?.providerType === 'EXTERNAL_SERVICE'
         ? (provider.providerType as ProviderWorkspaceType)
         : undefined;
+    const now = Date.now();
     if (!this.cache.has(cacheKey) && this.cache.size >= MAX_CACHE_ENTRIES) {
       for (const [k, entry] of this.cache.entries()) {
         if (entry.expiresAt <= now) {

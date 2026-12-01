@@ -1,5 +1,4 @@
 import { Module } from '@nestjs/common';
-import { ProviderCacheService } from './provider-cache.service';
 import { ProviderBffService } from './provider-bff.service';
 import { ProviderBillingModule } from './billing/provider-billing.module';
 import { ProviderCatalogModule } from './catalog/provider-catalog.module';
@@ -19,6 +18,6 @@ import { ProviderSearchModule } from './search/provider-search.module';
     ProviderInsightsModule,
     ProviderSearchModule,
   ],
-  providers: [ProviderCacheService, ProviderBffService],
+  providers: [ProviderBffService],
 })
 export class ProviderModule {}

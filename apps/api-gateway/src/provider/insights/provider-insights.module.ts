@@ -3,7 +3,6 @@ import { ProviderInsightsController } from './provider-insights.controller';
 import { ProviderInsightsService } from './provider-insights.service';
 import { SnapshotBuilderService } from './snapshot-builder.service';
 import { GeminiProviderService } from './gemini-provider.service';
-import { ProviderCacheService } from '../provider-cache.service';
 import { ProviderBffService } from '../provider-bff.service';
 
 @Module({
@@ -12,7 +11,6 @@ import { ProviderBffService } from '../provider-bff.service';
     ProviderInsightsService,
     SnapshotBuilderService,
     GeminiProviderService,
-    ProviderCacheService,
     ProviderBffService,
   ],
   exports: [ProviderInsightsService, GeminiProviderService],

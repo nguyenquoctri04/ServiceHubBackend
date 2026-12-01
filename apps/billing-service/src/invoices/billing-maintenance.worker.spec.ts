@@ -175,6 +175,37 @@ describe('BillingMaintenanceWorker', () => {
         cursor: { id: 'inv-batch1-49' },
       }));
     });
+
+    it('caches contract lookups per contractId within a single reconciliation run', async () => {
+      const invoices = [
+        {
+          id: 'inv-dup-1',
+          contractId: 'ctr-shared',
+          providerId: 'prv-1',
+          total: 1000000,
+          revision: 1,
+          updatedAt: new Date('2026-11-07T03:00:00.000Z'),
+        },
+        {
+          id: 'inv-dup-2',
+          contractId: 'ctr-shared',
+          providerId: 'prv-1',
+          total: 2000000,
+          revision: 1,
+          updatedAt: new Date('2026-11-07T03:00:00.000Z'),
+        },
+      ];
+
+      prisma.invoice.findMany.mockResolvedValueOnce(invoices);
+      secureRpc.send.mockResolvedValueOnce({
+        id: 'ctr-shared',
+        status: 'ACTIVE',
+      });
+
+      await worker.reconcileStaleInvoices();
+
+      expect(secureRpc.send).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('markOverdueInvoices', () => {

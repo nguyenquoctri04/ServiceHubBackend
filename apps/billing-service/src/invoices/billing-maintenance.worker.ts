@@ -127,6 +127,7 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
       const MAX_ITEMS_PER_RUN = 500;
       let cursor: string | undefined = undefined;
       let totalProcessed = 0;
+      const contractCache = new Map<string, any>();
 
       while (totalProcessed < MAX_ITEMS_PER_RUN) {
         const queryOptions: any = {
@@ -157,12 +158,19 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
           if (!invoice.contractId) continue;
 
           try {
-            const contract = await this.secureRpc.send<any>(
-              this.contractClient,
-              { cmd: ProviderContractPatterns.FIND_ONE },
-              { providerId: invoice.providerId, contractId: invoice.contractId },
-              5000,
-            );
+            const cacheKey = `${invoice.providerId}:${invoice.contractId}`;
+            let contract: any;
+            if (contractCache.has(cacheKey)) {
+              contract = contractCache.get(cacheKey);
+            } else {
+              contract = await this.secureRpc.send<any>(
+                this.contractClient,
+                { cmd: ProviderContractPatterns.FIND_ONE },
+                { providerId: invoice.providerId, contractId: invoice.contractId },
+                5000,
+              );
+              contractCache.set(cacheKey, contract ?? null);
+            }
 
             if (contract && (contract.status === 'PENDING_PAYMENT' || contract.status === 'PENDING_SIGNATURE')) {
               this.logger.warn(

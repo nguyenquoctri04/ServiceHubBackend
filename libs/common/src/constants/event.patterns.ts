@@ -16,4 +16,5 @@ export class BillingEventPatterns {
 
 export class ViolationEventPatterns {
   public static readonly FINE_IMPOSED = 'violation.fine_imposed.v1';
+  public static readonly CASE_RESOLVED = 'violation.case_resolved.v1';
 }

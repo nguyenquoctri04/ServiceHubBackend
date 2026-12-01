@@ -73,6 +73,14 @@ export class NotificationsGateway
       .emit("contract.signature-status.changed.v1", payload);
   }
 
+  emitChatMessage(userId: string, message: unknown) {
+    this.server.to(this.getUserRoom(userId)).emit('chat:message', message);
+  }
+
+  emitConversationClosed(userId: string, payload: unknown) {
+    this.server.to(this.getUserRoom(userId)).emit('chat:conversation-closed', payload);
+  }
+
   emitNewNotification(userId: string, notification: unknown) {
     this.server
       .to(this.getUserRoom(userId))

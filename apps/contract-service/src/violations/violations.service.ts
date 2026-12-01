@@ -65,7 +65,14 @@ export class ViolationsService {
 
       const reportView = isCustomerViolation ? 'REPORTED_BY_ME' : 'REPORTED_AGAINST_ME';
       const canProviderProcess = isCustomerViolation && c.status === 'REPORTED';
-      const canProviderAppeal = !isCustomerViolation && c.status === 'REPORTED';
+      const appealWindowOpen = c.status === 'REPORTED';
+      const hasOpenAppeal = c.appeals.some(
+        (appeal) =>
+          appeal.appellantId === actorId &&
+          (appeal.status === AppealStatus.PENDING ||
+            appeal.status === AppealStatus.APPROVED),
+      );
+      const canProviderAppeal = !isCustomerViolation && appealWindowOpen && !hasOpenAppeal;
 
       return {
         id: c.id,
@@ -80,6 +87,7 @@ export class ViolationsService {
         reportView,
         canProviderProcess,
         canProviderAppeal,
+        appealDeadlineAt: null,
         evidence: (c as any).evidence?.map((e: any) => ({
           id: e.id,
           fileUrl: e.fileUrl,
@@ -112,6 +120,8 @@ export class ViolationsService {
   }
 
   async createAppeal(data: { providerId: string; violationCaseId: string; reason: string; appellantId: string }) {
+    const reason = data.reason?.trim();
+    if (!reason || reason.length > 4000) throw new RpcException({ statusCode: 400, message: 'Lý do không đồng ý phải có từ 1 đến 4000 ký tự.' });
     const violation = await this.prisma.violationCase.findFirst({
       where: {
         id: data.violationCaseId,
@@ -123,22 +133,33 @@ export class ViolationsService {
       throw new RpcException({ statusCode: 404, message: 'Không tìm thấy báo cáo có thể khiếu nại.' });
     }
 
-    const existingAppeal = await this.prisma.violationAppeal.findFirst({
-      where: { violationCaseId: data.violationCaseId, appellantId: data.appellantId, status: AppealStatus.PENDING },
-      select: { id: true },
-    });
-    if (existingAppeal) throw new RpcException({ statusCode: 409, message: 'Khiếu nại đang được xử lý.' });
+    if (violation.status !== 'REPORTED') {
+      throw new RpcException({ statusCode: 409, message: 'Chỉ có thể yêu cầu không đồng ý khi báo cáo chưa được xử lý.' });
+    }
 
-    const appeal = await this.prisma.violationAppeal.create({
-      data: {
-        violationCaseId: data.violationCaseId,
-        appellantId: data.appellantId,
-        reason: data.reason,
-        status: AppealStatus.PENDING,
-        createdAt: new Date(),
-        updatedAt: new Date()
-      }
-    });
+    const appeal = await this.prisma.$transaction(async (tx) => {
+      const currentCase = await tx.violationCase.findFirst({
+        where: { id: data.violationCaseId, providerId: data.providerId, status: 'REPORTED' },
+        select: { id: true },
+      });
+      if (!currentCase) throw new RpcException({ statusCode: 409, message: 'Báo cáo đã được xử lý; không thể yêu cầu mở tranh chấp.' });
+      const existingAppeal = await tx.violationAppeal.findFirst({
+        where: { violationCaseId: data.violationCaseId, appellantId: data.appellantId, status: { in: [AppealStatus.PENDING, AppealStatus.APPROVED] } },
+        select: { id: true },
+      });
+      if (existingAppeal) throw new RpcException({ statusCode: 409, message: 'Yêu cầu tranh chấp đang được xử lý.' });
+      const now = new Date();
+      return tx.violationAppeal.create({
+        data: {
+          violationCaseId: data.violationCaseId,
+          appellantId: data.appellantId,
+          reason,
+          status: AppealStatus.PENDING,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+    }, { isolationLevel: 'Serializable' });
 
     return { success: true, appeal };
   }
@@ -318,7 +339,16 @@ export class ViolationsService {
         const existing = await tx.restriction.findFirst({ where: { providerId: data.providerId, customerId: violation.contract.customerId, scopeType: 'PROVIDER', isDeleted: false, OR: [{ endAt: null }, { endAt: { gt: now } }] }, select: { id: true } });
         if (!existing) await tx.restriction.create({ data: { violationActionId: action.id, providerId: data.providerId, customerId: violation.contract.customerId, scopeType: 'PROVIDER', reason: data.description, startAt: now, createdBy: data.performedBy, createdAt: now, updatedAt: now } });
       }
-      if (data.resolveViolation || terminates) await tx.violationCase.update({ where: { id: violation.id }, data: { status: 'RESOLVED', updatedAt: now } });
+      if (data.resolveViolation || terminates) {
+        await tx.violationCase.update({ where: { id: violation.id }, data: { status: 'RESOLVED', updatedAt: now } });
+        await this.outboxService.publishLocal(tx, {
+          aggregateType: 'ViolationCase',
+          aggregateId: violation.id,
+          aggregateRevision: 1,
+          eventType: ViolationEventPatterns.CASE_RESOLVED,
+          payload: { violationCaseId: violation.id, status: 'RESOLVED' },
+        });
+      }
       return { success: true, action, contractId: violation.contractId, customerId: violation.contract.customerId, terminated: terminates };
     }, { isolationLevel: 'Serializable' });
     if (result.terminated) {

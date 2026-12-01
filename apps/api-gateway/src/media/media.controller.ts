@@ -34,6 +34,17 @@ export class MediaController {
     };
   }
 
+  @Post('conversation/upload')
+  @UseGuards(JwtAuthGuard)
+  @UseInterceptors(FileInterceptor('file', {
+    limits: { fileSize: 100 * 1024 * 1024 },
+  }))
+  async uploadChatAttachment(@UploadedFile() file: any) {
+    const type = this.validateChatAttachment(file);
+    const url = await this.mediaService.uploadChatAttachment(file);
+    return { url, type, mimeType: file.mimetype, size: file.size };
+  }
+
   @Post('violation/upload')
   @UseGuards(JwtAuthGuard)
   @UseInterceptors(FileInterceptor('file', {
@@ -148,5 +159,29 @@ export class MediaController {
     if (file.size > MAX_SIZE) {
       throw new BadRequestException('Dung lượng file vượt quá giới hạn cho phép (5MB)');
     }
+  }
+
+  private validateChatAttachment(file: any): 'IMAGE' | 'VIDEO' {
+    if (!file) throw new BadRequestException('Vui lòng chọn tệp đính kèm.');
+
+    const extension = (file.originalname || '').toLowerCase().match(/\.[a-z0-9]+$/)?.[0] || '';
+    const imageExtensions = ['.jpg', '.jpeg', '.png', '.webp'];
+    const videoExtensions = ['.mp4', '.mov', '.webm', '.m4v'];
+    const isImage = imageExtensions.includes(extension) &&
+      ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype);
+    const isVideo = videoExtensions.includes(extension) &&
+      ['video/mp4', 'video/quicktime', 'video/webm', 'video/x-m4v'].includes(file.mimetype);
+
+    if (!isImage && !isVideo) {
+      throw new BadRequestException('Chỉ chấp nhận ảnh JPG, PNG, WEBP hoặc video MP4, MOV, WEBM.');
+    }
+    if (isImage && file.size > 5 * 1024 * 1024) {
+      throw new BadRequestException('Mỗi ảnh không được vượt quá 5 MB.');
+    }
+    if (isVideo && file.size >= 100 * 1024 * 1024) {
+      throw new BadRequestException('Mỗi video phải nhỏ hơn 100 MB.');
+    }
+
+    return isImage ? 'IMAGE' : 'VIDEO';
   }
 }

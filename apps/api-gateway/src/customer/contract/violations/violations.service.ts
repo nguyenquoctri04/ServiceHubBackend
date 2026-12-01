@@ -31,4 +31,43 @@ export class CustomerViolationsService {
             { ...dto, customerId },
         );
     }
+
+    async getViolationReports(
+        customerId: string,
+        query: { view?: string; status?: string },
+    ) {
+        return this.secureRpc.send(
+            this.contractClient,
+            { cmd: CustomerPatterns.GET_VIOLATION_REPORTS },
+            { ...query, customerId },
+        );
+    }
+
+    async getViolationReport(customerId: string, violationCaseId: string) {
+        return this.secureRpc.send(
+            this.contractClient,
+            { cmd: CustomerPatterns.GET_VIOLATION_REPORT },
+            { customerId, violationCaseId },
+        );
+    }
+
+    async cancelViolationReport(customerId: string, violationCaseId: string) {
+        return this.secureRpc.send(
+            this.contractClient,
+            { cmd: CustomerPatterns.CANCEL_VIOLATION_REPORT },
+            { customerId, violationCaseId },
+        );
+    }
+
+    async createViolationAppeal(
+        customerId: string,
+        violationCaseId: string,
+        dto: { reason: string },
+    ) {
+        return this.secureRpc.send(
+            this.contractClient,
+            { cmd: CustomerPatterns.CREATE_VIOLATION_APPEAL },
+            { customerId, violationCaseId, reason: dto.reason },
+        );
+    }
 }

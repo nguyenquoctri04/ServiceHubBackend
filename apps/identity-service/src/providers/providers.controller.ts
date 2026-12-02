@@ -5,7 +5,6 @@ import { ProvidersService } from './providers.service';
 import { UpdateProviderProfileDto } from './dto/update-provider-profile.dto';
 import { CreateLegalDocumentDto } from './dto/create-legal-document.dto';
 import { CreateProviderDto } from './dto/create-provider.dto';
-
 @Controller()
 export class ProvidersController {
   constructor(private readonly providersService: ProvidersService) { }
@@ -112,4 +111,34 @@ export class ProvidersController {
     return this.providersService.createProvider(payload.identityId, payload.dto);
   }
 
+  // ── Admin patterns ──────────────────────────────────────────────────────────
+
+  @MessagePattern({ cmd: ProviderIdentityPatterns.ADMIN_PENDING_DOCS })
+  async adminGetPendingDocs() {
+    return this.providersService.adminGetPendingDocs();
+  }
+
+  @MessagePattern({ cmd: ProviderIdentityPatterns.ADMIN_VERIFY_PROVIDER })
+  async adminVerifyProvider(
+    @Payload() payload: {
+      providerId: string;
+      status: 'ACTIVE' | 'REJECTED';
+      reason?: string;
+      adminUserId: string;
+    },
+  ) {
+    return this.providersService.adminVerifyProvider(payload);
+  }
+
+  @MessagePattern({ cmd: ProviderIdentityPatterns.ADMIN_REVIEW_LEGAL_DOC })
+  async adminReviewLegalDoc(
+    @Payload() payload: {
+      docId: string;
+      status: 'VERIFIED' | 'REJECTED';
+      reason: string;
+      adminUserId: string;
+    },
+  ) {
+    return this.providersService.adminReviewLegalDoc(payload);
+  }
 }

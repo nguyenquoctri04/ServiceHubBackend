@@ -25,4 +25,6 @@ export class ProviderBillingPatterns {
   public static readonly INVOICES_RECENT_PAYMENTS = 'billing.invoices.recentPayments';
   public static readonly METERS_DASHBOARD_STATS = 'billing.meters.dashboardStats';
 
+  // Admin Read-only
+  public static readonly ADMIN_INVOICES_FIND = 'billing.admin.invoices.find';
 }

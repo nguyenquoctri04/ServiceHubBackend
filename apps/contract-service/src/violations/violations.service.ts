@@ -3,7 +3,6 @@ import { ClientProxy, RpcException } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
 import { AppealStatus, ViolationActionType } from '@prisma/client-contract';
 import { NotificationPatterns, SecureRpcService, ViolationType } from '@app/common';
-
 @Injectable()
 export class ViolationsService {
   constructor(
@@ -213,5 +212,124 @@ export class ViolationsService {
       },
       orderBy: { name: 'asc' },
     });
+  }
+
+  // ─── Admin: danh sách vi phạm toàn sàn ───────────────────────────────────
+  async adminFindAll(query: {
+    status?: string;
+    targetType?: string;
+    contractId?: string;
+    page?: number;
+    limit?: number;
+  }) {
+    const where: any = {};
+    if (query.status && query.status !== 'ALL') {
+      where.status = query.status;
+    }
+    if (query.targetType && query.targetType !== 'ALL') {
+      where.violationRule = { targetType: query.targetType };
+    }
+    if (query.contractId) {
+      where.contractId = query.contractId;
+    }
+
+    const page = query.page ? Number(query.page) : 1;
+    const limit = query.limit ? Number(query.limit) : 10;
+    const skip = (page - 1) * limit;
+
+    const [total, cases] = await Promise.all([
+      this.prisma.violationCase.count({ where }),
+      this.prisma.violationCase.findMany({
+        where, skip, take: limit,
+        orderBy: { occurredAt: 'desc' },
+        include: {
+          violationRule: true,
+          contract: { select: { contractNumber: true, providerId: true, customerId: true } },
+          actions: { orderBy: { createdAt: 'desc' } },
+          appeals: { orderBy: { createdAt: 'desc' } },
+        },
+      }),
+    ]);
+
+    return { data: cases, total, page, limit, totalPages: Math.ceil(total / limit) };
+  }
+
+  // ─── Admin: chi tiết một vi phạm ─────────────────────────────────────────
+  async adminFindOne(id: string) {
+    const violationCase = await this.prisma.violationCase.findUnique({
+      where: { id },
+      include: {
+        violationRule: true,
+        contract: { select: { contractNumber: true, providerId: true, customerId: true } },
+        actions: { orderBy: { createdAt: 'desc' } },
+        appeals: { orderBy: { createdAt: 'desc' } },
+        evidence: true,
+      },
+    });
+    if (!violationCase) {
+      throw new RpcException({ statusCode: 404, message: 'Không tìm thấy báo cáo vi phạm.' });
+    }
+    return violationCase;
+  }
+
+  // ─── Admin: xử lý vi phạm (không lọc theo providerId) ────────────────────
+  async adminHandleViolationAction(data: {
+    violationCaseId: string;
+    action: 'FINE' | 'RESTRICT' | 'DISMISS';
+    reason: string;
+    adminUserId: string;
+  }) {
+    const now = new Date();
+    return this.prisma.$transaction(async (tx) => {
+      const violation = await tx.violationCase.findUnique({
+        where: { id: data.violationCaseId },
+        include: {
+          contract: { select: { id: true, customerId: true, providerId: true, status: true } },
+        },
+      });
+      if (!violation) {
+        throw new RpcException({ statusCode: 404, message: 'Không tìm thấy báo cáo vi phạm.' });
+      }
+      if (violation.status !== 'REPORTED') {
+        throw new RpcException({ statusCode: 400, message: 'Chỉ có thể xử lý vi phạm ở trạng thái REPORTED.' });
+      }
+
+      // Kiểm tra DisputeFreeze trước khi áp dụng FINE
+      if (data.action === 'FINE') {
+        const contract = await tx.contract.findUnique({ where: { id: violation.contractId } });
+        const isExecutionPaused = (contract as any)?.isExecutionPaused ?? false;
+        if (isExecutionPaused) {
+          throw new RpcException({ statusCode: 409, message: 'Hợp đồng đang bị đóng băng tranh chấp. Không thể áp dụng phạt.' });
+        }
+      }
+
+      const actionType =
+        data.action === 'FINE' ? ViolationActionType.FINE
+        : data.action === 'RESTRICT' ? ViolationActionType.RESTRICT
+        : ViolationActionType.NO_ACTION;
+
+      const action = await tx.violationAction.create({
+        data: {
+          violationCaseId: violation.id,
+          performedBy: data.adminUserId,
+          actionType,
+          reason: data.reason,
+          createdAt: now,
+        },
+      });
+
+      await tx.violationCase.update({
+        where: { id: violation.id },
+        data: { status: 'RESOLVED', updatedAt: now },
+      });
+
+      return {
+        success: true,
+        action,
+        contractId: violation.contractId,
+        providerId: violation.contract?.providerId,
+        customerId: violation.contract?.customerId,
+      };
+    }, { isolationLevel: 'Serializable' });
   }
 }

@@ -306,4 +306,77 @@ export class ProvidersService {
     return provider;
   }
 
+  // ─── Admin: lấy danh sách provider có tài liệu pháp lý chờ duyệt ─────────
+  async adminGetPendingDocs() {
+    const docs = await this.prisma.providerLegalDocument.findMany({
+      where: { verificationStatus: 'PENDING' },
+      include: {
+        provider: {
+          select: {
+            id: true,
+            providerName: true,
+            status: true,
+            address: true,
+            phone: true,
+            email: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    return docs;
+  }
+
+  // ─── Admin: duyệt/từ chối Provider ────────────────────────────────────────
+  async adminVerifyProvider(data: {
+    providerId: string;
+    status: 'ACTIVE' | 'REJECTED';
+    reason?: string;
+    adminUserId: string;
+  }) {
+    const provider = await this.prisma.provider.findUnique({
+      where: { id: data.providerId },
+    });
+    if (!provider) {
+      throw new RpcException({ status: 404, message: 'Provider not found' });
+    }
+
+    const updated = await this.prisma.provider.update({
+      where: { id: data.providerId },
+      data: {
+        status: data.status === 'ACTIVE' ? 'ACTIVE' : ('DISABLE' as any),
+        updatedAt: new Date(),
+      },
+      select: { id: true, providerName: true, status: true },
+    });
+
+    return updated;
+  }
+
+  // ─── Admin: duyệt/từ chối tài liệu pháp lý ───────────────────────────────
+  async adminReviewLegalDoc(data: {
+    docId: string;
+    status: 'VERIFIED' | 'REJECTED';
+    reason: string;
+    adminUserId: string;
+  }) {
+    const doc = await this.prisma.providerLegalDocument.findUnique({
+      where: { id: data.docId },
+    });
+    if (!doc) {
+      throw new RpcException({ status: 404, message: 'Document not found' });
+    }
+
+    const updated = await this.prisma.providerLegalDocument.update({
+      where: { id: data.docId },
+      data: {
+        verificationStatus: data.status,
+        verifiedBy: data.adminUserId,
+        verifiedAt: new Date(),
+        note: data.reason,
+      },
+    });
+
+    return updated;
+  }
 }

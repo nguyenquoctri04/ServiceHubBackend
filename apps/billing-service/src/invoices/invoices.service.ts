@@ -240,6 +240,49 @@ export class InvoicesService {
     };
   }
 
+  // ─── Admin: danh sách hóa đơn toàn sàn (Read-only) ───────────────────────
+  async adminFindInvoices(query: {
+    status?: string;
+    providerId?: string;
+    customerId?: string;
+    from?: string;
+    to?: string;
+    page?: number;
+    limit?: number;
+  }) {
+    const where: Prisma.InvoiceWhereInput = {};
+
+    if (query.status) {
+      where.status = query.status as any;
+    }
+    if (query.providerId) {
+      where.providerId = query.providerId;
+    }
+    if (query.customerId) {
+      where.customerId = query.customerId;
+    }
+    if (query.from || query.to) {
+      where.createdAt = {};
+      if (query.from) (where.createdAt as any).gte = new Date(query.from);
+      if (query.to) (where.createdAt as any).lte = new Date(query.to);
+    }
+
+    const page = query.page ? Number(query.page) : 1;
+    const limit = query.limit ? Number(query.limit) : 10;
+    const skip = (page - 1) * limit;
+
+    const [total, data] = await Promise.all([
+      this.prisma.invoice.count({ where }),
+      this.prisma.invoice.findMany({
+        where, skip, take: limit,
+        orderBy: { createdAt: 'desc' },
+        include: { items: true },
+      }),
+    ]);
+
+    return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
+  }
+
   // ─── Provider: lịch sử 5 thanh toán gần nhất ──────────────────────────────
   async getRecentPayments(providerId: string) {
     const payments = await this.prisma.payment.findMany({

@@ -41,4 +41,19 @@ export class InvoicesController {
   async getRecentPayments(@Payload() payload: { providerId: string }) {
     return this.service.getRecentPayments(payload.providerId);
   }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.ADMIN_INVOICES_FIND })
+  async adminFindInvoices(
+    @Payload() payload: {
+      status?: string;
+      providerId?: string;
+      customerId?: string;
+      from?: string;
+      to?: string;
+      page?: number;
+      limit?: number;
+    },
+  ) {
+    return this.service.adminFindInvoices(payload);
+  }
 }

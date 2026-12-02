@@ -32,10 +32,11 @@
     "seed:admin": "npx tsx apps/identity-service/prisma/seed-admin.ts",
     "seed:catalog": "npx tsx apps/catalog-service/prisma/seed.ts",
     "seed:contract": "npx tsx apps/contract-service/prisma/seed.ts",
+    "seed:signature": "npx tsx apps/signature-service/prisma/seed.ts",
     "seed:billing": "npx tsx apps/billing-service/prisma/seed.ts",
     "seed:notification": "npx tsx apps/notification-service/prisma/seed.ts",
     "seed:audit": "npx tsx apps/audit-service/prisma/seed.ts",
-    "seed": "npm run seed:identity && npm run seed:catalog && npm run seed:contract && npm run seed:billing && npm run seed:notification && npm run seed:audit"
+    "seed": "npm run seed:identity && npm run seed:catalog && npm run seed:contract && npm run seed:signature && npm run seed:billing && npm run seed:notification && npm run seed:audit"
   },
   "dependencies": {
     "@nestjs/axios": "^12.0.1",

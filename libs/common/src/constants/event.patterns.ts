@@ -58,6 +58,7 @@ export class ViolationEventPatterns {
   public static readonly FINE_IMPOSED = 'violation.fine_imposed.v1';
   public static readonly CASE_CREATED = 'violation.case_created.v1';
   public static readonly APPEAL_RESOLVED = 'violation.appeal_resolved.v1';
+  public static readonly CASE_RESOLVED = 'violation.case_resolved.v1';
 }
 
 export class DisputeEventPatterns {
@@ -142,6 +143,7 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [ViolationEventPatterns.FINE_IMPOSED]: CONTRACT_SOURCES,
   [ViolationEventPatterns.CASE_CREATED]: CONTRACT_SOURCES,
   [ViolationEventPatterns.APPEAL_RESOLVED]: CONTRACT_SOURCES,
+  [ViolationEventPatterns.CASE_RESOLVED]: CONTRACT_SOURCES,
 
   [DisputeEventPatterns.OPENED]: CONTRACT_SOURCES,
   [DisputeEventPatterns.RESOLVED]: CONTRACT_SOURCES,

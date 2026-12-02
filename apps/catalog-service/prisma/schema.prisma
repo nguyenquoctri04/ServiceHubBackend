@@ -203,9 +203,9 @@ model Room {
   floorId    String?    @map("floor_id") @db.Uuid
   roomNumber String     @map("room_number")
   status     RoomStatus
-  revision   Int        @default(1)
   createdAt  DateTime   @map("created_at")
   updatedAt  DateTime   @map("updated_at")
+  revision   Int        @default(1)
   floor      Floor?     @relation(fields: [floorId], references: [id])
   roomType   RoomType   @relation(fields: [roomTypeId], references: [id])
 

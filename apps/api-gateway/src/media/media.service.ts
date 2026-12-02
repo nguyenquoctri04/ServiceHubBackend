@@ -26,6 +26,10 @@ export class MediaService {
     return this.uploadToFolder(file, `ServiceHub/Violation/${serviceId}`);
   }
 
+  async uploadChatAttachment(file: any): Promise<string> {
+    return this.uploadToFolder(file, 'ServiceHub/Conversation');
+  }
+
   private async uploadToFolder(file: any, folder: string): Promise<string> {
     return new Promise((resolve, reject) => {
       const uploadStream = cloudinary.uploader.upload_stream(

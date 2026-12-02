@@ -2,8 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { PrismaModule } from './prisma/prisma.module';
 import { NotificationsModule } from './notifications/notifications.module';
-import { CommonModule, HmacGuard, ReliabilityModule } from '@app/common';
-import { APP_GUARD } from '@nestjs/core';
+import { CommonModule, ReliabilityModule } from '@app/common';
 
 @Module({
   imports: [
@@ -17,11 +16,5 @@ import { APP_GUARD } from '@nestjs/core';
     NotificationsModule
   ],
   controllers: [],
-  providers: [
-    {
-      provide: APP_GUARD,
-      useExisting: HmacGuard,
-    },
-  ],
 })
 export class NotificationServiceModule { }

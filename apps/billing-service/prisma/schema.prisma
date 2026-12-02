@@ -71,9 +71,9 @@ model Invoice {
   providerId      String        @map("provider_id") @db.Uuid
   total           Decimal       @db.Decimal(18, 2)
   status          InvoiceStatus
-  revision        Int           @default(1)
   createdAt       DateTime      @map("created_at")
   updatedAt       DateTime      @map("updated_at")
+  revision        Int           @default(1)
   items           InvoiceItem[]
   ledgerEntries   Ledger[]
   payments        Payment[]

@@ -1,15 +1,20 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Logger } from "@nestjs/common";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
-import { SecureRpcService } from "@app/common";
+import { ContractEventPatterns, NotificationPatterns, OutboxService, ProviderIdentityPatterns, SecureRpcService, ViolationEventPatterns } from "@app/common";
+import { AppealStatus, Prisma, ViolationActionType } from "@prisma/client-contract";
 import { PrismaService } from "../prisma/prisma.service";
 
 @Injectable()
 export class CustomerViolationsService {
+    private readonly logger = new Logger(CustomerViolationsService.name);
     constructor(
         private readonly prisma: PrismaService,
         @Inject("CATALOG_SERVICE") private readonly catalogClient: ClientProxy,
+        @Inject("IDENTITY_SERVICE") private readonly identityClient: ClientProxy,
+        @Inject("NOTIFICATION_SERVICE") private readonly notificationClient: ClientProxy,
         private readonly secureRpc: SecureRpcService,
+        private readonly outboxService: OutboxService,
     ) {}
 
     async getViolationRules() {
@@ -171,5 +176,496 @@ export class CustomerViolationsService {
         });
 
         return violation;
+    }
+
+    async getViolationReports(data: {
+        customerId: string;
+        view?: string;
+        status?: string;
+    }) {
+        const validStatuses = new Set(["REPORTED", "REJECTED", "RESOLVED", "CANCELLED"]);
+        if (data.status && data.status !== "ALL" && !validStatuses.has(data.status)) {
+            throw new RpcException({ statusCode: 400, message: "Trạng thái báo cáo không hợp lệ." });
+        }
+        const where: any = {
+            OR: [
+                { reportedBy: data.customerId },
+                { contract: { is: { customerId: data.customerId } } },
+            ],
+        };
+
+        if (data.view === "REPORTED_BY_ME") {
+            where.reportedBy = data.customerId;
+            delete where.OR;
+        } else if (data.view === "REPORTED_AGAINST_ME") {
+            where.reportedBy = { not: data.customerId };
+            where.contract = { is: { customerId: data.customerId } };
+            delete where.OR;
+        } else if (data.view && data.view !== "ALL") {
+            throw new RpcException({ statusCode: 400, message: "Bộ lọc báo cáo không hợp lệ." });
+        }
+
+        if (data.status && data.status !== "ALL") {
+            where.status = data.status;
+        }
+
+        const cases = await this.prisma.violationCase.findMany({
+            where,
+            include: {
+                violationRule: { select: { id: true, name: true, description: true, targetType: true } },
+                contract: { select: { id: true, contractNumber: true, customerId: true, providerId: true } },
+                evidence: { select: { id: true, fileUrl: true } },
+                actions: { select: { id: true, actionType: true, reason: true, amount: true, createdAt: true } },
+                appeals: { select: { id: true, appellantId: true, reason: true, status: true, resolutionNote: true, createdAt: true, reviewedAt: true } },
+            },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        });
+
+        return cases.map((item) => this.toCustomerReport(item, data.customerId));
+    }
+
+    async getViolationReport(data: { customerId: string; violationCaseId: string }) {
+        const item = await this.prisma.violationCase.findFirst({
+            where: {
+                id: data.violationCaseId,
+                OR: [
+                    { reportedBy: data.customerId },
+                    { contract: { is: { customerId: data.customerId } } },
+                ],
+            },
+            include: {
+                violationRule: { select: { id: true, name: true, description: true, targetType: true } },
+                contract: { select: { id: true, contractNumber: true, customerId: true, providerId: true } },
+                evidence: { select: { id: true, fileUrl: true } },
+                actions: { select: { id: true, actionType: true, reason: true, amount: true, createdAt: true } },
+                appeals: { select: { id: true, appellantId: true, reason: true, status: true, resolutionNote: true, createdAt: true, reviewedAt: true } },
+            },
+        });
+
+        if (!item) throw new RpcException({ statusCode: 404, message: "Không tìm thấy báo cáo vi phạm." });
+        return this.toCustomerReport(item, data.customerId);
+    }
+
+    async cancelViolationReport(data: { customerId: string; violationCaseId: string }) {
+        const item = await this.prisma.violationCase.findFirst({
+            where: { id: data.violationCaseId, reportedBy: data.customerId },
+            select: { id: true, status: true },
+        });
+        if (!item) throw new RpcException({ statusCode: 404, message: "Không tìm thấy báo cáo do bạn gửi." });
+
+        if (item.status === "REPORTED") {
+            await this.prisma.$transaction(async (tx) => {
+                const cancelled = await tx.violationCase.updateMany({
+                    where: { id: item.id, reportedBy: data.customerId, status: "REPORTED" },
+                    data: { status: "CANCELLED", updatedAt: new Date() },
+                });
+                if (cancelled.count !== 1) {
+                    throw new RpcException({ statusCode: 409, message: "Báo cáo đã được xử lý nên không thể hủy." });
+                }
+                await tx.violationAppeal.updateMany({
+                    where: { violationCaseId: item.id, status: AppealStatus.PENDING },
+                    data: { status: AppealStatus.CANCELLED, updatedAt: new Date() },
+                });
+                await this.outboxService.publishLocal(tx, {
+                    aggregateType: "ViolationCase",
+                    aggregateId: item.id,
+                    aggregateRevision: 1,
+                    eventType: ViolationEventPatterns.CASE_RESOLVED,
+                    payload: { violationCaseId: item.id, status: "CANCELLED" },
+                });
+            });
+        } else if (item.status !== "CANCELLED") {
+            throw new RpcException({ statusCode: 409, message: "Chỉ có thể hủy báo cáo đang chờ xử lý." });
+        }
+
+        return { success: true, status: "CANCELLED" };
+    }
+
+    async createViolationAppeal(data: {
+        customerId: string;
+        violationCaseId: string;
+        reason: string;
+    }) {
+        const reason = data.reason?.trim();
+        if (!reason || reason.length > 4000) {
+            throw new RpcException({ statusCode: 400, message: "Lý do yêu cầu xem lại phải có từ 1 đến 4000 ký tự." });
+        }
+
+        const violation = await this.prisma.violationCase.findFirst({
+            where: {
+                id: data.violationCaseId,
+                reportedBy: { not: data.customerId },
+                contract: { is: { customerId: data.customerId } },
+                violationRule: { is: { targetType: { in: ["CUSTOMER", "BOTH"] } } },
+            },
+            include: {
+                contract: { select: { id: true, customerId: true, providerId: true } },
+            },
+        });
+        if (!violation) {
+            throw new RpcException({ statusCode: 404, message: "Không tìm thấy báo cáo bạn có thể yêu cầu xem lại." });
+        }
+
+        if (violation.status !== "REPORTED") {
+            throw new RpcException({ statusCode: 409, message: "Chỉ có thể yêu cầu không đồng ý khi báo cáo chưa được xử lý." });
+        }
+
+        const appeal = await this.prisma.$transaction(async (tx) => {
+            const currentCase = await tx.violationCase.findFirst({
+                where: {
+                    id: violation.id,
+                    reportedBy: { not: data.customerId },
+                    contract: { is: { customerId: data.customerId } },
+                    status: "REPORTED",
+                },
+                select: { id: true, status: true },
+            });
+            if (!currentCase) {
+                throw new RpcException({ statusCode: 409, message: "Báo cáo đã được xử lý; không thể yêu cầu mở tranh chấp." });
+            }
+
+            const existing = await tx.violationAppeal.findFirst({
+                where: {
+                    violationCaseId: violation.id,
+                    appellantId: data.customerId,
+                    status: { in: [AppealStatus.PENDING, AppealStatus.APPROVED] },
+                },
+            });
+            if (existing) return existing;
+
+            const now = new Date();
+            return tx.violationAppeal.create({
+                data: {
+                    violationCaseId: violation.id,
+                    appellantId: data.customerId,
+                    reason,
+                    status: AppealStatus.PENDING,
+                    createdAt: now,
+                    updatedAt: now,
+                },
+            });
+        }, { isolationLevel: "Serializable" });
+
+        return { success: true, appeal, conversation: null };
+    }
+
+    async listAdminViolationAppeals() {
+        const appeals = await this.prisma.violationAppeal.findMany({
+            where: { status: AppealStatus.PENDING, violationCase: { is: { status: "REPORTED" } } },
+            include: {
+                violationCase: {
+                    include: {
+                        violationRule: { select: { name: true, targetType: true } },
+                        contract: { select: { contractNumber: true, customerId: true, providerId: true } },
+                        evidence: { select: { id: true, fileUrl: true } },
+                    },
+                },
+            },
+            orderBy: { createdAt: "asc" },
+        });
+        const ids = [...new Set(appeals.flatMap((appeal) => [appeal.violationCase.reportedBy, appeal.appellantId]))];
+        const names = ids.length ? await this.secureRpc.send<Record<string, string>>(
+            this.identityClient,
+            { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES },
+            { identityIds: ids },
+        ) : {};
+        return appeals.map((appeal) => ({
+            ...appeal,
+            reporterName: names?.[appeal.violationCase.reportedBy] ?? "Người báo cáo",
+            appellantName: names?.[appeal.appellantId] ?? "Người yêu cầu",
+        }));
+    }
+
+    private async getAdminDisputeCase(violationCaseId: string, allowFinalized = false) {
+        const item = await this.prisma.violationCase.findUnique({
+            where: { id: violationCaseId },
+            include: {
+                violationRule: { select: { id: true, name: true, description: true, targetType: true } },
+                contract: { select: { id: true, contractNumber: true, customerId: true, providerId: true, status: true, roomId: true, revision: true } },
+                appeals: { where: { status: AppealStatus.APPROVED }, orderBy: [{ reviewedAt: "desc" }, { createdAt: "desc" }] },
+            },
+        });
+        if (!item) throw new RpcException({ statusCode: 404, message: "Không tìm thấy báo cáo vi phạm." });
+        if (!item.appeals.length) throw new RpcException({ statusCode: 409, message: "Báo cáo chưa có yêu cầu tranh chấp được admin duyệt." });
+        const isFinalized = Boolean(item.appeals[0]?.resolutionNote);
+        if (item.status !== "REPORTED" && !(allowFinalized && isFinalized)) {
+            throw new RpcException({ statusCode: 409, message: "Báo cáo đã được xử lý; không thể giải quyết tranh chấp này." });
+        }
+        return item;
+    }
+
+    async getAdminDisputeResolution(violationCaseId: string) {
+        const item = await this.getAdminDisputeCase(violationCaseId, true);
+        return {
+            violationCase: {
+                id: item.id,
+                status: item.status,
+                description: item.description,
+                violationRule: item.violationRule,
+                contract: item.contract,
+            },
+            approvedAppeal: item.appeals[0],
+            actionOptions: Object.values(ViolationActionType),
+            isFinalized: Boolean(item.appeals[0]?.resolutionNote),
+            finalResolution: item.appeals[0]?.resolutionNote ?? null,
+        };
+    }
+
+    async resolveAdminDispute(data: {
+        violationCaseId: string;
+        adminId: string;
+        actionType: ViolationActionType;
+        reason: string;
+        amount?: number;
+        createRestriction?: boolean;
+    }) {
+        const reason = data.reason?.trim();
+        if (!reason || reason.length > 4000) {
+            throw new RpcException({ statusCode: 400, message: "Vui lòng nhập lý do giải quyết tranh chấp, tối đa 4000 ký tự." });
+        }
+        if (!Object.values(ViolationActionType).includes(data.actionType)) {
+            throw new RpcException({ statusCode: 400, message: "Giải pháp được chọn không hợp lệ." });
+        }
+
+        const item = await this.getAdminDisputeCase(data.violationCaseId);
+        if (item.appeals[0]?.resolutionNote) {
+            throw new RpcException({ statusCode: 409, message: "Tranh chấp này đã được admin chốt giải pháp." });
+        }
+        if (data.actionType === ViolationActionType.FINE &&
+            (data.amount === undefined || !Number.isFinite(data.amount) || data.amount <= 0)) {
+            throw new RpcException({ statusCode: 400, message: "Giải pháp phạt tiền cần số tiền lớn hơn 0." });
+        }
+        if (data.actionType === ViolationActionType.TERMINATE_CONTRACT && item.contract.status !== "ACTIVE") {
+            throw new RpcException({ statusCode: 409, message: "Chỉ có thể chấm dứt hợp đồng đang hoạt động." });
+        }
+
+        const now = new Date();
+        const result = await this.prisma.$transaction(async (tx) => {
+            const latest = await tx.violationCase.findUnique({
+                where: { id: item.id },
+                include: {
+                    appeals: {
+                        where: { status: AppealStatus.APPROVED },
+                        orderBy: { reviewedAt: "desc" },
+                        take: 1,
+                    },
+                },
+            });
+            if (!latest || latest.status !== "REPORTED" || !latest.appeals.length) {
+                throw new RpcException({ statusCode: 409, message: "Báo cáo đã được xử lý hoặc tranh chấp không còn được duyệt." });
+            }
+            if (latest.appeals[0].resolutionNote) {
+                throw new RpcException({ statusCode: 409, message: "Tranh chấp vừa được admin khác chốt giải pháp." });
+            }
+
+            const action = await tx.violationAction.create({
+                data: {
+                    violationCaseId: item.id,
+                    performedBy: data.adminId,
+                    actionType: data.actionType,
+                    reason,
+                    amount: data.actionType === ViolationActionType.FINE ? new Prisma.Decimal(data.amount!) : null,
+                    createdAt: now,
+                },
+            });
+
+            if (data.actionType === ViolationActionType.FINE) {
+                await this.outboxService.publishLocal(tx, {
+                    aggregateType: "ViolationCase",
+                    aggregateId: item.id,
+                    aggregateRevision: 1,
+                    eventType: ViolationEventPatterns.FINE_IMPOSED,
+                    payload: {
+                        violationCaseId: item.id,
+                        contractId: item.contractId,
+                        providerId: item.providerId,
+                        customerId: item.contract.customerId,
+                        fineAmount: Number(data.amount),
+                        reason,
+                    },
+                });
+            }
+
+            if (data.actionType === ViolationActionType.TERMINATE_CONTRACT) {
+                const contract = await tx.contract.update({
+                    where: { id: item.contractId },
+                    data: { status: "TERMINATED", updatedAt: now, revision: { increment: 1 } },
+                });
+                await this.outboxService.publishLocal(tx, {
+                    aggregateType: "Contract",
+                    aggregateId: contract.id,
+                    aggregateRevision: contract.revision,
+                    eventType: ContractEventPatterns.TERMINATED,
+                    payload: {
+                        contractId: contract.id,
+                        contractNumber: contract.contractNumber,
+                        providerId: item.providerId,
+                        customerId: item.contract.customerId,
+                        roomId: contract.roomId,
+                        reason,
+                        violationCaseId: item.id,
+                    },
+                });
+            }
+
+            if (data.actionType === ViolationActionType.RESTRICT ||
+                (data.actionType === ViolationActionType.TERMINATE_CONTRACT && data.createRestriction)) {
+                await tx.restriction.create({
+                    data: {
+                        violationActionId: action.id,
+                        providerId: item.providerId,
+                        customerId: item.contract.customerId,
+                        scopeType: "PROVIDER",
+                        reason,
+                        startAt: now,
+                        createdBy: data.adminId,
+                        createdAt: now,
+                        updatedAt: now,
+                    },
+                });
+            }
+
+            const nextStatus = data.actionType === ViolationActionType.NO_ACTION ? "REJECTED" : "RESOLVED";
+            await tx.violationCase.update({
+                where: { id: item.id },
+                data: { status: nextStatus, updatedAt: now },
+            });
+            await tx.violationAppeal.update({
+                where: { id: latest.appeals[0].id },
+                data: { resolutionNote: data.actionType + ": " + reason, updatedAt: now },
+            });
+            return { action, status: nextStatus };
+        }, { isolationLevel: "Serializable" });
+
+        let conversationClosed = true;
+        try {
+            await this.secureRpc.send(this.notificationClient, { cmd: NotificationPatterns.CLOSE_DISPUTE_CONVERSATION }, { violationCaseId: item.id });
+        } catch (error: any) {
+            conversationClosed = false;
+            this.logger.warn("Không thể đóng nhóm tranh chấp " + item.id + ": " + (error?.message || error));
+        }
+        return { success: true, ...result, conversationClosed };
+    }
+    async reviewAdminViolationAppeal(data: { appealId: string; adminId: string; decision: "APPROVED" | "REJECTED"; resolutionNote?: string }) {
+        const resolutionNote = data.resolutionNote?.trim() ?? "";
+        if (data.decision === "REJECTED" && !resolutionNote) {
+            throw new RpcException({ statusCode: 400, message: "Vui lòng nhập lý do từ chối yêu cầu." });
+        }
+        if (resolutionNote.length > 4000) {
+            throw new RpcException({ statusCode: 400, message: "Lý do phản hồi không được vượt quá 4000 ký tự." });
+        }
+        const appeal = await this.prisma.violationAppeal.findUnique({
+            where: { id: data.appealId },
+            include: { violationCase: { include: { contract: { select: { providerId: true } } } } },
+        });
+        if (!appeal) throw new RpcException({ statusCode: 404, message: "Không tìm thấy yêu cầu tranh chấp." });
+        if (appeal.status !== AppealStatus.PENDING) {
+            if (appeal.status === AppealStatus.APPROVED && data.decision === "APPROVED") return { success: true, appeal, conversation: await this.openApprovedDispute(appeal, data.adminId) };
+            if (appeal.status === AppealStatus.REJECTED && data.decision === "REJECTED") {
+                await this.notifyAppealRejected(appeal.appellantId, appeal.resolutionNote ?? resolutionNote);
+                return { success: true, appeal, conversation: null };
+            }
+            throw new RpcException({ statusCode: 409, message: "Yêu cầu này đã được admin xử lý." });
+        }
+
+        if (data.decision === "APPROVED" && appeal.violationCase.status !== "REPORTED") {
+            const now = new Date();
+            const resolutionNote = "Báo cáo đã được xử lý trước khi admin duyệt mở tranh chấp.";
+            const result = await this.prisma.violationAppeal.updateMany({
+                where: { id: appeal.id, status: AppealStatus.PENDING },
+                data: { status: AppealStatus.REJECTED, reviewedBy: data.adminId, reviewedAt: now, resolutionNote, updatedAt: now },
+            });
+            if (result.count !== 1) throw new RpcException({ statusCode: 409, message: "Yêu cầu vừa được xử lý bởi admin khác." });
+            await this.notifyAppealRejected(appeal.appellantId, resolutionNote);
+            return { success: true, appeal: await this.prisma.violationAppeal.findUnique({ where: { id: appeal.id } }), conversation: null };
+        }
+
+        const now = new Date();
+        const updated = await this.prisma.$transaction(async (tx) => {
+            const result = await tx.violationAppeal.updateMany({
+                where: {
+                    id: appeal.id,
+                    status: AppealStatus.PENDING,
+                    ...(data.decision === "APPROVED" ? { violationCase: { is: { status: "REPORTED" } } } : {}),
+                },
+                data: { status: data.decision, reviewedBy: data.adminId, reviewedAt: now, resolutionNote: data.decision === "REJECTED" ? resolutionNote : null, updatedAt: now },
+            });
+            if (result.count !== 1) throw new RpcException({ statusCode: 409, message: "Yêu cầu vừa được xử lý bởi admin khác." });
+            return tx.violationAppeal.findUnique({ where: { id: appeal.id } });
+        });
+
+        if (data.decision === "REJECTED") {
+            await this.notifyAppealRejected(appeal.appellantId, resolutionNote);
+            return { success: true, appeal: updated, conversation: null };
+        }
+
+        const conversation = await this.openApprovedDispute(appeal, data.adminId);
+        return { success: true, appeal: updated, conversation };
+    }
+
+    private notifyAppealRejected(userId: string, resolutionNote: string) {
+        return this.secureRpc.send(this.notificationClient, { cmd: NotificationPatterns.CREATE_IN_APP }, {
+            userId,
+            title: "Yêu cầu giải quyết tranh chấp bị từ chối",
+            content: `Admin đã từ chối yêu cầu không đồng ý của bạn. Lý do: ${resolutionNote}`,
+        });
+    }
+
+    private async openApprovedDispute(appeal: any, adminId: string) {
+        const violationCase = await this.prisma.violationCase.findFirst({
+            where: { id: appeal.violationCaseId, status: "REPORTED" },
+            select: { id: true },
+        });
+        if (!violationCase) {
+            throw new RpcException({ statusCode: 409, message: "Báo cáo đã được xử lý; không thể mở nhóm tranh chấp." });
+        }
+        const provider = await this.secureRpc.send<any>(this.identityClient, { cmd: ProviderIdentityPatterns.GET_BY_ID }, appeal.violationCase.contract.providerId);
+        if (!provider?.identityId) throw new RpcException({ statusCode: 503, message: "Không xác định được tài khoản nhà cung cấp để mở nhóm tranh chấp." });
+        const reporterUserId = appeal.violationCase.reportedBy;
+        const reportedUserId = appeal.appellantId;
+        const [names] = await Promise.all([
+            this.secureRpc.send<Record<string, string>>(this.identityClient, { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES }, { identityIds: [reporterUserId, reportedUserId] }),
+        ]);
+        const reporterRole = reporterUserId === provider.identityId ? "PROVIDER" : "CUSTOMER";
+        const reportedRole = reportedUserId === provider.identityId ? "PROVIDER" : "CUSTOMER";
+        return this.secureRpc.send(this.notificationClient, { cmd: NotificationPatterns.OPEN_DISPUTE_CONVERSATION }, {
+            violationCaseId: appeal.violationCaseId,
+            createdByUserId: adminId,
+            adminUserId: adminId,
+            reporterUserId,
+            reportedUserId,
+            reporterRole,
+            reportedRole,
+            reporterName: names?.[reporterUserId] ?? "Người báo cáo",
+            reportedName: names?.[reportedUserId] ?? "Người bị báo cáo",
+        });
+    }
+
+    private toCustomerReport(item: any, customerId: string) {
+        const reportedByMe = item.reportedBy === customerId;
+        const myAppeals = item.appeals?.filter((appeal: any) => appeal.appellantId === customerId) ?? [];
+        const pendingAppeal = myAppeals.some((appeal: any) => [AppealStatus.PENDING, AppealStatus.APPROVED].includes(appeal.status));
+        return {
+            id: item.id,
+            contractId: item.contractId,
+            contractNumber: item.contract?.contractNumber ?? null,
+            serviceId: item.serviceId,
+            violationRule: item.violationRule,
+            description: item.description,
+            occurredAt: item.occurredAt,
+            status: item.status,
+            createdAt: item.createdAt,
+            updatedAt: item.updatedAt,
+            reportView: reportedByMe ? "REPORTED_BY_ME" : "REPORTED_AGAINST_ME",
+            canCancel: reportedByMe && item.status === "REPORTED",
+            canRequestReview: !reportedByMe && item.status === "REPORTED" && !pendingAppeal,
+            appealDeadlineAt: null,
+            evidence: item.evidence,
+            actions: item.actions,
+            appeals: item.appeals?.map(({ appellantId, ...appeal }: any) => ({
+                ...appeal,
+                isMyAppeal: appellantId === customerId,
+            })) ?? [],
+        };
     }
 }

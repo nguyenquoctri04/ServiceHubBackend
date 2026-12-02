@@ -3,7 +3,11 @@ import { RpcException } from '@nestjs/microservices';
 import { HmacGuard } from './hmac.guard';
 import { computeCloudEventSignature } from '../reliability/outbox.service';
 import { QUEUE_TOPIC_BINDINGS, SERVICE_QUEUES } from '../rabbitmq/rabbitmq-topology.service';
-import { BillingEventPatterns, ContractEventPatterns } from '../constants/event.patterns';
+import {
+  BillingEventPatterns,
+  ContractEventPatterns,
+  ViolationEventPatterns,
+} from '../constants/event.patterns';
 
 describe('HmacGuard & RabbitMQ Topology Security Guardrails', () => {
   const SECRET = 'unit-test-shared-hmac-secret-32chars';
@@ -105,7 +109,19 @@ describe('HmacGuard & RabbitMQ Topology Security Guardrails', () => {
 
     expect(QUEUE_TOPIC_BINDINGS[SERVICE_QUEUES.CONTRACT]).toContain(BillingEventPatterns.INVOICE_PAID);
     expect(QUEUE_TOPIC_BINDINGS[SERVICE_QUEUES.BILLING]).toContain(BillingEventPatterns.PENALTY_IMPOSED);
-    expect(QUEUE_TOPIC_BINDINGS[SERVICE_QUEUES.NOTIFICATION]).toContain('contract.#');
+    expect(QUEUE_TOPIC_BINDINGS[SERVICE_QUEUES.NOTIFICATION]).not.toContain('contract.#');
+    expect(QUEUE_TOPIC_BINDINGS[SERVICE_QUEUES.NOTIFICATION]).not.toContain(
+      ContractEventPatterns.TRIGGERS_FROZEN,
+    );
+    expect(QUEUE_TOPIC_BINDINGS[SERVICE_QUEUES.NOTIFICATION]).not.toContain(
+      ContractEventPatterns.TRIGGERS_RESUMED,
+    );
+    expect(QUEUE_TOPIC_BINDINGS[SERVICE_QUEUES.NOTIFICATION]).toContain(
+      ContractEventPatterns.SENT_FOR_SIGNING,
+    );
+    expect(QUEUE_TOPIC_BINDINGS[SERVICE_QUEUES.NOTIFICATION]).toContain(
+      ViolationEventPatterns.CASE_RESOLVED,
+    );
     expect(QUEUE_TOPIC_BINDINGS[SERVICE_QUEUES.IDENTITY]).toContain('compliance.pii_purged.v1');
     expect(QUEUE_TOPIC_BINDINGS[SERVICE_QUEUES.AUDIT]).toContain('security.#');
   });

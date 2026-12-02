@@ -1,4 +1,15 @@
-import { PrismaClient, NotificationChannel, NotificationStatus, NotificationKind, NotificationTargetType, NotificationTemplateStatus } from "@prisma/client-notification";
+import {
+    PrismaClient,
+    NotificationChannel,
+    NotificationStatus,
+    NotificationKind,
+    NotificationTargetType,
+    NotificationTemplateStatus,
+    ConversationType,
+    ConversationStatus,
+    ConversationMemberRole,
+    ChatAttachmentType,
+} from "@prisma/client-notification";
 import { PrismaClient as ContractClient } from "@prisma/client-contract";
 import { PrismaClient as BillingClient } from "@prisma/client-billing";
 import { PrismaClient as IdentityClient } from "@prisma/client-identity";
@@ -13,6 +24,9 @@ const now = new Date();
 const userId = (n: number) => `30000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const templateId = (n: number) => `90000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const notificationId = (n: number) => `91000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const conversationId = (n: number) => `92000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const chatMessageId = (n: number) => `93000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const chatAttachmentId = (n: number) => `94000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 const templatesData = [
     {
@@ -156,13 +170,26 @@ async function main() {
     const [allContracts, allInvoices, allCases, allProviders] = await Promise.all([
         contractPrisma.contract.findMany({ select: { id: true, customerId: true, providerId: true, roomId: true, status: true } }),
         billingPrisma.invoice.findMany({ select: { id: true, customerId: true, providerId: true } }),
-        contractPrisma.violationCase.findMany({ select: { id: true, providerId: true, contract: { select: { customerId: true } } } }),
+        contractPrisma.violationCase.findMany({
+            select: {
+                id: true,
+                providerId: true,
+                status: true,
+                reportedBy: true,
+                contract: { select: { customerId: true } },
+                appeals: { where: { status: "APPROVED" }, select: { id: true, resolutionNote: true }, take: 1 },
+            },
+        }),
         identityPrisma.provider.findMany({ select: { id: true, identityId: true } }),
     ]);
     const providerIdentityMap = new Map(allProviders.map((p) => [p.id, p.identityId]));
     const activeHousingContracts = allContracts.filter((c) => c.status === "ACTIVE" && c.roomId);
 
     // 1. CLEAR DỮ LIỆU CŨ THEO ĐÚNG THỨ TỰ PHỤ THUỘC
+    await prisma.chatAttachment.deleteMany();
+    await prisma.chatMessage.deleteMany();
+    await prisma.conversationMember.deleteMany();
+    await prisma.conversation.deleteMany();
     await prisma.inboxMessage.deleteMany();
     await prisma.notification.deleteMany();
     await prisma.notificationTemplate.deleteMany();
@@ -375,9 +402,234 @@ async function main() {
         },
     });
 
+    // 4. TẠO HỘI THOẠI MẪU (DIRECT + DISPUTE) — ĐỒNG BỘ CHỦ THỂ VỚI IDENTITY & CONTRACT
+    let convSeq = 1;
+    let msgSeq = 1;
+    let attSeq = 1;
+    let seededConversationsCount = 0;
+    let seededMessagesCount = 0;
+
+    const primaryProviderUser = allProviders[0]?.identityId || userId(201);
+    const secondaryProviderUser = allProviders[1]?.identityId || userId(202);
+    const adminUser = userId(1);
+
+    const directSamples = [
+        {
+            customerUserId: userId(101),
+            providerUserId: primaryProviderUser,
+            messages: [
+                {
+                    senderId: userId(101),
+                    body: "Chào anh/chị, mình muốn hỏi lịch xem phòng và quy trình đặt cọc hợp đồng mới ạ.",
+                    offsetMs: 3 * 3600000,
+                },
+                {
+                    senderId: primaryProviderUser,
+                    body: "Chào bạn, phòng hiện còn trống và có thể xem trực tiếp vào 14h chiều nay. Tiền cọc tương đương 1 tháng tiền phòng nhé.",
+                    offsetMs: 2 * 3600000,
+                    attachmentUrl: "https://images.unsplash.com/photo-1522708323590-d24dbb6b0267?w=800",
+                },
+                {
+                    senderId: userId(101),
+                    body: "Vâng ạ, chiều nay 14h mình qua xem phòng rồi ký hợp đồng điện tử luôn.",
+                    offsetMs: 30 * 60000,
+                },
+            ],
+            customerLastReadOffsetMs: 30 * 60000,
+            providerLastReadOffsetMs: 2 * 3600000, // Còn 1 tin chưa đọc phía provider
+        },
+        {
+            customerUserId: userId(102),
+            providerUserId: primaryProviderUser,
+            messages: [
+                {
+                    senderId: userId(102),
+                    body: "Nhờ nhà cung cấp kiểm tra giúp mình chỉ số đồng hồ nước kỳ tháng này trên hóa đơn mới nhé.",
+                    offsetMs: 26 * 3600000,
+                },
+                {
+                    senderId: primaryProviderUser,
+                    body: "Mình đã đối chiếu ảnh chốt số lúc 09:00 sáng nay, chỉ số khớp với thực tế tại đồng hồ hành lang tầng 3 bạn nhé.",
+                    offsetMs: 24 * 3600000,
+                },
+            ],
+            customerLastReadOffsetMs: 24 * 3600000,
+            providerLastReadOffsetMs: 24 * 3600000,
+        },
+        {
+            customerUserId: userId(103),
+            providerUserId: secondaryProviderUser,
+            messages: [
+                {
+                    senderId: userId(103),
+                    body: "Bên mình sắp hết hạn hợp đồng dịch vụ vệ sinh định kỳ, nhờ bạn gửi báo giá gia hạn 6 tháng.",
+                    offsetMs: 5 * 3600000,
+                },
+                {
+                    senderId: secondaryProviderUser,
+                    body: "Chào bạn, bên mình giữ nguyên đơn giá ưu đãi cũ và tặng thêm 1 buổi tổng vệ sinh đầu kỳ khi gia hạn 6 tháng.",
+                    offsetMs: 15 * 60000,
+                },
+            ],
+            customerLastReadOffsetMs: 5 * 3600000, // Còn 1 tin chưa đọc phía customer
+            providerLastReadOffsetMs: 15 * 60000,
+        },
+    ];
+
+    for (const sample of directSamples) {
+        if (sample.customerUserId === sample.providerUserId) continue;
+        const cId = conversationId(convSeq++);
+        const lastMessageAt = new Date(now.getTime() - sample.messages[sample.messages.length - 1].offsetMs);
+
+        await prisma.conversation.create({
+            data: {
+                id: cId,
+                type: ConversationType.DIRECT,
+                status: ConversationStatus.ACTIVE,
+                customerUserId: sample.customerUserId,
+                providerUserId: sample.providerUserId,
+                createdByUserId: sample.customerUserId,
+                createdAt: new Date(now.getTime() - sample.messages[0].offsetMs),
+                lastMessageAt,
+                members: {
+                    create: [
+                        {
+                            userId: sample.customerUserId,
+                            role: ConversationMemberRole.CUSTOMER,
+                            lastReadAt: new Date(now.getTime() - sample.customerLastReadOffsetMs),
+                        },
+                        {
+                            userId: sample.providerUserId,
+                            role: ConversationMemberRole.PROVIDER,
+                            lastReadAt: new Date(now.getTime() - sample.providerLastReadOffsetMs),
+                        },
+                    ],
+                },
+            },
+        });
+        seededConversationsCount++;
+
+        for (const msg of sample.messages) {
+            const mId = chatMessageId(msgSeq++);
+            const createdAt = new Date(now.getTime() - msg.offsetMs);
+            await prisma.chatMessage.create({
+                data: {
+                    id: mId,
+                    conversationId: cId,
+                    senderId: msg.senderId,
+                    body: msg.body,
+                    isSystem: false,
+                    createdAt,
+                    ...(msg.attachmentUrl
+                        ? {
+                              attachments: {
+                                  create: {
+                                      id: chatAttachmentId(attSeq++),
+                                      type: ChatAttachmentType.IMAGE,
+                                      url: msg.attachmentUrl,
+                                      createdAt,
+                                  },
+                              },
+                          }
+                        : {}),
+                },
+            });
+            seededMessagesCount++;
+        }
+    }
+
+    // Gắn thêm tối đa 2 hội thoại tranh chấp (DISPUTE) tương ứng ViolationCase có appeal APPROVED
+    const approvedCases = allCases.filter((vc) => vc.appeals.length > 0);
+    const activeDisputeCase = approvedCases.find((vc) => vc.status === "REPORTED");
+    const resolvedDisputeCase = approvedCases.find((vc) => vc.status === "RESOLVED");
+    const disputeTargets = [activeDisputeCase, resolvedDisputeCase].filter(
+        (vc): vc is NonNullable<typeof vc> => Boolean(vc),
+    );
+    if (disputeTargets.length === 0 && allCases.length > 0) {
+        disputeTargets.push(allCases[0]);
+    }
+
+    for (const vc of disputeTargets) {
+        const custUid = vc.contract.customerId;
+        const provUid = providerIdentityMap.get(vc.providerId) || primaryProviderUser;
+        if (custUid === provUid) continue;
+
+        const cId = conversationId(convSeq++);
+        const isClosed = vc.status === "RESOLVED" || vc.status === "CANCELLED";
+        const disputeStatus = isClosed ? ConversationStatus.RESOLVED : ConversationStatus.ACTIVE;
+        const tStart = new Date(now.getTime() - 4 * 3600000);
+        const tLast = new Date(now.getTime() - 45 * 60000);
+
+        const memberMap = new Map<string, ConversationMemberRole>([
+            [custUid, ConversationMemberRole.CUSTOMER],
+            [provUid, ConversationMemberRole.PROVIDER],
+            [adminUser, ConversationMemberRole.ADMIN],
+        ]);
+
+        await prisma.conversation.create({
+            data: {
+                id: cId,
+                type: ConversationType.DISPUTE,
+                status: disputeStatus,
+                title: "Nhóm xử lý tranh chấp vi phạm",
+                violationCaseId: vc.id,
+                createdByUserId: adminUser,
+                createdAt: tStart,
+                lastMessageAt: tLast,
+                resolvedAt: isClosed ? tLast : null,
+                members: {
+                    create: [...memberMap.entries()].map(([uid, role]) => ({
+                        userId: uid,
+                        role,
+                        lastReadAt: uid === adminUser ? tLast : new Date(now.getTime() - 2 * 3600000),
+                    })),
+                },
+            },
+        });
+        seededConversationsCount++;
+
+        const disputeMessages = [
+            {
+                senderId: adminUser,
+                body: "Khách hàng và Nhà cung cấp đã tham gia vào cuộc trò chuyện tranh chấp.",
+                isSystem: true,
+                createdAt: tStart,
+            },
+            {
+                senderId: vc.reportedBy === custUid ? custUid : provUid,
+                body: "Đề nghị Admin xem xét lại biên bản sự việc và chứng cứ đã đính kèm trong hồ sơ vi phạm.",
+                isSystem: false,
+                createdAt: new Date(now.getTime() - 2 * 3600000),
+            },
+            {
+                senderId: adminUser,
+                body: isClosed
+                    ? "Admin đã ghi nhận giải trình của hai bên và chốt phương án xử lý tranh chấp."
+                    : "Admin đã mở phiên đối chất. Hai bên vui lòng cung cấp thêm chứng cứ tại đây trước khi chốt quyết định.",
+                isSystem: false,
+                createdAt: tLast,
+            },
+        ];
+
+        for (const msg of disputeMessages) {
+            await prisma.chatMessage.create({
+                data: {
+                    id: chatMessageId(msgSeq++),
+                    conversationId: cId,
+                    senderId: msg.senderId,
+                    body: msg.body,
+                    isSystem: msg.isSystem,
+                    createdAt: msg.createdAt,
+                },
+            });
+            seededMessagesCount++;
+        }
+    }
+
     console.log(`✅ Seed Notification Service thành công:`);
     console.log(`   - ${templatesData.length} Mẫu thông báo hệ thống.`);
     console.log(`   - ${notificationInserts.length} Thông báo thực tế (bao gồm Compliance, Integrity Tamper, Metering Spike & Broadcast).`);
+    console.log(`   - ${seededConversationsCount} Hội thoại mẫu (DIRECT + DISPUTE) với ${seededMessagesCount} tin nhắn.`);
 }
 
 main()

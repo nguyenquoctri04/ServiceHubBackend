@@ -137,6 +137,17 @@ export class AuthService {
         };
     }
 
+    async changePassword(userId: string, currentPassword: string, newPassword: string) {
+        const identity = await this.prisma.identity.findUnique({ where: { id: userId } });
+        if (!identity) throw new RpcException({ message: "Tài khoản không tồn tại", statusCode: 404 });
+        const valid = await bcrypt.compare(currentPassword, identity.passwordHash);
+        if (!valid) throw new RpcException({ message: "Mật khẩu hiện tại không chính xác", statusCode: 400 });
+        if (currentPassword === newPassword) throw new RpcException({ message: "Mật khẩu mới phải khác mật khẩu hiện tại", statusCode: 400 });
+        const passwordHash = await bcrypt.hash(newPassword, 10);
+        await this.prisma.identity.update({ where: { id: userId }, data: { passwordHash, updatedAt: new Date() } });
+        return { success: true };
+    }
+
     async getUserProfile(userId: string) {
         const identity = await this.prisma.identity.findUnique({
             where: { id: userId },

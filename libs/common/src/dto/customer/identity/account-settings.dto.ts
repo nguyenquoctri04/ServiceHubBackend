@@ -18,7 +18,7 @@ export interface PersonalInfo {
     dateOfBirth?: string;
     gender?: string;
     nationality?: string;
-    placeOfBirth?: string;
+    placeOfOrigin?: string;
     permanentAddress?: string;
     avatarUrl?: string;
 }

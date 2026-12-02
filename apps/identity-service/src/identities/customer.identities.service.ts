@@ -163,7 +163,9 @@ export class CustomerIdentitiesService {
                                 dateOfBirth: true,
                                 gender: true,
                                 nationality: true,
+                                placeOfOrigin: true,
                                 placeOfResidence: true,
+                                ocrRawData: true,
                                 frontImageUrl: true,
                                 backImageUrl: true,
                             },
@@ -179,6 +181,8 @@ export class CustomerIdentitiesService {
 
         const verification = identity.verifications[0];
         const document = verification?.documents[0];
+        const ocrRawData = document?.ocrRawData as Record<string, unknown> | null;
+        const placeOfOriginFromOcr = ocrRawData?.place_of_origin;
 
         return {
             identity: {
@@ -193,10 +197,12 @@ export class CustomerIdentitiesService {
                 dateOfBirth: document?.dateOfBirth?.toISOString(),
                 gender: document?.gender ?? undefined,
                 nationality: document?.nationality ?? undefined,
+                placeOfOrigin:
+                    document?.placeOfOrigin ??
+                    (typeof placeOfOriginFromOcr === "string"
+                        ? placeOfOriginFromOcr
+                        : undefined),
                 permanentAddress: document?.placeOfResidence ?? undefined,
-
-                // Chưa có trong database hiện tại
-                placeOfBirth: undefined,
                 avatarUrl: undefined,
             },
 

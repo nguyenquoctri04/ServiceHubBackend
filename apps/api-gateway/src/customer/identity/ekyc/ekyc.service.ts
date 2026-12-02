@@ -53,4 +53,12 @@ export class CustomerEkycService {
             70000,
         );
     }
+
+    async resetEkyc(identityId: string) {
+        return this.secureRpc.send(
+            this.identityClient,
+            { cmd: CustomerPatterns.EKYC_RESET },
+            { identityId },
+        );
+    }
 }

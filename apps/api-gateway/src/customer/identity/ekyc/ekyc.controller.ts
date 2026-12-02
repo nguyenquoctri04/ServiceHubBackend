@@ -7,7 +7,7 @@ import {
     UseInterceptors,
 } from '@nestjs/common';
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
-import { CUSTOMER_EKYC, CUSTOMER_IDENTITY_ENDPOINT } from '@app/common/constants/customer.endpoint';
+import { CUSTOMER_EKYC, CUSTOMER_EKYC_ENDPOINT, CUSTOMER_IDENTITY_ENDPOINT } from '@app/common/constants/customer.endpoint';
 import { CurrentUser, JwtAuthGuard } from '@app/common';
 import { CustomerEkycService } from './ekyc.service';
 
@@ -117,5 +117,15 @@ export class CustomerEkycController {
             throw new BadRequestException('Kích thước ảnh tối đa 5MB');
         }
         return this.service.verifyFace(identityId, frontFile.buffer, selfieFile.buffer);
+    }
+
+    /**
+     * POST /api/customer/identity/ekyc/reset
+     * Đặt lại eKYC: xóa IdentityDocument + IdentityVerification, set isEkycVerified = false
+     */
+    @Post(CUSTOMER_EKYC_ENDPOINT.RESET)
+    @UseGuards(JwtAuthGuard)
+    async resetEkyc(@CurrentUser('id') identityId: string) {
+        return this.service.resetEkyc(identityId);
     }
 }

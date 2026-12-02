@@ -86,6 +86,42 @@ export class AuthService {
     return tokens;
   }
 
+  async changePassword(userId: string, currentPassword: string, newPassword: string, ipAddress?: string) {
+    let result: any;
+    try {
+      result = await this.secureRpc.send(
+        this.identityClient,
+        { cmd: 'auth.changePassword' },
+        { userId, currentPassword, newPassword },
+      );
+    } catch (err: any) {
+      const message = err?.message || err?.response?.message || 'Không thể đổi mật khẩu';
+      const status = err?.statusCode || err?.status || 400;
+      this.auditEmitter.emit({
+        userId,
+        serviceName: 'identity-service',
+        action:      'OTHER',
+        entityType:  'Identity',
+        entityId:    userId,
+        ipAddress,
+        description: `Đổi mật khẩu thất bại — ${message}`,
+      });
+      throw new HttpException(message, status);
+    }
+
+    this.auditEmitter.emit({
+      userId,
+      serviceName: 'identity-service',
+      action:      'UPDATE',
+      entityType:  'Identity',
+      entityId:    userId,
+      ipAddress,
+      description: 'Đổi mật khẩu thành công',
+    });
+
+    return { ...result, message: 'Đổi mật khẩu thành công. Vui lòng đăng nhập lại.' };
+  }
+
   async refreshToken(refreshToken: string) {
     let payload: JwtPayload;
     try {

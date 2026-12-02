@@ -9,7 +9,9 @@ import {
   ContractEventPatterns,
   DisputeEventPatterns,
   MeteringEventPatterns,
+  SecurityEventPatterns,
   ServicesEventPatterns,
+  TriggerEventPatterns,
   ViolationEventPatterns,
 } from '../constants/event.patterns';
 
@@ -65,16 +67,45 @@ export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
     ViolationEventPatterns.APPEAL_RESOLVED,
   ],
 
-  // notification_queue không có OutboxPublisher nên bind theo domain wildcard an toàn
+  // notification_queue chỉ bind tường minh các event mà NotificationEventsController / ConversationsController xử lý
   [SERVICE_QUEUES.NOTIFICATION]: [
-    'contract.#',
-    'billing.#',
-    'metering.#',
-    'services.#',
-    'compliance.#',
-    'security.#',
-    'trigger.#',
-    'violation.#',
+    ContractEventPatterns.SENT_FOR_SIGNING,
+    ContractEventPatterns.SIGN_REMINDER,
+    ContractEventPatterns.ACTIVATED,
+    ContractEventPatterns.CANCELLED,
+    ContractEventPatterns.TERMINATED,
+    ContractEventPatterns.DEPOSIT_CHECK_REMINDER,
+    ContractEventPatterns.CHECKIN_CONFIRMED,
+    ContractEventPatterns.EXPIRY_NOTICE_30D,
+    ContractEventPatterns.EXPIRY_NOTICE_7D,
+    ContractEventPatterns.EXPIRED,
+    ContractEventPatterns.POST_EXPIRY_GRACE_CLOSED,
+    ContractEventPatterns.DEPOSIT_REFUND_DUE,
+    ContractEventPatterns.SERVICE_AUTO_ACCEPTED,
+    ContractEventPatterns.WARRANTY_EXPIRED,
+    ContractEventPatterns.CHANGE_ORDER_CANCELLED,
+    ContractEventPatterns.VIOLATION_CASE_CREATED,
+    ContractEventPatterns.PENALTY_ENFORCED,
+    ContractEventPatterns.RESTRICTION_LIFTED,
+    ContractEventPatterns.APPEAL_REMEDIED,
+    BillingEventPatterns.INVOICE_ISSUED,
+    BillingEventPatterns.PAYMENT_REMIND,
+    BillingEventPatterns.INVOICE_PAID,
+    BillingEventPatterns.INVOICE_MARKED_OVERDUE,
+    BillingEventPatterns.CURE_PERIOD_ACTIVATED,
+    BillingEventPatterns.FINE_INVOICE_CREATED,
+    BillingEventPatterns.REFUND_REQUESTED,
+    MeteringEventPatterns.WINDOW_OPENED,
+    MeteringEventPatterns.SPIKE_ALERT,
+    MeteringEventPatterns.OVERDUE_READING,
+    ServicesEventPatterns.APPOINTMENT_REMIND,
+    TriggerEventPatterns.AWAITING_APPROVAL,
+    ComplianceEventPatterns.DOCUMENT_EXPIRING,
+    ComplianceEventPatterns.PROVIDER_LOCKED,
+    ComplianceEventPatterns.PII_PURGE_BLOCKED,
+    ComplianceEventPatterns.PII_PURGED,
+    SecurityEventPatterns.INTEGRITY_TAMPER_DETECTED,
+    ViolationEventPatterns.CASE_RESOLVED,
   ],
 
   // identity_queue nhận khóa tuân thủ và lệnh ẩn danh/xóa PII sau retention
@@ -151,7 +182,7 @@ export class RabbitMqTopologyService implements OnModuleInit {
         await ch.assertQueue(queue, { durable: true, arguments: queueArgs });
       }
 
-      // 4. Gỡ các wildcard binding cũ dễ gây self-loop rồi bind tường minh từng routing key
+      // 4. Gỡ các wildcard binding cũ dễ gây self-loop hoặc nhận thừa event rồi bind tường minh từng routing key
       const staleBindings: Array<[string, string]> = [
         [SERVICE_QUEUES.CATALOG, 'contract.#'],
         [SERVICE_QUEUES.BILLING, 'contract.#'],
@@ -159,6 +190,14 @@ export class RabbitMqTopologyService implements OnModuleInit {
         [SERVICE_QUEUES.BILLING, 'billing.#'],
         [SERVICE_QUEUES.CONTRACT, 'billing.#'],
         [SERVICE_QUEUES.CONTRACT, 'contract.#'],
+        [SERVICE_QUEUES.NOTIFICATION, 'contract.#'],
+        [SERVICE_QUEUES.NOTIFICATION, 'billing.#'],
+        [SERVICE_QUEUES.NOTIFICATION, 'metering.#'],
+        [SERVICE_QUEUES.NOTIFICATION, 'services.#'],
+        [SERVICE_QUEUES.NOTIFICATION, 'compliance.#'],
+        [SERVICE_QUEUES.NOTIFICATION, 'security.#'],
+        [SERVICE_QUEUES.NOTIFICATION, 'trigger.#'],
+        [SERVICE_QUEUES.NOTIFICATION, 'violation.#'],
       ];
       for (const [queue, routingKey] of staleBindings) {
         try {

@@ -1,13 +1,15 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'crypto';
 import Redis from 'ioredis';
+import { parseRedisUrl } from '@app/common';
 import { DistanceMatrixProvider } from './providers/distance-matrix.provider';
 
 @Injectable()
-export class LocationService {
+export class LocationService implements OnModuleDestroy {
   private readonly logger = new Logger(LocationService.name);
   private redisClient: Redis | null = null;
+  private isDestroyed = false;
   private readonly CACHE_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 
   constructor(
@@ -17,16 +19,40 @@ export class LocationService {
     const redisUrl = this.configService.get<string>('REDIS_CACHE_URL');
     if (redisUrl) {
       try {
-        this.redisClient = new Redis(redisUrl, {
+        const baseOptions = parseRedisUrl(redisUrl);
+        this.redisClient = new Redis({
+          ...baseOptions,
+          lazyConnect: true,
           maxRetriesPerRequest: 1, // Don't block indefinitely
-          retryStrategy: (times) => Math.min(times * 50, 2000), // Quick retries
+          connectTimeout: 2000,
+          commandTimeout: 3000,
+          retryStrategy: (times) =>
+            this.isDestroyed ? null : Math.min(times * 50, 2000), // Quick retries
         });
-        
+
         this.redisClient.on('error', (err) => {
           this.logger.warn(`Redis connection error: ${err.message}`);
         });
-      } catch (error) {
-        this.logger.warn(`Failed to initialize Redis: ${error.message}`);
+        this.redisClient.connect().catch((err: any) => {
+          this.logger.warn(`Redis initial connect failed (fail-open): ${err?.message || err}`);
+        });
+      } catch (error: any) {
+        this.logger.warn(`Failed to initialize Redis: ${error?.message || error}`);
+      }
+    }
+  }
+
+  async onModuleDestroy() {
+    this.isDestroyed = true;
+    if (this.redisClient) {
+      try {
+        if (this.redisClient.status === 'ready') {
+          await this.redisClient.quit();
+        } else {
+          this.redisClient.disconnect(false);
+        }
+      } catch {
+        this.redisClient.disconnect(false);
       }
     }
   }
@@ -59,8 +85,8 @@ export class LocationService {
           this.logger.log('Geocode cache HIT');
           return JSON.parse(cached);
         }
-      } catch (error) {
-        this.logger.warn(`Redis get failed (fail-open): ${error.message}`);
+      } catch (error: any) {
+        this.logger.warn(`Redis get failed (fail-open): ${error?.message || error}`);
       }
     }
 
@@ -72,8 +98,8 @@ export class LocationService {
     if (location && this.redisClient && this.redisClient.status === 'ready') {
       try {
         await this.redisClient.set(cacheKey, JSON.stringify(location), 'EX', this.CACHE_TTL_SECONDS);
-      } catch (error) {
-        this.logger.warn(`Redis set failed: ${error.message}`);
+      } catch (error: any) {
+        this.logger.warn(`Redis set failed: ${error?.message || error}`);
       }
     }
 

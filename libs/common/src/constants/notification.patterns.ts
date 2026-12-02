@@ -47,6 +47,8 @@ export class NotificationPatterns {
   // Provider / In-App patterns
   public static readonly GET_USER_NOTIFICATIONS =
     "notifications.getUserNotifications";
+  public static readonly GET_USER_UNREAD_COUNT =
+    "notifications.getUserUnreadCount";
   public static readonly CREATE_IN_APP =
     "notifications.createInApp";
   public static readonly MARK_ALL_READ =

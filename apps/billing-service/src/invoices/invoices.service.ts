@@ -166,18 +166,20 @@ export class InvoicesService {
   async getDashboardStats(providerId: string) {
     const now = new Date();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
+    const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
 
-    const [monthlyInvoices, unpaidInvoices] = await Promise.all([
+    const [monthlyInvoices, unpaidInvoices, allTimeInvoices, allTimePaidInvoices, revenueSummary] = await Promise.all([
       this.prisma.invoice.aggregate({
         where: {
           providerId,
-          createdAt: {
+          status: 'PAID',
+          updatedAt: {
             gte: startOfMonth,
             lte: endOfMonth,
           },
         },
         _sum: { total: true },
+        _count: { id: true },
       }),
       this.prisma.invoice.aggregate({
         where: {
@@ -185,33 +187,44 @@ export class InvoicesService {
           status: { in: ['UNPAID', 'OVERDUE'] },
         },
         _sum: { total: true },
+        _count: { id: true },
       }),
+      this.prisma.invoice.aggregate({
+        where: { providerId },
+        _sum: { total: true },
+        _count: { id: true },
+      }),
+      this.prisma.invoice.aggregate({
+        where: { providerId, status: 'PAID' },
+        _sum: { total: true },
+        _count: { id: true },
+      }),
+      this.getRevenueSummary(providerId).catch(() => null),
     ]);
 
-    let monthlyRevenue = Number(monthlyInvoices._sum.total ?? 0);
-    if (monthlyRevenue === 0) {
-      const latestInvoice = await this.prisma.invoice.findFirst({
-        where: { providerId },
-        orderBy: { createdAt: 'desc' },
-        select: { createdAt: true },
-      });
-      if (latestInvoice) {
-        const latestMonthStart = new Date(latestInvoice.createdAt.getFullYear(), latestInvoice.createdAt.getMonth(), 1);
-        const latestMonthEnd = new Date(latestInvoice.createdAt.getFullYear(), latestInvoice.createdAt.getMonth() + 1, 0, 23, 59, 59);
-        const latestAggregate = await this.prisma.invoice.aggregate({
-          where: {
-            providerId,
-            createdAt: { gte: latestMonthStart, lte: latestMonthEnd },
-          },
-          _sum: { total: true },
-        });
-        monthlyRevenue = Number(latestAggregate._sum.total ?? 0);
-      }
-    }
+    const monthlyRevenue = Number(monthlyInvoices._sum.total ?? 0);
+
+    const unpaidRevenue = Number(unpaidInvoices._sum.total ?? 0);
+    const allTimeInvoiceTotal = Number(allTimeInvoices._sum.total ?? 0);
+    const allTimePaidInvoiceTotal = Number(allTimePaidInvoices._sum.total ?? 0);
+    const ledgerCollected = Number(revenueSummary?.totalCollected ?? 0);
+
+    const allTimePaidRevenue = Math.max(allTimePaidInvoiceTotal, ledgerCollected);
+    const allTimeRevenue = Math.max(allTimeInvoiceTotal, allTimePaidRevenue + unpaidRevenue);
 
     return {
       monthlyRevenue,
-      unpaidRevenue: Number(unpaidInvoices._sum.total ?? 0),
+      unpaidRevenue,
+      allTimeRevenue,
+      allTimePaidRevenue,
+      totalInvoicesCount: allTimeInvoices._count.id ?? 0,
+      paidInvoicesCount: allTimePaidInvoices._count.id ?? 0,
+      unpaidInvoicesCount: unpaidInvoices._count.id ?? 0,
+      totalCollected: revenueSummary?.totalCollected ?? allTimePaidRevenue,
+      totalSent: revenueSummary?.totalSent ?? 0,
+      availableBalance:
+        revenueSummary?.availableBalance ?? Math.max(0, allTimePaidRevenue - (revenueSummary?.totalSent ?? 0)),
+      pendingPayout: revenueSummary?.pendingPayout ?? 0,
     };
   }
 
@@ -662,6 +675,27 @@ export class InvoicesService {
           });
         }
 
+        // P-2: Ghi nhận bút toán hoàn tiền treo vào bảng Ledger (status: PENDING)
+        if (tx.ledger) {
+          const existingRefundLedger = await tx.ledger.findFirst({
+            where: { invoiceId: updatedInvoice.id, type: 'REFUND' },
+          });
+          if (!existingRefundLedger) {
+            await tx.ledger.create({
+              data: {
+                providerId: updatedInvoice.providerId,
+                invoiceId: updatedInvoice.id,
+                type: 'REFUND',
+                status: 'PENDING',
+                amount: updatedInvoice.total,
+                currency: 'VND',
+                referenceId: `REFUND-${updatedInvoice.id}`,
+                errorMessage: reason || 'Kích hoạt hợp đồng thất bại do không đủ chữ ký số hợp lệ.',
+              },
+            });
+          }
+        }
+
         await this.outboxService.publishLocal(tx, {
           aggregateType: 'Invoice',
           aggregateId: updatedInvoice.id,
@@ -676,6 +710,7 @@ export class InvoicesService {
             amount: Number(updatedInvoice.total),
             reason: reason || 'Kích hoạt hợp đồng thất bại do không đủ chữ ký số hợp lệ.',
             status: 'REFUND_PENDING',
+            actionRequired: 'OPEN_DISPUTE_TICKET',
             refundRequestedAt: new Date().toISOString(),
           },
         });

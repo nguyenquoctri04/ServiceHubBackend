@@ -1,13 +1,17 @@
-import { Controller } from '@nestjs/common';
+import { Controller, Optional } from '@nestjs/common';
 import { MessagePattern, EventPattern, Payload } from '@nestjs/microservices';
 import { ProviderContractsService, CreateContractPayload, UpdateContractPayload } from './provider.contracts.service';
 import { ProviderContractPatterns } from '@app/common/constants/provider.patterns';
 import { ProviderBillingPatterns } from '@app/common/constants/provider.billing.patterns';
 import { BillingEventPatterns, EventEnvelope } from '@app/common';
+import { TriggerEventsService } from '../triggers/consumers/trigger-events.service';
 
 @Controller()
 export class ProviderContractsController {
-  constructor(private readonly providerContractsService: ProviderContractsService) { }
+  constructor(
+    private readonly providerContractsService: ProviderContractsService,
+    @Optional() private readonly triggerEventsService?: TriggerEventsService,
+  ) { }
 
   @MessagePattern({ cmd: ProviderContractPatterns.CREATE })
   async createContract(@Payload() payload: { providerId: string; dto: CreateContractPayload }) {
@@ -41,12 +45,17 @@ export class ProviderContractsController {
 
   @MessagePattern({ cmd: ProviderContractPatterns.CUSTOMERS_FIND })
   async findCustomers(@Payload() payload: { providerId: string; query?: Record<string, unknown> }) {
-    return this.providerContractsService.findContracts({ providerId: payload.providerId, ...payload.query });
+    return this.providerContractsService.findContracts({ providerId: payload.providerId, limit: 2000, ...payload.query });
   }
 
   @MessagePattern({ cmd: ProviderContractPatterns.FIND })
   async findContracts(@Payload() payload: { providerId: string; status?: string; page?: string; limit?: string }) {
     return this.providerContractsService.findContracts(payload);
+  }
+
+  @MessagePattern({ cmd: ProviderContractPatterns.SEARCH })
+  async searchContracts(@Payload() payload: { providerId: string; query: string; limit?: number }) {
+    return this.providerContractsService.searchContracts(payload);
   }
 
   @MessagePattern({ cmd: ProviderContractPatterns.CUSTOMERS_BLOCK })
@@ -68,6 +77,11 @@ export class ProviderContractsController {
   async findOneContract(@Payload() payload: { providerId: string; contractId: string }) {
     // Calling the service method to find one contract
     return this.providerContractsService.findOneContract(payload.providerId, payload.contractId);
+  }
+
+  @MessagePattern({ cmd: ProviderContractPatterns.TRIGGERS_FIND })
+  async findContractTriggers(@Payload() payload: { providerId: string; contractId: string }) {
+    return this.providerContractsService.findContractTriggers(payload.providerId, payload.contractId);
   }
 
   @MessagePattern({ cmd: ProviderContractPatterns.FIND_BY_IDS })
@@ -133,5 +147,8 @@ export class ProviderContractsController {
   @EventPattern(BillingEventPatterns.INVOICE_PAID)
   async handleInvoicePaid(@Payload() envelope: EventEnvelope<any>) {
     await this.providerContractsService.handleInvoicePaidEvent(envelope);
+    if (this.triggerEventsService) {
+      await this.triggerEventsService.handleInvoicePaid(envelope as any);
+    }
   }
 }

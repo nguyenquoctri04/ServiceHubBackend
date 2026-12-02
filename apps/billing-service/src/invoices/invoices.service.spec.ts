@@ -18,6 +18,10 @@ describe('InvoicesService', () => {
         create: jest.fn().mockResolvedValue(payment),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      ledger: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 'ledger-refund-1' }),
+      },
     };
     const prisma = customPrisma ?? {
       invoice: { findFirst: jest.fn().mockResolvedValue({ id: invoice.id }) },
@@ -140,6 +144,83 @@ describe('InvoicesService', () => {
     expect(result[0]).toEqual(expect.objectContaining({ title: 'Thanh toán thành công', description: 'HĐ số INV-1' }));
   });
 
+  it('calculates comprehensive dashboard stats including all-time and monthly revenue', async () => {
+    const prisma = {
+      invoice: {
+        aggregate: jest
+          .fn()
+          // 1. monthlyInvoices
+          .mockResolvedValueOnce({ _sum: { total: 83271600 }, _count: { id: 3 } })
+          // 2. unpaidInvoices
+          .mockResolvedValueOnce({ _sum: { total: 66433200 }, _count: { id: 4 } })
+          // 3. allTimeInvoices
+          .mockResolvedValueOnce({ _sum: { total: 250000000 }, _count: { id: 12 } })
+          // 4. allTimePaidInvoices
+          .mockResolvedValueOnce({ _sum: { total: 183566800 }, _count: { id: 8 } }),
+      },
+      ledger: {
+        groupBy: jest.fn().mockResolvedValue([
+          { type: 'INCOME', status: 'SUCCEEDED', _sum: { amount: 183566800 } },
+          { type: 'PAYOUT', status: 'SUCCEEDED', _sum: { amount: 100000000 } },
+        ]),
+      },
+    };
+    const { service } = makeService(prisma);
+
+    const stats = await service.getDashboardStats('provider-1');
+    expect(prisma.invoice.aggregate).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: {
+          providerId: 'provider-1',
+          status: 'PAID',
+          updatedAt: {
+            gte: expect.any(Date),
+            lte: expect.any(Date),
+          },
+        },
+      }),
+    );
+    expect(stats).toEqual({
+      monthlyRevenue: 83271600,
+      unpaidRevenue: 66433200,
+      allTimeRevenue: 250000000,
+      allTimePaidRevenue: 183566800,
+      totalInvoicesCount: 12,
+      paidInvoicesCount: 8,
+      unpaidInvoicesCount: 4,
+      totalCollected: 183566800,
+      totalSent: 100000000,
+      availableBalance: 83566800,
+      pendingPayout: 0,
+    });
+  });
+
+  it('returns 0 monthlyRevenue when current month has no PAID invoices instead of falling back to an older month', async () => {
+    const findFirst = jest.fn();
+    const prisma = {
+      invoice: {
+        findFirst,
+        aggregate: jest
+          .fn()
+          .mockResolvedValueOnce({ _sum: { total: null }, _count: { id: 0 } })
+          .mockResolvedValueOnce({ _sum: { total: 5000000 }, _count: { id: 1 } })
+          .mockResolvedValueOnce({ _sum: { total: 50000000 }, _count: { id: 5 } })
+          .mockResolvedValueOnce({ _sum: { total: 45000000 }, _count: { id: 4 } }),
+      },
+      ledger: {
+        groupBy: jest.fn().mockResolvedValue([
+          { type: 'INCOME', status: 'SUCCEEDED', _sum: { amount: 45000000 } },
+        ]),
+      },
+    };
+    const { service } = makeService(prisma);
+
+    const stats = await service.getDashboardStats('provider-1');
+    expect(stats.monthlyRevenue).toBe(0);
+    expect(findFirst).not.toHaveBeenCalled();
+  });
+
   describe('handleContractActivationFailedEvent', () => {
     it('claims inbox, marks refund requested, increments revision and marks processed', async () => {
       const { service, inboxService, outboxService, tx } = makeService();
@@ -167,6 +248,17 @@ describe('InvoicesService', () => {
       }));
       expect(outboxService.publishLocal).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
         eventType: 'billing.refund_requested.v1',
+        payload: expect.objectContaining({
+          status: 'REFUND_PENDING',
+          actionRequired: 'OPEN_DISPUTE_TICKET',
+        }),
+      }));
+      expect(tx.ledger.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({
+          type: 'REFUND',
+          status: 'PENDING',
+          referenceId: 'REFUND-invoice-1',
+        }),
       }));
       expect(inboxService.markProcessed).toHaveBeenCalledWith(expect.anything(), 'billing-contract-activation-failed-consumer', 'evt-fail-1');
     });

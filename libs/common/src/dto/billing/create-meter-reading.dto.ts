@@ -1,4 +1,4 @@
-import { IsEnum, IsNumber, IsOptional, IsString, IsUUID, ValidateIf } from 'class-validator';
+import { IsEnum, IsNumber, IsOptional, IsString, Max, Min, ValidateIf } from 'class-validator';
 
 export enum MeterReadingSourceDto {
   MANUAL = 'MANUAL',
@@ -18,7 +18,9 @@ export class CreateMeterReadingDto {
   @IsString()
   contractId?: string;
 
-  @IsNumber()
+  @IsNumber({}, { message: 'Chỉ số đồng hồ phải là số hợp lệ' })
+  @Min(0, { message: 'Chỉ số đồng hồ không được âm' })
+  @Max(999999999, { message: 'Chỉ số đồng hồ không được vượt quá 999.999.999' })
   value: number;
 
   @IsOptional()

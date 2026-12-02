@@ -15,6 +15,7 @@ async function bootstrap() {
   app.useGlobalFilters(new GlobalExceptionFilter());
   app.useGlobalInterceptors(new ResponseInterceptor());
   app.useGlobalGuards(app.get(HmacGuard));
+  app.enableShutdownHooks();
 
   await app.listen();
   console.log('✅ Billing Service is running and connected to RabbitMQ (Ready)');

@@ -6,6 +6,7 @@ import { CustomerNotificationsController } from './customer.notifications.contro
 import { CustomerNotificationsService } from './customer.notifications.service';
 import { ProviderNotificationsController } from './provider.notifications.controller';
 import { ProviderNotificationsService } from './provider.notifications.service';
+import { NotificationEventsController, NotificationEventsService } from './notification-events.consumer';
 import { ClientsModule, ClientsModuleAsyncOptions } from '@nestjs/microservices';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
@@ -42,12 +43,14 @@ const clientProviders: ClientsModuleAsyncOptions = [
     NotificationsController,
     CustomerNotificationsController,
     ProviderNotificationsController,
+    NotificationEventsController,
     ConversationsController,
   ],
   providers: [
     NotificationsService,
     CustomerNotificationsService,
     ProviderNotificationsService,
+    NotificationEventsService,
     NotificationsGateway,
     ConversationsService,
   ],

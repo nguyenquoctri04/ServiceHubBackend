@@ -18,16 +18,77 @@ export function canonicalizeJson(obj: any): string {
   return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalizeJson(obj[k])).join(',') + '}';
 }
 
+/**
+ * Lấy khóa HMAC dùng chung cho Outbox & CloudEvents verification.
+ */
+export function resolveEventHmacSecret(configService?: ConfigService): string {
+  return (
+    configService?.get<string>('OUTBOX_HMAC_SECRET') ||
+    configService?.get<string>('HMAC_SECRET') ||
+    configService?.get<string>('API_GATEWAY_SECRET') ||
+    'servicehub-outbox-internal-key-change-in-prod'
+  );
+}
+
+/**
+ * Tạo chữ ký HMAC-SHA256 cho EventEnvelope truyền qua RabbitMQ (chống CloudEvents spoofing).
+ */
+export function computeCloudEventSignature(
+  envelope: {
+    id?: string;
+    eventType: string;
+    source?: string;
+    subject?: string;
+    aggregateId?: string;
+    aggregateRevision?: number;
+    payload: any;
+    occurredAt?: string;
+    timestamp?: string;
+  },
+  secret: string,
+): string {
+  const payloadJson = typeof envelope.payload === 'string' ? envelope.payload : canonicalizeJson(envelope.payload ?? {});
+  const payloadHash = createHash('sha256').update(payloadJson).digest('hex');
+  const ts = envelope.occurredAt || envelope.timestamp || '';
+  const raw = [
+    envelope.id || '',
+    envelope.eventType,
+    envelope.source || '',
+    envelope.subject || '',
+    envelope.aggregateId || '',
+    envelope.aggregateRevision ?? '',
+    payloadHash,
+    ts,
+  ].join(':');
+  return createHmac('sha256', secret).update(raw).digest('hex');
+}
+
+export function verifyCloudEventSignature(
+  envelope: any,
+  secret: string,
+): boolean {
+  if (!envelope?.eventSignature || typeof envelope.eventSignature !== 'string') {
+    return false;
+  }
+  const expected = computeCloudEventSignature(envelope, secret);
+  try {
+    return timingSafeEqual(Buffer.from(envelope.eventSignature), Buffer.from(expected));
+  } catch {
+    return false;
+  }
+}
+
 @Injectable()
 export class OutboxService {
   private readonly logger = new Logger(OutboxService.name);
   private readonly hmacSecret: string;
 
   constructor(private readonly configService: ConfigService) {
-    this.hmacSecret =
-      this.configService.get<string>('OUTBOX_HMAC_SECRET') ||
-      this.configService.get<string>('HMAC_SECRET') ||
-      'servicehub-outbox-internal-key-change-in-prod';
+    this.hmacSecret = resolveEventHmacSecret(this.configService);
+  }
+
+  getHmacSecret(): string {
+    return this.hmacSecret;
   }
 
   /**
@@ -76,12 +137,19 @@ export class OutboxService {
     const now = new Date();
     const revision = options.aggregateRevision ?? 1;
 
-    // Idempotent: nếu bản ghi outbox cho aggregate cùng revision đã tồn tại, trả về bản ghi đó
+    const subject =
+      options.subject ||
+      (typeof options.payload?.executionId === 'string' && options.payload.executionId) ||
+      options.aggregateId;
+
+    // Idempotent: khóa theo eventType + aggregateId + aggregateRevision + subject
+    // (nhắc nhở/trigger lặp lại tự tách theo subject=executionId mà không đụng bản ghi revision cũ).
     const existing = await tx.outboxMessage.findFirst({
       where: {
         eventType: options.eventType,
         aggregateId: options.aggregateId,
         aggregateRevision: revision,
+        ...(options.subject || options.payload?.executionId ? { subject } : {}),
       },
     });
     if (existing) {
@@ -102,7 +170,7 @@ export class OutboxService {
       specVersion: '1.0',
       eventType: options.eventType,
       source: options.source || 'servicehub.internal',
-      subject: options.subject || options.aggregateId,
+      subject,
       orderingKey: options.orderingKey ? String(options.orderingKey) : options.aggregateId,
       aggregateType: options.aggregateType,
       aggregateId: options.aggregateId,

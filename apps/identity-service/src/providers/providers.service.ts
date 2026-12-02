@@ -57,8 +57,32 @@ export class ProvidersService {
       distanceWarningKm: parseInt(this.configService.get<string>('EXTERNAL_SERVICE_DISTANCE_WARNING_KM') || '5', 10),
     };
 
+    const todayUtc = new Date();
+    todayUtc.setUTCHours(0, 0, 0, 0);
+
+    const legalDocuments = (provider.legalDocuments || []).map((doc) => {
+      if (!doc.expiryDate) {
+        return {
+          ...doc,
+          daysUntilExpiry: null,
+          isExpired: false,
+          isExpiringSoon: false,
+        };
+      }
+      const expUtc = new Date(doc.expiryDate);
+      expUtc.setUTCHours(0, 0, 0, 0);
+      const daysUntilExpiry = Math.floor((expUtc.getTime() - todayUtc.getTime()) / (1000 * 60 * 60 * 24));
+      return {
+        ...doc,
+        daysUntilExpiry,
+        isExpired: daysUntilExpiry < 0,
+        isExpiringSoon: daysUntilExpiry >= 0 && daysUntilExpiry < 30,
+      };
+    });
+
     return {
       ...provider,
+      legalDocuments,
       systemSettings,
     };
   }
@@ -341,4 +365,94 @@ export class ProvidersService {
     return provider;
   }
 
+  private maskEmail(email: string): string {
+    const [local, domain] = email.split('@');
+    if (!domain) return '***';
+    const prefix = local.slice(0, Math.min(2, local.length));
+    return `${prefix}***@${domain}`;
+  }
+
+  private maskPhone(phone: string): string {
+    if (!phone) return '';
+    if (phone.length <= 4) return '****';
+    return `${phone.slice(0, 3)}****${phone.slice(-3)}`;
+  }
+
+  /**
+   * Tìm kiếm khách hàng trên toàn hệ thống theo từ khóa (email, SĐT hoặc họ tên eKYC)
+   * với thông tin tối thiểu đã được che bớt PII để Provider chọn khi tạo hợp đồng mới.
+   */
+  async lookupCustomers(keyword = '', page = 1, limit = 10) {
+    const q = (keyword || '').trim().normalize('NFC');
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.min(50, Math.max(1, Number(limit) || 10));
+    const skip = (safePage - 1) * safeLimit;
+
+    const where: any = {
+      status: 'ACTIVE',
+      role: { name: 'CUSTOMER' },
+      ...(q
+        ? {
+            OR: [
+              { email: { contains: q, mode: 'insensitive' } },
+              { phone: { contains: q, mode: 'insensitive' } },
+              {
+                verifications: {
+                  some: {
+                    documents: {
+                      some: {
+                        fullName: { contains: q, mode: 'insensitive' },
+                      },
+                    },
+                  },
+                },
+              },
+            ],
+          }
+        : {}),
+    };
+
+    const [total, identities] = await Promise.all([
+      this.prisma.identity.count({ where }),
+      this.prisma.identity.findMany({
+        where,
+        select: {
+          id: true,
+          email: true,
+          phone: true,
+          isEkycVerified: true,
+          verifications: {
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: {
+              documents: {
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+                select: { fullName: true },
+              },
+            },
+          },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        skip,
+        take: safeLimit,
+      }),
+    ]);
+
+    const items = identities.map((u) => ({
+      id: u.id,
+      fullName: u.verifications?.[0]?.documents?.[0]?.fullName || this.maskEmail(u.email),
+      emailMasked: this.maskEmail(u.email),
+      phoneMasked: this.maskPhone(u.phone),
+      isEkycVerified: u.isEkycVerified,
+    }));
+
+    return {
+      items,
+      total,
+      page: safePage,
+      limit: safeLimit,
+      hasMore: skip + items.length < total,
+    };
+  }
 }

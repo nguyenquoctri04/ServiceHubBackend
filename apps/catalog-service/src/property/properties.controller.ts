@@ -161,6 +161,29 @@ export class PropertiesController {
     return this.propertiesService.getRoomsForProvider(data.providerId);
   }
 
+  @MessagePattern({ cmd: CatalogPatterns.ROOMS_SEARCH_FOR_PROVIDER })
+  async searchRoomsForProvider(
+    @Payload() data: { providerId: string; query: string; limit?: number; status?: string },
+  ) {
+    return this.propertiesService.searchRoomsForProvider(
+      data.providerId,
+      data.query,
+      data.limit,
+      data.status,
+    );
+  }
+
+  @MessagePattern({ cmd: CatalogPatterns.PROPERTIES_SEARCH_FOR_PROVIDER })
+  async searchPropertiesForProvider(
+    @Payload() data: { providerId: string; query: string; limit?: number },
+  ) {
+    return this.propertiesService.searchPropertiesForProvider(
+      data.providerId,
+      data.query,
+      data.limit,
+    );
+  }
+
   @MessagePattern({ cmd: CatalogPatterns.ROOMS_FIND_BY_PROPERTY })
   async getAllRooms(@Payload() data: { providerId: string; propertyId: string }) {
     return this.propertiesService.getAllRooms(data.providerId, data.propertyId);

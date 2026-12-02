@@ -26,6 +26,7 @@ model GnupgKey {
   updatedAt           DateTime            @updatedAt @map("updated_at")
   signatures          ContractSignature[]
 
+  @@index([identityId])
   @@map("gnupg_keys")
 }
 

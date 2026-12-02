@@ -62,3 +62,19 @@ enum AuditAction {
   REVIEW_APPEAL
   SWITCH_PROVIDER_PROFILE
 }
+
+model InboxMessage {
+  consumerName String    @map("consumer_name") @db.VarChar(100)
+  eventId      String    @map("event_id") @db.VarChar(128)
+  eventType    String    @map("event_type") @db.VarChar(100)
+  producer     String    @db.VarChar(100)
+  orderingKey  String?   @map("ordering_key") @db.VarChar(100)
+  payloadHash  String?   @map("payload_hash") @db.VarChar(64)
+  status       String    @default("PROCESSED") @db.VarChar(20)
+  receivedAt   DateTime  @default(now()) @map("received_at")
+  processedAt  DateTime? @map("processed_at")
+
+  @@id([consumerName, eventId])
+  @@index([orderingKey])
+  @@map("inbox_message")
+}

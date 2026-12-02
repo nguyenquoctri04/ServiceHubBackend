@@ -55,4 +55,5 @@ export interface EventEnvelope<T = any> {
   payload: T;
   correlationId?: string;
   occurredAt: string;
+  eventSignature?: string;
 }

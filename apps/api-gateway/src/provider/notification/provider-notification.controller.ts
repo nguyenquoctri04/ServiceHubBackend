@@ -25,6 +25,16 @@ export class ProviderNotificationController {
     );
   }
 
+  @Get('unread-count')
+  async getUnreadCount(@CurrentUser() user: CurrentUserPayload) {
+    const providerId = await this.providerCache.resolveActiveProvider(user);
+    return this.proxy.send(
+      this.notificationClient,
+      { cmd: NotificationPatterns.GET_USER_UNREAD_COUNT },
+      { userId: user.id, providerId },
+    );
+  }
+
   @Put('read-all')
   async markAllNotificationsRead(@CurrentUser() user: CurrentUserPayload) {
     const providerId = await this.providerCache.resolveActiveProvider(user);

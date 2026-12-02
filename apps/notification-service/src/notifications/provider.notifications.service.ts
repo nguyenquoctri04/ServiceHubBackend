@@ -47,6 +47,24 @@ export class ProviderNotificationsService {
     });
   }
 
+  /**
+   * Đếm nhanh số thông báo IN_APP chưa đọc của user/provider để hiển thị badge chuông.
+   */
+  async getUnreadCount(userIdInput: string | string[]): Promise<{ unreadCount: number }> {
+    const userIds = Array.isArray(userIdInput) ? userIdInput.filter(Boolean) : [userIdInput].filter(Boolean);
+    if (userIds.length === 0) {
+      return { unreadCount: 0 };
+    }
+    const unreadCount = await this.prisma.notification.count({
+      where: {
+        userId: userIds.length === 1 ? userIds[0] : { in: userIds },
+        channel: NotificationChannel.IN_APP,
+        status: { not: NotificationStatus.READ },
+      },
+    });
+    return { unreadCount };
+  }
+
   async createInAppNotification(data: {
     userId: string;
     title: string;

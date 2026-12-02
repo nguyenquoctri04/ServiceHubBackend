@@ -21,7 +21,7 @@ export class DistanceMatrixProvider implements GeocodingProvider, DistanceProvid
 
     try {
       const url = `https://api.distancematrix.ai/maps/api/geocode/json?address=${encodeURIComponent(address)}&key=${this.geocodeApiKey}`;
-      const response = await fetch(url);
+      const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
       const data = await response.json();
 
       if (data.status === 'OK' && data.result && data.result.length > 0) {
@@ -48,7 +48,7 @@ export class DistanceMatrixProvider implements GeocodingProvider, DistanceProvid
       const destinations = `${destination.lat},${destination.lng}`;
       const url = `https://api.distancematrix.ai/maps/api/distancematrix/json?origins=${origins}&destinations=${destinations}&key=${this.distanceApiKey}`;
       
-      const response = await fetch(url);
+      const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
       const data = await response.json();
 
       if (data.status === 'OK' && data.rows && data.rows.length > 0 && data.rows[0].elements.length > 0) {

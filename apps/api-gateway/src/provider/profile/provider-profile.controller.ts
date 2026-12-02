@@ -114,12 +114,13 @@ export class ProviderProfileController {
   @Get('statistics')
   async getStatistics(@CurrentUser() user: CurrentUserPayload) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
-    const [properties, contractStats, invoiceStats, roomCount, violationCount, meterStats] = await Promise.allSettled([
+    const [properties, contractStats, invoiceStats, roomCount, violationCount, pendingViolationCount, meterStats] = await Promise.allSettled([
       this.proxy.send(this.catalogClient, { cmd: CatalogPatterns.PROPERTIES_FIND_BY_PROVIDER }, { providerId }),
       this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.DASHBOARD_STATS }, { providerId }),
       this.proxy.send(this.billingClient, { cmd: ProviderBillingPatterns.INVOICES_DASHBOARD_STATS }, { providerId }),
       this.proxy.send(this.catalogClient, { cmd: CatalogPatterns.ROOMS_COUNT_BY_PROVIDER }, { providerId }),
       this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.VIOLATIONS_COUNT }, { providerId, status: 'REPORTED' }),
+      this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.VIOLATIONS_COUNT }, { providerId, status: 'REPORTED', type: 'REPORTED_BY_ME' }),
       this.proxy.send(this.billingClient, { cmd: ProviderBillingPatterns.METERS_DASHBOARD_STATS }, { providerId }),
     ]);
 
@@ -134,7 +135,9 @@ export class ProviderProfileController {
       pendingRequests: contracts.pendingRequests,
       monthlyRevenue: invoices.monthlyRevenue,
       unpaidRevenue: invoices.unpaidRevenue,
+      unpaidInvoicesCount: Number(invoices?.unpaidInvoicesCount || 0),
       violationCount: violationCount.status === 'fulfilled' ? violationCount.value : 0,
+      pendingViolationCount: pendingViolationCount.status === 'fulfilled' ? pendingViolationCount.value : 0,
       totalMeters: meters?.totalMeters || 0,
       recordedMeters: meters?.recordedMeters || 0,
     };

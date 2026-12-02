@@ -1,4 +1,5 @@
 import { PrismaClient } from "@prisma/client-catalog";
+import * as crypto from "crypto";
 
 const prisma = new PrismaClient();
 
@@ -191,6 +192,7 @@ const externalServicesData = [
         price: 25000,
         unit: "kg",
         img: "https://images.unsplash.com/photo-1545173168-9f1947eebb7f?w=800",
+        templateNum: 6,
     },
     {
         providerNum: 11,
@@ -204,6 +206,7 @@ const externalServicesData = [
         price: 90000,
         unit: "bộ",
         img: "https://images.unsplash.com/photo-1517677208171-0bc6725a3e60?w=800",
+        templateNum: 6,
     },
     // Provider 12: Vệ sinh Hoàn Mỹ
     {
@@ -218,6 +221,7 @@ const externalServicesData = [
         price: 1600000,
         unit: "căn",
         img: "https://images.unsplash.com/photo-1581578731548-c64695cc6952?w=800",
+        templateNum: 4,
     },
     {
         providerNum: 12,
@@ -231,6 +235,7 @@ const externalServicesData = [
         price: 350000,
         unit: "bộ",
         img: "https://images.unsplash.com/photo-1527515637462-cff94eecc1ac?w=800",
+        templateNum: 4,
     },
     // Provider 13: Điện nước Minh Trí
     {
@@ -245,6 +250,7 @@ const externalServicesData = [
         price: 250000,
         unit: "lần",
         img: "https://images.unsplash.com/photo-1621905251189-08b45d6a269e?w=800",
+        templateNum: 7,
     },
     {
         providerNum: 13,
@@ -258,6 +264,7 @@ const externalServicesData = [
         price: 300000,
         unit: "lần",
         img: "https://images.unsplash.com/photo-1585704032915-c3400ca199e7?w=800",
+        templateNum: 8,
     },
     // Provider 14: Điện lạnh Á Châu
     {
@@ -272,6 +279,7 @@ const externalServicesData = [
         price: 180000,
         unit: "máy",
         img: "https://images.unsplash.com/photo-1621905252507-b35492cc74b4?w=800",
+        templateNum: 9,
     },
     {
         providerNum: 14,
@@ -285,6 +293,7 @@ const externalServicesData = [
         price: 350000,
         unit: "lần",
         img: "https://images.unsplash.com/photo-1504384308090-c894fdcc538d?w=800",
+        templateNum: 9,
     },
     // Provider 15: JupViec Dọn dẹp
     {
@@ -299,6 +308,7 @@ const externalServicesData = [
         price: 85000,
         unit: "giờ",
         img: "https://images.unsplash.com/photo-1584820927498-cfe5211fd8bf?w=800",
+        templateNum: 5,
     },
     {
         providerNum: 15,
@@ -312,6 +322,7 @@ const externalServicesData = [
         price: 2400000,
         unit: "tháng",
         img: "https://images.unsplash.com/photo-1528740561666-dc2479dc08ab?w=800",
+        templateNum: 5,
     },
     // Provider 16: Rentokil Diệt côn trùng
     {
@@ -326,6 +337,7 @@ const externalServicesData = [
         price: 550000,
         unit: "lần",
         img: "https://images.unsplash.com/photo-1616401784845-180882ba9ba8?w=800",
+        templateNum: 11,
     },
     {
         providerNum: 16,
@@ -339,6 +351,7 @@ const externalServicesData = [
         price: 1800000,
         unit: "gói",
         img: "https://images.unsplash.com/photo-1532938911079-1b06ac7ceec7?w=800",
+        templateNum: 11,
     },
     // Provider 17: AquaWater Nước suối
     {
@@ -353,6 +366,7 @@ const externalServicesData = [
         price: 68000,
         unit: "bình",
         img: "https://images.unsplash.com/photo-1548839140-29a749e1bc4e?w=800",
+        templateNum: 15,
     },
     {
         providerNum: 17,
@@ -366,6 +380,7 @@ const externalServicesData = [
         price: 55000,
         unit: "bình",
         img: "https://images.unsplash.com/photo-1559839914-17aae19cec71?w=800",
+        templateNum: 15,
     },
     // Provider 18: Sửa khóa nhanh 24/7
     {
@@ -380,6 +395,7 @@ const externalServicesData = [
         price: 150000,
         unit: "lần",
         img: "https://images.unsplash.com/photo-1558002038-1055907df827?w=800",
+        templateNum: 12,
     },
     {
         providerNum: 18,
@@ -393,6 +409,7 @@ const externalServicesData = [
         price: 3800000,
         unit: "bộ",
         img: "https://images.unsplash.com/photo-1558002038-1055907df827?w=800",
+        templateNum: 12,
     },
     // Provider 19: Camera Đạt Phát
     {
@@ -407,6 +424,7 @@ const externalServicesData = [
         price: 750000,
         unit: "máy",
         img: "https://images.unsplash.com/photo-1557597774-9d273605dfa9?w=800",
+        templateNum: 13,
     },
     // Provider 20: Viettel Cáp Quang
     {
@@ -421,6 +439,7 @@ const externalServicesData = [
         price: 180000,
         unit: "tháng",
         img: "https://images.unsplash.com/photo-1544197150-b99a580bb7a8?w=800",
+        templateNum: 16,
     },
     {
         providerNum: 20,
@@ -434,6 +453,7 @@ const externalServicesData = [
         price: 240000,
         unit: "tháng",
         img: "https://images.unsplash.com/photo-1461151304267-38535e780c79?w=800",
+        templateNum: 16,
     },
     // Provider 21: Hoàng Long Security
     {
@@ -448,6 +468,7 @@ const externalServicesData = [
         price: 120000,
         unit: "giờ",
         img: "https://images.unsplash.com/photo-1508873696983-2df5293cb32f?w=800",
+        templateNum: 17,
     },
     // Provider 22: Thành Hưng Chuyển Nhà
     {
@@ -462,6 +483,7 @@ const externalServicesData = [
         price: 850000,
         unit: "chuyến",
         img: "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?w=800",
+        templateNum: 14,
     },
     // Provider 23: Nội Thất Xinh
     {
@@ -476,6 +498,7 @@ const externalServicesData = [
         price: 2200000,
         unit: "bộ",
         img: "https://images.unsplash.com/photo-1518455027359-f3f8164ba6bd?w=800",
+        templateNum: 18,
     },
     // Provider 24: Tâm Phát Thực Phẩm
     {
@@ -490,6 +513,7 @@ const externalServicesData = [
         price: 45000,
         unit: "suất",
         img: "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=800",
+        templateNum: 10,
     },
     // Provider 25: ITCare
     {
@@ -504,6 +528,7 @@ const externalServicesData = [
         price: 150000,
         unit: "máy",
         img: "https://images.unsplash.com/photo-1588702547919-26089e690ecc?w=800",
+        templateNum: 20,
     },
     // Provider 26: Dịch vụ Tiện ích Cư dân Vinhomes (support@vinhomes.vn)
     {
@@ -518,6 +543,7 @@ const externalServicesData = [
         price: 35000,
         unit: "kg",
         img: "https://images.unsplash.com/photo-1545173168-9f1947eebb7f?w=800",
+        templateNum: 6,
     },
     {
         providerNum: 26,
@@ -531,6 +557,7 @@ const externalServicesData = [
         price: 850000,
         unit: "tháng",
         img: "https://images.unsplash.com/photo-1581578731548-c64695cc6952?w=800",
+        templateNum: 20,
     },
     {
         providerNum: 26,
@@ -544,6 +571,330 @@ const externalServicesData = [
         price: 260000,
         unit: "tháng",
         img: "https://images.unsplash.com/photo-1548839140-29a749e1bc4e?w=800",
+        templateNum: 15,
+    },
+    // --- 23 DỊCH VỤ MỚI MỞ RỘNG (ĐẠT CHUẨN 50 DỊCH VỤ THƯƠNG MẠI) ---
+    {
+        providerNum: 12,
+        catId: 2,
+        name: "Dọn dẹp homestay & căn hộ Airbnb cao cấp",
+        desc: "Dịch vụ thay drap, giặt ủi khăn, lau dọn khử mùi tiêu chuẩn khách sạn 4 sao cho chủ nhà homestay.",
+        type: "FIXED" as const,
+        servType: "NORMAL" as const,
+        calc: "FIXED" as const,
+        freq: "ONE_TIME" as const,
+        price: 250000,
+        unit: "lần",
+        img: "https://images.unsplash.com/photo-1584622650111-993a426fbf0a?w=800",
+        templateNum: 4,
+    },
+    {
+        providerNum: 12,
+        catId: 2,
+        name: "Khử khuẩn & xông tinh dầu nội thất ô tô tại nhà",
+        desc: "Dịch vụ khử mùi sương mù Nano bạc và xông tinh dầu thiên nhiên an toàn cho xe hơi gia đình.",
+        type: "FIXED" as const,
+        servType: "NORMAL" as const,
+        calc: "FIXED" as const,
+        freq: "ONE_TIME" as const,
+        price: 350000,
+        unit: "xe",
+        img: "https://images.unsplash.com/photo-1520340356584-f9917d1eea6f?w=800",
+        templateNum: 4,
+    },
+    {
+        providerNum: 11,
+        catId: 2,
+        name: "Giặt là ủi áo sơ mi & quần tây công sở",
+        desc: "Quy trình giặt ủi hơi nước chống nhăn, vào nếp sắc nét cho trang phục văn phòng hàng ngày.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 30000,
+        unit: "cái",
+        img: "https://images.unsplash.com/photo-1489274495757-95c7c837b101?w=800",
+        templateNum: 6,
+    },
+    {
+        providerNum: 14,
+        catId: 3,
+        name: "Sửa chữa máy giặt lồng ngang không vắt hoặc rung lắc",
+        desc: "Kỹ thuật viên kiểm tra lỗi bo mạch, thay thế chổi than và thụt nhún giảm chấn máy giặt chính hãng.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 300000,
+        unit: "máy",
+        img: "https://images.unsplash.com/photo-1626806787461-102c1bfaaea1?w=800",
+        templateNum: 9,
+    },
+    {
+        providerNum: 14,
+        catId: 3,
+        name: "Sửa tủ lạnh side-by-side không đông đá hoặc chảy nước",
+        desc: "Khắc phục triệt để xì gas, nghẹt dàn lạnh, hỏng quạt gió tủ lạnh gia đình và thương mại.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 350000,
+        unit: "tủ",
+        img: "https://images.unsplash.com/photo-1571175443880-49e1d25b2bc5?w=800",
+        templateNum: 9,
+    },
+    {
+        providerNum: 13,
+        catId: 3,
+        name: "Lắp đặt quạt trần trang trí & quạt hút thông gió",
+        desc: "Thi công treo quạt trần có ti chịu lực, đấu nối công tắc thông minh và quạt thông gió nhà tắm an toàn.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 200000,
+        unit: "bộ",
+        img: "https://images.unsplash.com/photo-1513694203232-719a280e022f?w=800",
+        templateNum: 7,
+    },
+    {
+        providerNum: 13,
+        catId: 3,
+        name: "Bảo dưỡng & thay bộ 3 lõi lọc thô máy lọc nước RO",
+        desc: "Kỹ sư kiểm tra chỉ số TDS nguồn nước, vệ sinh màng lọc RO và thay thế bộ lõi lọc chính hãng Karofi/Kangaroo.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 250000,
+        unit: "bộ",
+        img: "https://images.unsplash.com/photo-1521791136064-7986c2920216?w=800",
+        templateNum: 8,
+    },
+    {
+        providerNum: 13,
+        catId: 3,
+        name: "Sửa chữa & thay thế máy bơm nước tăng áp gia đình",
+        desc: "Kiểm tra rơ le áp lực đóng ngắt liên tục, thay phớt chống rò rỉ và bảo dưỡng motor máy bơm nước.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 280000,
+        unit: "máy",
+        img: "https://images.unsplash.com/photo-1504307651254-35680f356dfd?w=800",
+        templateNum: 8,
+    },
+    {
+        providerNum: 14,
+        catId: 3,
+        name: "Sửa bo mạch điều hòa Inverter báo lỗi chớp đèn",
+        desc: "Đo kiểm xung dao động vi xử lý, phục hồi mạch nguồn biến tần điều hòa tiết kiệm điện.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 450000,
+        unit: "lần",
+        img: "https://images.unsplash.com/photo-1621905251189-08b45d6a269e?w=800",
+        templateNum: 9,
+    },
+    {
+        providerNum: 24,
+        catId: 4,
+        name: "Gói cơm trưa văn phòng chuẩn mẹ nấu theo tuần",
+        desc: "Thực đơn 5 ngày thay đổi liên tục, cam kết nguyên liệu chuẩn VietGAP, kèm canh và tráng miệng sạch.",
+        type: "FIXED" as const,
+        servType: "NORMAL" as const,
+        calc: "FIXED" as const,
+        freq: "RECURRING" as const,
+        price: 220000,
+        unit: "tuần",
+        img: "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=800",
+        templateNum: 10,
+    },
+    {
+        providerNum: 24,
+        catId: 4,
+        name: "Cơm gia đình 3 món dinh dưỡng giao nóng hổi",
+        desc: "Set cơm 3 món (Mặn, Xào, Canh) cho gia đình 3-4 người, đóng khay bã mía thân thiện môi trường.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 150000,
+        unit: "phần",
+        img: "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?w=800",
+        templateNum: 10,
+    },
+    {
+        providerNum: 24,
+        catId: 4,
+        name: "Nước ép hoa quả nguyên chất & Detox thanh nhiệt",
+        desc: "Nước ép cam sành, ổi, dưa hấu và cần tây nguyên chất không thêm đường nước, ép lạnh giữ trọn vitamin.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 35000,
+        unit: "chai",
+        img: "https://images.unsplash.com/photo-1613478223719-2ab802602423?w=800",
+        templateNum: 10,
+    },
+    {
+        providerNum: 24,
+        catId: 4,
+        name: "Suất ăn thực dưỡng Eat-Clean hỗ trợ giảm cân",
+        desc: "Định lượng chuẩn calo với ức gà áp chảo, gạo lứt, cá hồi xông khói và rau củ quả hữu cơ.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 65000,
+        unit: "phần",
+        img: "https://images.unsplash.com/photo-1498837167922-ddd27525d352?w=800",
+        templateNum: 10,
+    },
+    {
+        providerNum: 24,
+        catId: 4,
+        name: "Trà sữa & đồ uống pha chế giao tận phòng",
+        desc: "Trà sữa trân châu hoàng kim, trà sen vàng macchiato và cà phê muối thơm ngon chuẩn vị.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 40000,
+        unit: "ly",
+        img: "https://images.unsplash.com/photo-1558857563-b37cf5a23070?w=800",
+        templateNum: 10,
+    },
+    {
+        providerNum: 19,
+        catId: 5,
+        name: "Lắp đặt camera 360 độ xoay ngoài trời đàm thoại 2 chiều",
+        desc: "Camera IP chuẩn kháng nước IP66, cảm biến ban đêm có màu, báo động còi hú khi phát hiện người lạ.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 950000,
+        unit: "bộ",
+        img: "https://images.unsplash.com/photo-1557597774-9d273605dfa9?w=800",
+        templateNum: 13,
+    },
+    {
+        providerNum: 18,
+        catId: 5,
+        name: "Cung cấp & sao chép thẻ từ thang máy dự phòng",
+        desc: "Dịch vụ sao chép thẻ từ IC/ID chống nước gắn móc khóa tiện lợi cho cư dân chung cư căn hộ.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 50000,
+        unit: "thẻ",
+        img: "https://images.unsplash.com/photo-1563013544-824ae1b704d3?w=800",
+        templateNum: 12,
+    },
+    {
+        providerNum: 12,
+        catId: 2,
+        name: "Dịch vụ thau rửa bể nước ngầm & bồn inox sinh hoạt",
+        desc: "Đội thợ sử dụng máy xịt áp lực cao tẩy sạch rong rêu bám đáy bồn, khử khuẩn Cloramin B chuẩn y tế.",
+        type: "FIXED" as const,
+        servType: "NORMAL" as const,
+        calc: "FIXED" as const,
+        freq: "ONE_TIME" as const,
+        price: 600000,
+        unit: "bồn",
+        img: "https://images.unsplash.com/photo-1584622650111-993a426fbf0a?w=800",
+        templateNum: 8,
+    },
+    {
+        providerNum: 13,
+        catId: 3,
+        name: "Cứu hộ bình ắc quy xe máy tận nơi 24/7",
+        desc: "Thợ kỹ thuật đến tận nhà hoặc điểm sự cố kích bình ắc quy, đo sạc và thay mới bình GS/Globe bảo hành 6 tháng.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 100000,
+        unit: "lần",
+        img: "https://images.unsplash.com/photo-1486006920555-c77dce18193b?w=800",
+        templateNum: 20,
+    },
+    {
+        providerNum: 17,
+        catId: 6,
+        name: "Thùng 24 chai nước khoáng thiên nhiên Lavie 500ml",
+        desc: "Thùng nước khoáng đóng chai cao cấp tiện dụng cho hội họp, sinh hoạt gia đình và du lịch.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 110000,
+        unit: "thùng",
+        img: "https://images.unsplash.com/photo-1548839140-29a749e1bc4e?w=800",
+        templateNum: 15,
+    },
+    {
+        providerNum: 22,
+        catId: 6,
+        name: "Cho thuê xe ba gác chuyển trọ sinh viên tiết kiệm",
+        desc: "Hỗ trợ bác tài khuân vác đồ đạc, giá cước công khai niêm yết theo km, bảo đảm không thất lạc đồ dùng.",
+        type: "FIXED" as const,
+        servType: "NORMAL" as const,
+        calc: "FIXED" as const,
+        freq: "ONE_TIME" as const,
+        price: 350000,
+        unit: "chuyến",
+        img: "https://images.unsplash.com/photo-1601584115197-04ecc0da31d7?w=800",
+        templateNum: 14,
+    },
+    {
+        providerNum: 23,
+        catId: 6,
+        name: "Thi công tủ bếp nhôm cánh kính cường lực cao cấp",
+        desc: "Đo đạc tận nhà, thiết kế bản vẽ 3D miễn phí, thùng nhôm cánh kính sơn tĩnh điện chống nước 100%.",
+        type: "FIXED" as const,
+        servType: "NORMAL" as const,
+        calc: "FIXED" as const,
+        freq: "ONE_TIME" as const,
+        price: 4500000,
+        unit: "mét",
+        img: "https://images.unsplash.com/photo-1556911220-e15b29be8c8f?w=800",
+        templateNum: 18,
+    },
+    {
+        providerNum: 26,
+        catId: 6,
+        name: "Vé tháng sử dụng tiện ích hồ bơi resort Vinhomes",
+        desc: "Thẻ từ bơi lội không giới hạn lượt vào hồ bơi nước mặn và hồ bơi tràn chân mây có cứu hộ túc trực.",
+        type: "FIXED" as const,
+        servType: "NORMAL" as const,
+        calc: "FIXED" as const,
+        freq: "RECURRING" as const,
+        price: 500000,
+        unit: "tháng",
+        img: "https://images.unsplash.com/photo-1576013551627-0cc20b96c2a7?w=800",
+        templateNum: 19,
+    },
+    {
+        providerNum: 15,
+        catId: 2,
+        name: "Dịch vụ chăm sóc & dắt chó mèo đi dạo theo giờ",
+        desc: "Nhân viên yêu động vật cho thú cưng ăn, vệ sinh khay cát và dắt chó đi dạo công viên trong khuôn viên tòa nhà.",
+        type: "QUANTITY" as const,
+        servType: "NORMAL" as const,
+        calc: "QUANTITY" as const,
+        freq: "ONE_TIME" as const,
+        price: 80000,
+        unit: "giờ",
+        img: "https://images.unsplash.com/photo-1587300003388-59208cc962cb?w=800",
+        templateNum: 5,
     },
 ];
 
@@ -702,8 +1053,10 @@ async function main() {
     const serviceInserts = [];
     const scheduleInserts = [];
     const priceInserts = [];
+    const priceTierInserts: any[] = [];
     const imageInserts = [];
     const requirementInserts = [];
+    let tierCounter = 1;
 
     let serviceCounter = 1;
     let ruleCounter = 1;
@@ -812,7 +1165,7 @@ async function main() {
             longitude: prop.lng,
             requiresPrepayment: false,
             requiresContract: true,
-            contractTemplateId: contractTemplateId(2), // Gắn Template Hợp đồng tiện ích (Template 2)
+            contractTemplateId: contractTemplateId(2), // Gắn Template Hợp đồng điện sinh hoạt phụ trợ (Template 2)
             providerId: providerId(prop.providerNum),
             categoryId: categoryId(3), // Bảo trì & Tiện ích
             billingRuleId: elecRuleId,
@@ -841,6 +1194,14 @@ async function main() {
             effectiveTo: null,
             createdAt: now,
         });
+
+        // Bậc thang giá điện lũy tiến (kWh) cho tính năng định giá bậc thang
+        priceTierInserts.push(
+            { id: tierId(tierCounter++), servicePriceId: elecPriceId, fromValue: "0", toValue: "50", price: "1806" },
+            { id: tierId(tierCounter++), servicePriceId: elecPriceId, fromValue: "51", toValue: "100", price: "1866" },
+            { id: tierId(tierCounter++), servicePriceId: elecPriceId, fromValue: "101", toValue: "200", price: "2167" },
+            { id: tierId(tierCounter++), servicePriceId: elecPriceId, fromValue: "201", toValue: null, price: "2729" },
+        );
 
         // Tiện ích 2 kèm theo: Nước sinh hoạt
         serviceCounter++;
@@ -872,7 +1233,7 @@ async function main() {
             longitude: prop.lng,
             requiresPrepayment: false,
             requiresContract: true,
-            contractTemplateId: contractTemplateId(2), // Gắn Template Hợp đồng tiện ích (Template 2)
+            contractTemplateId: contractTemplateId(3), // Gắn Template Hợp đồng nước sinh hoạt phụ trợ (Template 3)
             providerId: providerId(prop.providerNum),
             categoryId: categoryId(3),
             billingRuleId: waterRuleId,
@@ -901,6 +1262,13 @@ async function main() {
             effectiveTo: null,
             createdAt: now,
         });
+
+        // Bậc thang giá nước sinh hoạt lũy tiến (m3)
+        priceTierInserts.push(
+            { id: tierId(tierCounter++), servicePriceId: waterPriceId, fromValue: "0", toValue: "4", price: "6700" },
+            { id: tierId(tierCounter++), servicePriceId: waterPriceId, fromValue: "4.01", toValue: "6", price: "12900" },
+            { id: tierId(tierCounter++), servicePriceId: waterPriceId, fromValue: "6.01", toValue: null, price: "14400" },
+        );
 
         // Ràng buộc dịch vụ: Khi thuê phòng tại prop, gắn kèm Điện và Nước
         requirementInserts.push({
@@ -950,7 +1318,7 @@ async function main() {
             longitude: 106.7009,
             requiresPrepayment: s.freq === "ONE_TIME",
             requiresContract: true,
-            contractTemplateId: contractTemplateId(3), // Gắn Template Hợp đồng dịch vụ ngoài (Template 3)
+            contractTemplateId: contractTemplateId((s as any).templateNum || 20),
             providerId: providerId(s.providerNum),
             categoryId: categoryId(s.catId),
             billingRuleId: rId,
@@ -997,15 +1365,53 @@ async function main() {
     await prisma.service.createMany({ data: serviceInserts, skipDuplicates: true });
     await prisma.billingSchedule.createMany({ data: scheduleInserts, skipDuplicates: true });
     await prisma.servicePrice.createMany({ data: priceInserts, skipDuplicates: true });
+    await prisma.servicePriceTier.createMany({ data: priceTierInserts, skipDuplicates: true });
     await prisma.serviceImage.createMany({ data: imageInserts, skipDuplicates: true });
     await prisma.serviceRequirement.createMany({ data: requirementInserts, skipDuplicates: true });
+
+    // Mẫu Outbox / Inbox cho Catalog Service (đồng bộ trạng thái phòng qua Saga)
+    await prisma.inboxMessage.create({
+        data: {
+            consumerName: "catalog-contract-activated-consumer",
+            eventId: "90000000-0000-4000-8000-000000000301",
+            eventType: "contract.activated.v1",
+            producer: "contract-service",
+            orderingKey: roomId(5),
+            status: "PROCESSED",
+            receivedAt: new Date(now.getTime() - 3600000),
+            processedAt: new Date(now.getTime() - 3599000),
+        },
+    });
+    const outboxPayload = { roomId: roomId(5), status: "ACTIVE", contractId: "70000000-0000-4000-8000-000000000005" };
+    const hmacSecret = process.env.OUTBOX_HMAC_SECRET || process.env.HMAC_SECRET || "servicehub-outbox-internal-key-change-in-prod";
+    const pHash = crypto.createHash("sha256").update(JSON.stringify(outboxPayload)).digest("hex");
+    await prisma.outboxMessage.create({
+        data: {
+            id: "90000000-0000-4000-8000-000000000302",
+            specVersion: "1.0",
+            eventType: "catalog.booking.completed.v1",
+            source: "servicehub.catalog",
+            subject: roomId(5),
+            orderingKey: roomId(5),
+            aggregateType: "Room",
+            aggregateId: roomId(5),
+            aggregateRevision: 1,
+            payload: outboxPayload,
+            rowSignature: crypto.createHmac("sha256", hmacSecret).update(`catalog.booking.completed.v1:${roomId(5)}:1:${pHash}:${now.toISOString()}`).digest("hex"),
+            status: "PUBLISHED",
+            attemptCount: 1,
+            maxAttempts: 5,
+            occurredAt: now,
+            publishedAt: now,
+        },
+    });
 
     console.log(`✅ Seed Catalog Service thành công:`);
     console.log(`   - ${propertiesData.length} Bất động sản lớn có thật.`);
     console.log(`   - ${roomTypeInserts.length} Loại phòng & ${blockInserts.length} Tòa & ${floorInserts.length} Tầng.`);
     console.log(`   - ${roomInserts.length} Phòng thực tế (Status: ACTIVE, MAINTENANCE, INACTIVE).`);
-    console.log(`   - ${serviceInserts.length} Dịch vụ (Bao gồm thuê nhà, điện, nước & 25 dịch vụ ngoài).`);
-    console.log(`   - ${priceInserts.length} Bảng giá & ${imageInserts.length} Hình ảnh chất lượng cao.`);
+    console.log(`   - ${serviceInserts.length} Dịch vụ (Bao gồm thuê nhà, điện, nước & 25+ dịch vụ ngoài).`);
+    console.log(`   - ${priceInserts.length} Bảng giá, ${priceTierInserts.length} Mức bậc thang điện/nước & ${imageInserts.length} Hình ảnh chất lượng cao.`);
 }
 
 main()

@@ -28,6 +28,27 @@ export class InboxService {
     } catch (error: any) {
       // Mã P2002 của Prisma là lỗi vi phạm ràng buộc Unique (Khóa chính consumerName + eventId đã tồn tại)
       if (error?.code === 'P2002') {
+        // Cho phép retry lại các event trước đó đã rơi vào trạng thái FAILED,
+        // vẫn chặn tuyệt đối nếu đang PROCESSING hoặc đã PROCESSED.
+        if (typeof txOrPrisma.inboxMessage?.updateMany === 'function') {
+          const reclaimed = await txOrPrisma.inboxMessage.updateMany({
+            where: {
+              consumerName: options.consumerName,
+              eventId: options.eventId,
+              status: 'FAILED',
+            },
+            data: {
+              status: 'PROCESSING',
+              receivedAt: new Date(),
+            },
+          });
+          if (reclaimed?.count === 1) {
+            this.logger.debug(
+              `[InboxService] Re-claimed FAILED event ${options.eventId} for retry on ${options.consumerName}.`,
+            );
+            return true;
+          }
+        }
         this.logger.debug(
           `[InboxService] Event ${options.eventId} đã được ${options.consumerName} nhận trước đó. Bỏ qua trùng lặp.`,
         );

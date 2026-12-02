@@ -3,6 +3,15 @@ import { ConfigService } from '@nestjs/config';
 import * as amqplib from 'amqplib';
 import { SERVICE_IDENTITY } from '../security/secure-rpc.service';
 import { ServiceIdentity } from '../security/hmac.type';
+import {
+  BillingEventPatterns,
+  ComplianceEventPatterns,
+  ContractEventPatterns,
+  DisputeEventPatterns,
+  MeteringEventPatterns,
+  ServicesEventPatterns,
+  ViolationEventPatterns,
+} from '../constants/event.patterns';
 
 export const TOPIC_EXCHANGE = 'servicehub.events';
 export const DLX_EXCHANGE = 'servicehub.dlx';
@@ -17,6 +26,85 @@ export const SERVICE_QUEUES = {
   NOTIFICATION: 'notification_queue',
   AUDIT: 'audit_queue',
 } as const;
+
+export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
+  // catalog_queue chỉ nhận chuyển đổi trạng thái hợp đồng tác động phòng
+  [SERVICE_QUEUES.CATALOG]: [
+    ContractEventPatterns.ACTIVATED,
+    ContractEventPatterns.CANCELLED,
+    ContractEventPatterns.TERMINATED,
+  ],
+
+  // billing_queue chỉ nhận các event từ contract/violation (tránh bind billing.# tự ăn event của chính mình)
+  [SERVICE_QUEUES.BILLING]: [
+    ContractEventPatterns.CANCELLED,
+    ContractEventPatterns.ACTIVATION_FAILED,
+    ContractEventPatterns.SERVICE_AUTO_ACCEPTED,
+    ContractEventPatterns.WARRANTY_EXPIRED,
+    ContractEventPatterns.CHANGE_ORDER_CANCELLED,
+    ViolationEventPatterns.FINE_IMPOSED,
+    BillingEventPatterns.PENALTY_IMPOSED,
+    BillingEventPatterns.B2C_COMPENSATION_PROPOSED,
+    BillingEventPatterns.ESCROW_RELEASE_REQUESTED,
+    BillingEventPatterns.WARRANTY_DEPOSIT_RELEASED,
+  ],
+
+  // contract_queue chỉ nhận explicit keys từ ngoài (tuyệt đối không bind contract.# hay billing.# tránh self-loop)
+  [SERVICE_QUEUES.CONTRACT]: [
+    BillingEventPatterns.INVOICE_PAID,
+    BillingEventPatterns.INVOICE_ISSUED,
+    BillingEventPatterns.INVOICE_MARKED_OVERDUE,
+    MeteringEventPatterns.SPIKE_DETECTED,
+    ComplianceEventPatterns.DOCUMENT_EXPIRING,
+    ComplianceEventPatterns.DOCUMENT_EXPIRED,
+    ServicesEventPatterns.BOOKING_COMPLETED,
+    ServicesEventPatterns.BOOKING_CANCELLED,
+    DisputeEventPatterns.OPENED,
+    DisputeEventPatterns.RESOLVED,
+    ViolationEventPatterns.CASE_CREATED,
+    ViolationEventPatterns.APPEAL_RESOLVED,
+  ],
+
+  // notification_queue không có OutboxPublisher nên bind theo domain wildcard an toàn
+  [SERVICE_QUEUES.NOTIFICATION]: [
+    'contract.#',
+    'billing.#',
+    'metering.#',
+    'services.#',
+    'compliance.#',
+    'security.#',
+    'trigger.#',
+    'violation.#',
+  ],
+
+  // identity_queue nhận khóa tuân thủ và lệnh ẩn danh/xóa PII sau retention
+  [SERVICE_QUEUES.IDENTITY]: [
+    ComplianceEventPatterns.PROVIDER_LOCKED,
+    ComplianceEventPatterns.PII_PURGED,
+  ],
+
+  // audit_queue nhận log trực tiếp + toàn bộ sự kiện nhạy cảm cần truy vết bất biến
+  [SERVICE_QUEUES.AUDIT]: [
+    'audit.#',
+    'security.#',
+    'trigger.#',
+    'compliance.#',
+    ContractEventPatterns.ACTIVATED,
+    ContractEventPatterns.CANCELLED,
+    ContractEventPatterns.TERMINATED,
+    ContractEventPatterns.EXPIRED,
+    ContractEventPatterns.TRIGGERS_FROZEN,
+    ContractEventPatterns.TRIGGERS_RESUMED,
+    ContractEventPatterns.VIOLATION_CASE_CREATED,
+    ContractEventPatterns.PENALTY_ENFORCED,
+    ContractEventPatterns.RESTRICTION_LIFTED,
+    ContractEventPatterns.APPEAL_REMEDIED,
+    BillingEventPatterns.PENALTY_IMPOSED,
+    BillingEventPatterns.REFUND_REQUESTED,
+    BillingEventPatterns.ESCROW_RELEASE_REQUESTED,
+    BillingEventPatterns.WARRANTY_DEPOSIT_RELEASED,
+  ],
+};
 
 @Injectable()
 export class RabbitMqTopologyService implements OnModuleInit {
@@ -63,29 +151,34 @@ export class RabbitMqTopologyService implements OnModuleInit {
         await ch.assertQueue(queue, { durable: true, arguments: queueArgs });
       }
 
-      // 4. BINDINGS CHO DOMAIN EVENTS:
-      // Lưu ý AMQP 0-9-1 Topic Exchange:
-      // Dấu '*' chỉ khớp đúng 1 từ (vd: contract.activated), KHÔNG khớp định dạng version (vd: contract.activated.v1 - 3 từ).
-      // Bắt buộc dùng dấu '#' để khớp 0 hoặc nhiều từ.
+      // 4. Gỡ các wildcard binding cũ dễ gây self-loop rồi bind tường minh từng routing key
+      const staleBindings: Array<[string, string]> = [
+        [SERVICE_QUEUES.CATALOG, 'contract.#'],
+        [SERVICE_QUEUES.BILLING, 'contract.#'],
+        [SERVICE_QUEUES.BILLING, 'violation.#'],
+        [SERVICE_QUEUES.BILLING, 'billing.#'],
+        [SERVICE_QUEUES.CONTRACT, 'billing.#'],
+        [SERVICE_QUEUES.CONTRACT, 'contract.#'],
+      ];
+      for (const [queue, routingKey] of staleBindings) {
+        try {
+          await ch.unbindQueue(queue, TOPIC_EXCHANGE, routingKey);
+        } catch {
+          // Bỏ qua nếu binding cũ chưa tồn tại trên broker
+        }
+      }
 
-      // catalog_queue nhận các sự kiện contract (activated, cancelled, terminated)
-      await ch.bindQueue(SERVICE_QUEUES.CATALOG, TOPIC_EXCHANGE, 'contract.#');
-
-      // billing_queue nhận các sự kiện contract (cancelled, activation_failed) và violation (fine_imposed)
-      await ch.bindQueue(SERVICE_QUEUES.BILLING, TOPIC_EXCHANGE, 'contract.#');
-      await ch.bindQueue(SERVICE_QUEUES.BILLING, TOPIC_EXCHANGE, 'violation.#');
-
-      // contract_queue nhận các sự kiện billing (invoice_paid, v.v.)
-      await ch.bindQueue(SERVICE_QUEUES.CONTRACT, TOPIC_EXCHANGE, 'billing.#');
-
-      // audit_queue nhận các sự kiện audit (audit.log, v.v.)
-      await ch.bindQueue(SERVICE_QUEUES.AUDIT, TOPIC_EXCHANGE, 'audit.#');
+      for (const [queue, routingKeys] of Object.entries(QUEUE_TOPIC_BINDINGS)) {
+        for (const routingKey of routingKeys) {
+          await ch.bindQueue(queue, TOPIC_EXCHANGE, routingKey);
+        }
+      }
 
       // 5. ĐÓNG KẾT NỐI NGAY LẬP TỨC để trả connection về cho CloudAMQP
       await ch.close();
       await conn.close();
 
-      this.logger.log('✅ RabbitMQ Topology (Exchanges, Queues, Bindings) đã thiết lập thành công!');
+      this.logger.log('✅ RabbitMQ Topology (Exchanges, Queues, Explicit Bindings) đã thiết lập thành công!');
     } catch (err: any) {
       this.logger.warn(`Không thể khởi tạo RabbitMQ Topology lúc này (${err?.message || err}). Server sẽ thử lại khi kết nối.`);
     }

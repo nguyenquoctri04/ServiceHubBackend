@@ -79,3 +79,45 @@ describe('MetersService.getMeterDashboardStats', () => {
     });
   });
 });
+
+describe('MetersService.createMeterReadingCore', () => {
+  it('rejects reading when new value is less than or equal to previous valid reading', async () => {
+    const prisma = {
+      meterReading: {
+        findFirst: jest.fn().mockResolvedValue({ value: 150 }),
+        create: jest.fn(),
+      },
+    };
+    const service = new MetersService(prisma as any, {} as any, {} as any, {} as any, {} as any);
+    const context = { meter: { id: 'meter-1' } as any, room: null, contract: null };
+
+    await expect(
+      service.createMeterReadingCore('provider-1', { meterId: 'meter-1', roomId: 'room-1', value: 150 }, 'user-1', 'MANUAL', context),
+    ).rejects.toThrow();
+    await expect(
+      service.createMeterReadingCore('provider-1', { meterId: 'meter-1', roomId: 'room-1', value: 120 }, 'user-1', 'MANUAL', context),
+    ).rejects.toThrow();
+    expect(prisma.meterReading.create).not.toHaveBeenCalled();
+  });
+
+  it('creates reading when new value is strictly greater than previous valid reading', async () => {
+    const prisma = {
+      meterReading: {
+        findFirst: jest.fn().mockResolvedValue({ value: 150 }),
+        create: jest.fn().mockResolvedValue({ id: 'reading-1', value: 165 }),
+      },
+    };
+    const service = new MetersService(prisma as any, {} as any, {} as any, {} as any, {} as any);
+    const context = { meter: { id: 'meter-1' } as any, room: null, contract: null };
+
+    const result = await service.createMeterReadingCore(
+      'provider-1',
+      { meterId: 'meter-1', roomId: 'room-1', value: 165 },
+      'user-1',
+      'MANUAL',
+      context,
+    );
+    expect(result).toEqual({ id: 'reading-1', value: 165 });
+    expect(prisma.meterReading.create).toHaveBeenCalledTimes(1);
+  });
+});

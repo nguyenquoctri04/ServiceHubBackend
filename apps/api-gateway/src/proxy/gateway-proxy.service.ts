@@ -1,9 +1,11 @@
-import { Injectable, HttpException, HttpStatus } from '@nestjs/common';
+import { Injectable, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { SecureRpcService } from '@app/common';
 
 @Injectable()
 export class GatewayProxyService {
+  private readonly logger = new Logger(GatewayProxyService.name);
+
   constructor(private readonly secureRpc: SecureRpcService) {}
 
   async send<T = any>(
@@ -21,8 +23,10 @@ export class GatewayProxyService {
     try {
       return await this.secureRpc.send<T>(client, pattern, payload, timeoutMs);
     } catch (err: any) {
-      require('fs').appendFileSync('/tmp/rpc_errors.log', `Pattern: ${JSON.stringify(pattern)}\nError: ${err?.message || err}\nStack: ${err?.stack || ''}\n\n`);
-      console.error(`RPC Exception [Pattern: ${JSON.stringify(pattern)}]:`, err);
+      this.logger.error(
+        `RPC Exception [Pattern: ${JSON.stringify(pattern)}]: ${err?.message || err}`,
+        err?.stack,
+      );
       const statusCode =
         err?.status || err?.statusCode || HttpStatus.INTERNAL_SERVER_ERROR;
       const message =

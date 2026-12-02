@@ -21,10 +21,11 @@ async function bootstrap() {
 
   // Đăng ký global guard trước khi Nest tạo các message handler cho microservice.
   // Hybrid app cần inheritAppConfig để RabbitMQ handlers dùng cùng cấu hình global.
-  const notificationMicroservice = app.connectMicroservice<MicroserviceOptions>(
+  app.connectMicroservice<MicroserviceOptions>(
     getRabbitMqOptions(SERVICE_QUEUES.NOTIFICATION),
     { inheritAppConfig: true },
   );
+  app.enableShutdownHooks();
 
   await app.startAllMicroservices();
   await app.listen(process.env.PORT_NOTIFICATION_SERVICE || 3009);

@@ -1,14 +1,18 @@
-import { Controller } from '@nestjs/common';
+import { Controller, Optional } from '@nestjs/common';
 import { MessagePattern, EventPattern, Payload } from '@nestjs/microservices';
 import { InvoicesService } from './invoices.service';
+import { BillingDomainEventsConsumer } from './billing-domain-events.consumer';
 import { ProviderBillingPatterns } from '@app/common/constants/provider.billing.patterns';
 import { InvoiceQueryDto } from '@app/common/dto/billing/invoice-query.dto';
 import { PayInvoiceDto } from '@app/common/dto/billing/pay-invoice.dto';
-import { ContractEventPatterns, ViolationEventPatterns, EventEnvelope } from '@app/common';
+import { BillingEventPatterns, ContractEventPatterns, ViolationEventPatterns, EventEnvelope } from '@app/common';
 
 @Controller()
 export class InvoicesController {
-  constructor(private readonly service: InvoicesService) { }
+  constructor(
+    private readonly service: InvoicesService,
+    @Optional() private readonly domainEventsConsumer?: BillingDomainEventsConsumer,
+  ) { }
 
   // ── Provider patterns ──────────────────────────────────────────────────────
 
@@ -96,4 +100,38 @@ export class InvoicesController {
     await this.service.handleViolationFineImposedEvent(envelope);
   }
 
+  @EventPattern(BillingEventPatterns.PENALTY_IMPOSED)
+  async handlePenaltyImposed(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handlePenaltyImposed(envelope);
+  }
+
+  @EventPattern(BillingEventPatterns.B2C_COMPENSATION_PROPOSED)
+  async handleB2cCompensationProposed(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handleB2cCompensationProposed(envelope);
+  }
+
+  @EventPattern(BillingEventPatterns.ESCROW_RELEASE_REQUESTED)
+  async handleEscrowReleaseRequested(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handleEscrowOrWarrantyRelease(envelope);
+  }
+
+  @EventPattern(BillingEventPatterns.WARRANTY_DEPOSIT_RELEASED)
+  async handleWarrantyDepositReleased(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handleEscrowOrWarrantyRelease(envelope);
+  }
+
+  @EventPattern(ContractEventPatterns.SERVICE_AUTO_ACCEPTED)
+  async handleServiceAutoAccepted(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handleLifecycleAck(envelope);
+  }
+
+  @EventPattern(ContractEventPatterns.WARRANTY_EXPIRED)
+  async handleWarrantyExpired(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handleLifecycleAck(envelope);
+  }
+
+  @EventPattern(ContractEventPatterns.CHANGE_ORDER_CANCELLED)
+  async handleChangeOrderCancelled(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handleLifecycleAck(envelope);
+  }
 }

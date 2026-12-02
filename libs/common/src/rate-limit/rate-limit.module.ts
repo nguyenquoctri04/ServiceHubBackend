@@ -20,20 +20,18 @@ import { RedisThrottlerStorageService } from "./redis-throttler-storage.service"
         ConfigModule,
         ThrottlerModule.forRootAsync({
             imports: [ConfigModule],
-            inject: [ConfigService],
-            useFactory: (config: ConfigService) => ({
+            inject: [ConfigService, RedisService],
+            useFactory: (config: ConfigService, redisService: RedisService) => ({
                 throttlers: [
                     {
                         name: "default",
                         ttl: seconds(
-                            config.get<number>("RATE_LIMIT_TTL_SECONDS", 60),
+                            Number(config.get("RATE_LIMIT_TTL_SECONDS", 60)) || 60,
                         ),
-                        limit: config.get<number>("RATE_LIMIT_LIMIT", 100),
+                        limit: Number(config.get("RATE_LIMIT_LIMIT", 100)) || 100,
                     },
                 ],
-                storage: new RedisThrottlerStorageService(
-                    new RedisService(config),
-                ),
+                storage: new RedisThrottlerStorageService(redisService),
                 errorMessage: "Quá nhiều request, vui lòng thử lại sau.",
             }),
         }),

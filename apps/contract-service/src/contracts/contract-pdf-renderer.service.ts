@@ -60,11 +60,13 @@ export interface RenderContractPdfInput {
   } | null;
   totalMonthlyPrice?: number | string;
   depositAmount?: number | string;
+  termsParameters?: Record<string, any> | null;
 }
 
 @Injectable()
 export class ContractPdfRendererService {
   private readonly logger = new Logger(ContractPdfRendererService.name);
+  private cachedFonts: { regular: string | null; bold: string | null; italic: string | null } | null = null;
 
   /**
    * Renders a real PDF document buffer dynamically from contract data and template JSON.
@@ -253,33 +255,61 @@ export class ContractPdfRendererService {
                !lower.includes('bên sử dụng dịch vụ');
       });
 
-      if (sections.length > 0) {
-        for (let i = 0; i < sections.length; i++) {
-          const sec = sections[i];
-          const rawHeading = sec.heading.replace(/^Điều \d+[:\.]?\s*/i, '');
-          const headingText = this.interpolate(rawHeading, vars);
-          const bodyText = this.interpolate(sec.body, vars);
+      const allClauses: Array<{ number: number; title: string; body: string }> = [];
 
-          useFont('bold').fontSize(10).fillColor('#111827').text(txt(`Điều ${i + 1}: ${headingText}`));
-          doc.moveDown(0.2);
-          useFont('regular').fontSize(9.5).fillColor('#374151').text(txt(bodyText), { align: 'justify', lineGap: 2 });
-          doc.moveDown(0.5);
+      sections.forEach((sec) => {
+        let rawHeading = sec.heading.trim().replace(/^ĐIỀU\s+\d+[\.:\s\-]*/i, '').trim();
+        if (rawHeading.startsWith('(') && rawHeading.endsWith(')')) {
+          rawHeading = rawHeading.substring(1, rawHeading.length - 1).trim();
         }
-      }
+        if (!rawHeading) rawHeading = 'Thỏa thuận thực hiện';
+
+        allClauses.push({
+          number: allClauses.length + 1,
+          title: this.interpolate(rawHeading, vars),
+          body: this.interpolate(sec.body, vars),
+        });
+      });
 
       if (input.terms && input.terms.length > 0) {
-        input.terms.forEach((t, idx) => {
-          const contentText = t.content.replace(/^Điều \d+[:\.]?\s*/i, '').replace(/^\d+\.\s*/, '');
-          const colonIdx = contentText.indexOf(':');
-          const termTitle = colonIdx > -1 ? contentText.substring(0, colonIdx) : '';
-          const termBody = colonIdx > -1 ? contentText.substring(colonIdx + 1).trim() : contentText;
-          const termNumber = sections.length + idx + 1;
+        input.terms.forEach((t) => {
+          let clean = t.content.trim().replace(/^ĐIỀU\s+\d+[\.:\s\-]*/i, '').trim();
+          let title = '';
+          let body = clean;
 
-          useFont('bold').fontSize(9.5).fillColor('#111827').text(txt(`Điều ${termNumber}${termTitle ? `: ${termTitle}` : '.'} `), { continued: true });
-          useFont('regular').fontSize(9.5).fillColor('#374151').text(txt(termBody), { align: 'justify', lineGap: 2 });
-          doc.moveDown(0.4);
+          const colonIdx = clean.indexOf(':');
+          if (colonIdx > -1 && colonIdx < 120) {
+            title = clean.substring(0, colonIdx).trim();
+            body = clean.substring(colonIdx + 1).trim();
+          } else {
+            const dotIdx = clean.indexOf('.');
+            if (dotIdx > -1 && dotIdx < 80) {
+              title = clean.substring(0, dotIdx).trim();
+              body = clean.substring(dotIdx + 1).trim();
+            }
+          }
+
+          if (title.startsWith('(') && title.endsWith(')')) {
+            title = title.substring(1, title.length - 1).trim();
+          }
+          if (!title) title = 'Điều khoản thỏa thuận bổ sung';
+
+          allClauses.push({
+            number: allClauses.length + 1,
+            title: this.interpolate(title, vars),
+            body: this.interpolate(body, vars),
+          });
         });
-      } else if (sections.length === 0) {
+      }
+
+      if (allClauses.length > 0) {
+        for (const clause of allClauses) {
+          useFont('bold').fontSize(10).fillColor('#111827').text(txt(`Điều ${clause.number}: ${clause.title}`));
+          doc.moveDown(0.2);
+          useFont('regular').fontSize(9.5).fillColor('#374151').text(txt(clause.body), { align: 'justify', lineGap: 2 });
+          doc.moveDown(0.5);
+        }
+      } else {
         useFont('regular').fontSize(9.5).fillColor('#6b7280').text(txt('(Chưa chọn điều khoản)'), { indent: 12 });
       }
       doc.moveDown(1.2);
@@ -451,6 +481,14 @@ export class ContractPdfRendererService {
       price_monthly: this.formatMoney(input.totalMonthlyPrice ?? 0),
       deposit_amount: this.formatMoney(input.depositAmount ?? 0),
 
+      deposit_refund_days: `${(input.termsParameters as any)?.depositRefundDays || 15} ngày`,
+      meter_billing_day: `ngày ${(input.termsParameters as any)?.meterBillingDay || 25} hàng tháng`,
+      payment_due_days: `${(input.termsParameters as any)?.paymentDueDays || 5} ngày`,
+      cure_period_days: `${(input.termsParameters as any)?.curePeriodDays || 10} ngày`,
+      silent_acceptance_hours: `${(input.termsParameters as any)?.silentAcceptanceHours || 48} giờ`,
+      warranty_period_months: `${(input.termsParameters as any)?.warrantyPeriodMonths !== undefined ? (input.termsParameters as any).warrantyPeriodMonths : 3} tháng`,
+      cancellation_free_hours: `${(input.termsParameters as any)?.cancellationFreeHours || 2} giờ`,
+
       created_date: this.formatDate(input.contract.status === 'DRAFT' ? new Date() : (input.contract.updatedAt || input.contract.signedAt || input.contract.createdAt || new Date())),
       contract_date: this.formatDate(input.contract.status === 'DRAFT' ? new Date() : (input.contract.updatedAt || input.contract.signedAt || input.contract.createdAt || new Date())),
     };
@@ -474,6 +512,10 @@ export class ContractPdfRendererService {
   }
 
   private resolveSystemFonts(): { regular: string | null; bold: string | null; italic: string | null } {
+    if (this.cachedFonts) {
+      return this.cachedFonts;
+    }
+
     const fontPairs = [
       {
         regular: 'C:\\Windows\\Fonts\\times.ttf',
@@ -491,6 +533,11 @@ export class ContractPdfRendererService {
         italic: 'C:\\Windows\\Fonts\\segoeuii.ttf',
       },
       {
+        regular: '/usr/share/fonts/dejavu/DejaVuSans.ttf',
+        bold: '/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf',
+        italic: '/usr/share/fonts/dejavu/DejaVuSans-Oblique.ttf',
+      },
+      {
         regular: '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
         bold: '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
         italic: '/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf',
@@ -505,17 +552,19 @@ export class ContractPdfRendererService {
     for (const pair of fontPairs) {
       try {
         if (fs.existsSync(pair.regular)) {
-          return {
+          this.cachedFonts = {
             regular: pair.regular,
             bold: fs.existsSync(pair.bold) ? pair.bold : null,
             italic: fs.existsSync(pair.italic) ? pair.italic : null,
           };
+          return this.cachedFonts;
         }
       } catch {
         // ignore
       }
     }
-    return { regular: null, bold: null, italic: null };
+    this.cachedFonts = { regular: null, bold: null, italic: null };
+    return this.cachedFonts;
   }
 
   private formatDate(date: Date | string): string {

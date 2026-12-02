@@ -12,7 +12,7 @@ import { PrismaService } from "../prisma/prisma.service";
 import { CreateServiceBookingCommand } from "@app/common/dto/customer/contract";
 import { createHash, randomUUID } from "crypto";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
-import { NotificationPatterns, SecureRpcService } from "@app/common";
+import { NotificationPatterns, SecureRpcService, OutboxService, ContractEventPatterns } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { ContractRealtimeService } from "./contract-realtime.service";
@@ -41,7 +41,8 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
 
         private readonly secureRpc: SecureRpcService,
         private readonly contractRealtime: ContractRealtimeService,
-    ) {}
+        private readonly outboxService: OutboxService,
+    ) { }
 
     onModuleInit() {
         this.paymentExpiryTimer = setInterval(() => {
@@ -203,11 +204,11 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                         OR: [
                             ...(customerId
                                 ? [
-                                      {
-                                          scopeType: "PLATFORM" as const,
-                                          customerId,
-                                      },
-                                  ]
+                                    {
+                                        scopeType: "PLATFORM" as const,
+                                        customerId,
+                                    },
+                                ]
                                 : []),
                             {
                                 scopeType: "PROVIDER",
@@ -752,26 +753,26 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         const [priceDetails, providers, signatures] = await Promise.all([
             servicePriceIds.length > 0
                 ? this.secureRpc.send<any[]>(
-                      this.catalogClient,
-                      { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
-                      { servicePriceIds },
-                  )
+                    this.catalogClient,
+                    { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
+                    { servicePriceIds },
+                )
                 : Promise.resolve([]),
             providerIds.length > 0
                 ? this.secureRpc.send<any[]>(
-                      this.identityClient,
-                      { cmd: CustomerPatterns.GET_PROVIDERS_FULL },
-                      { providerIds },
-                  )
+                    this.identityClient,
+                    { cmd: CustomerPatterns.GET_PROVIDERS_FULL },
+                    { providerIds },
+                )
                 : Promise.resolve([]),
             contractFileIds.length > 0
                 ? this.secureRpc.send<any[]>(
-                      this.signatureClient,
-                      {
-                          cmd: CustomerPatterns.GET_SIGNATURES_BY_CONTRACT_FILE_IDS,
-                      },
-                      { contractFileIds },
-                  )
+                    this.signatureClient,
+                    {
+                        cmd: CustomerPatterns.GET_SIGNATURES_BY_CONTRACT_FILE_IDS,
+                    },
+                    { contractFileIds },
+                )
                 : Promise.resolve([]),
         ]);
 
@@ -804,18 +805,18 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             const violation =
                 status === "ACTIVE"
                     ? contractViolations.find(
-                          (item: any) =>
-                              item.reportedBy === contract.customerId &&
-                              item.status !== "CANCELLED",
-                      ) ?? null
+                        (item: any) =>
+                            item.reportedBy === contract.customerId &&
+                            item.status !== "CANCELLED",
+                    ) ?? null
                     : status === "TERMINATED"
-                      ? contractViolations.find((item: any) =>
+                        ? contractViolations.find((item: any) =>
                             item.actions.some(
                                 (action: any) =>
                                     action.actionType === "TERMINATE_CONTRACT",
                             ),
                         ) ?? null
-                      : contractViolations.find(
+                        : contractViolations.find(
                             (item: any) => item.status === "REPORTED",
                         ) ?? null;
             const requiresPrepayment =
@@ -834,12 +835,12 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 provider: provider ?? null,
                 price: priceDetail
                     ? {
-                          id: priceDetail.servicePriceId,
-                          price: priceDetail.price,
-                          unit: priceDetail.unit,
-                          effectiveFrom: priceDetail.effectiveFrom,
-                          effectiveTo: priceDetail.effectiveTo,
-                      }
+                        id: priceDetail.servicePriceId,
+                        price: priceDetail.price,
+                        unit: priceDetail.unit,
+                        effectiveFrom: priceDetail.effectiveFrom,
+                        effectiveTo: priceDetail.effectiveTo,
+                    }
                     : null,
                 contract: {
                     id: contract.id,
@@ -861,33 +862,33 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 },
                 contractService: contractService
                     ? {
-                          id: contractService.id,
-                          contractId: contractService.contractId,
-                          servicePriceId: contractService.servicePriceId,
-                          quantity: contractService.quantity
-                              ? Number(contractService.quantity)
-                              : null,
-                          createdAt: contractService.createdAt.toISOString(),
-                      }
+                        id: contractService.id,
+                        contractId: contractService.contractId,
+                        servicePriceId: contractService.servicePriceId,
+                        quantity: contractService.quantity
+                            ? Number(contractService.quantity)
+                            : null,
+                        createdAt: contractService.createdAt.toISOString(),
+                    }
                     : null,
                 contractFile: file
                     ? {
-                          id: file.id,
-                          contractId: file.contractId,
-                          pdfUrl: file.pdfUrl,
-                          hashContract: file.hashContract,
-                      }
+                        id: file.id,
+                        contractId: file.contractId,
+                        pdfUrl: file.pdfUrl,
+                        hashContract: file.hashContract,
+                    }
                     : null,
                 signatures: file
                     ? (signaturesByFile.get(file.id) ?? []).map((s) => ({
-                          id: s.id,
-                          contractFileId: s.contractFileId,
-                          gnupgKeyId: s.gnupgKeyId,
-                          signatureFile: s.signatureFile,
-                          signatureHash: s.signatureHash,
-                          signedAt: new Date(s.signedAt).toISOString(),
-                          createdAt: new Date(s.createdAt).toISOString(),
-                      }))
+                        id: s.id,
+                        contractFileId: s.contractFileId,
+                        gnupgKeyId: s.gnupgKeyId,
+                        signatureFile: s.signatureFile,
+                        signatureHash: s.signatureHash,
+                        signedAt: new Date(s.signedAt).toISOString(),
+                        createdAt: new Date(s.createdAt).toISOString(),
+                    }))
                     : [],
                 terms: contract.terms.map((ct: any) => ({
                     id: ct.id,
@@ -903,34 +904,34 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 })),
                 violation: violation
                     ? {
-                          id: violation.id,
-                          violationRuleId: violation.violationRuleId,
-                          contractId: violation.contractId,
-                          providerId: violation.providerId,
-                          reportedBy: violation.reportedBy,
-                          serviceId: violation.serviceId,
-                          status: violation.status,
-                          description: violation.description,
-                          occurredAt: violation.occurredAt.toISOString(),
-                          createdAt: violation.createdAt.toISOString(),
-                          updatedAt: violation.updatedAt.toISOString(),
-                          violationRule: {
-                              id: violation.violationRule.id,
-                              name: violation.violationRule.name,
-                              description: violation.violationRule.description,
-                              targetType: violation.violationRule.targetType,
-                              isActive: violation.violationRule.isActive,
-                              createdAt:
-                                  violation.violationRule.createdAt.toISOString(),
-                              updatedAt:
-                                  violation.violationRule.updatedAt.toISOString(),
-                          },
-                          evidence: violation.evidence.map((e: any) => ({
-                              id: e.id,
-                              violationCaseId: e.violationCaseId,
-                              fileUrl: e.fileUrl,
-                          })),
-                      }
+                        id: violation.id,
+                        violationRuleId: violation.violationRuleId,
+                        contractId: violation.contractId,
+                        providerId: violation.providerId,
+                        reportedBy: violation.reportedBy,
+                        serviceId: violation.serviceId,
+                        status: violation.status,
+                        description: violation.description,
+                        occurredAt: violation.occurredAt.toISOString(),
+                        createdAt: violation.createdAt.toISOString(),
+                        updatedAt: violation.updatedAt.toISOString(),
+                        violationRule: {
+                            id: violation.violationRule.id,
+                            name: violation.violationRule.name,
+                            description: violation.violationRule.description,
+                            targetType: violation.violationRule.targetType,
+                            isActive: violation.violationRule.isActive,
+                            createdAt:
+                                violation.violationRule.createdAt.toISOString(),
+                            updatedAt:
+                                violation.violationRule.updatedAt.toISOString(),
+                        },
+                        evidence: violation.evidence.map((e: any) => ({
+                            id: e.id,
+                            violationCaseId: e.violationCaseId,
+                            fileUrl: e.fileUrl,
+                        })),
+                    }
                     : null,
                 status,
             };
@@ -1193,21 +1194,49 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             nextStatus = signatures.fullySigned ? "ACTIVE" : "PENDING_SIGNATURE";
         }
 
-        const updated = await this.prisma.contract.updateMany({
-            where: { id: contractId, status: "PENDING_SIGNATURE" },
-            data: {
-                status: nextStatus,
-                signedAt: now,
-                updatedAt: now,
-            },
+        let updatedCount = 0;
+        await this.prisma.$transaction(async (tx) => {
+            const updated = await tx.contract.updateMany({
+                where: { id: contractId, status: "PENDING_SIGNATURE" },
+                data: {
+                    status: nextStatus,
+                    signedAt: now,
+                    updatedAt: now,
+                    revision: { increment: 1 },
+                },
+            });
+            updatedCount = updated.count;
+
+            // Chỉ phát sự kiện cho nhánh hợp đồng không cần thanh toán trước khi đã đủ chữ ký chuyển sang ACTIVE,
+            // để Catalog Service biết và cập nhật trạng thái phòng sang Đang thuê (nếu là dịch vụ thuê phòng có roomId)
+            if (updated.count > 0 && nextStatus === "ACTIVE") {
+                await this.outboxService.publishLocal(tx, {
+                    aggregateType: "Contract",
+                    aggregateId: contract.id,
+                    aggregateRevision: ((contract as any).revision ?? 1) + 1,
+                    orderingKey: contract.id,
+                    eventType: ContractEventPatterns.ACTIVATED,
+                    payload: {
+                        contractId: contract.id,
+                        contractNumber: contract.contractNumber,
+                        providerId: contract.providerId,
+                        customerId: contract.customerId,
+                        roomId: contract.roomId,
+                        status: "ACTIVE",
+                    },
+                });
+            }
         });
-        if (updated.count === 0) {
+
+        if (updatedCount === 0) {
             const current = await this.prisma.contract.findUnique({
                 where: { id: contractId },
                 select: { status: true, signedAt: true },
             });
             if (current?.status === "PENDING_PAYMENT" && current.signedAt) {
-                await this.createPrepaymentInvoice(contract);
+                await this.createPrepaymentInvoice(contract).catch((err) => {
+                    console.warn("[transitionAfterCustomerApproval] Billing chưa sẵn sàng:", err?.message || err);
+                });
                 return {
                     contractId,
                     status: current.status,
@@ -1221,7 +1250,12 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         }
 
         if (isPrepayment) {
-            await this.createPrepaymentInvoice({ ...contract, signedAt: now });
+            await this.createPrepaymentInvoice({ ...contract, signedAt: now }).catch((err) => {
+                console.warn(
+                    "[transitionAfterCustomerApproval] Billing Service chưa sẵn sàng (sẽ được cron processPrepaymentDeadlines thử lại):",
+                    err?.message || err,
+                );
+            });
         }
 
         // Phát Socket Invalidation Event tới Provider và Customer

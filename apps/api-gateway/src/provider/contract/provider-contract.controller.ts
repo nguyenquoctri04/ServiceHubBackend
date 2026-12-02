@@ -259,16 +259,18 @@ export class ProviderContractController {
   }
 
   @Get('customers/lookup')
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
   async lookupCustomers(
     @CurrentUser() user: CurrentUserPayload,
     @Query('keyword') keyword = '',
+    @Query('page') page = '1',
+    @Query('limit') limit = '10',
   ) {
     await this.providerCache.resolveActiveProvider(user);
     return this.proxy.send(
       this.identityClient,
       { cmd: ProviderIdentityPatterns.CUSTOMERS_LOOKUP },
-      { keyword },
+      { keyword, page: Number(page) || 1, limit: Number(limit) || 10 },
     );
   }
 

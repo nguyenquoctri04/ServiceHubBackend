@@ -29,13 +29,23 @@ export class ProviderBillingBffService {
     const enrichedQuery: InvoiceQueryDto = { ...query };
 
     if (query.search?.trim()) {
-      const searchLower = query.search.trim().toLowerCase();
+      const searchLower = query.search.trim().normalize('NFC').toLowerCase();
+      const stripAccents = (v: string) =>
+        v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
+      const searchPlain = stripAccents(searchLower);
+      const allowPlainFallback = searchLower === searchPlain;
+      const matchesField = (val?: string | null) => {
+        if (!val) return false;
+        const normalized = val.normalize('NFC').toLowerCase();
+        if (normalized.includes(searchLower)) return true;
+        return allowPlainFallback && stripAccents(normalized).includes(searchPlain);
+      };
 
       // Resolve matching contracts & customers across this provider
       const contracts = await this.proxy.send<any[]>(
         this.contractClient,
         { cmd: ProviderContractPatterns.CUSTOMERS_FIND },
-        { providerId, query: { limit: 1000 } },
+        { providerId, query: { limit: 2000 } },
       ).catch(() => []);
 
       const matchedContractIds = new Set<string>();
@@ -43,10 +53,10 @@ export class ProviderBillingBffService {
 
       if (Array.isArray(contracts)) {
         for (const c of contracts) {
-          const matchCustomer = c.customerName && c.customerName.toLowerCase().includes(searchLower);
-          const matchPhone = c.customerPhone && c.customerPhone.toLowerCase().includes(searchLower);
-          const matchContractNum = c.contractNumber && c.contractNumber.toLowerCase().includes(searchLower);
-          const matchRoom = c.roomName && c.roomName.toLowerCase().includes(searchLower);
+          const matchCustomer = matchesField(c.customerName);
+          const matchPhone = matchesField(c.customerPhone);
+          const matchContractNum = matchesField(c.contractNumber);
+          const matchRoom = matchesField(c.roomName);
 
           if (matchCustomer || matchPhone || matchContractNum || matchRoom) {
             if (c.id) matchedContractIds.add(c.id);
@@ -102,7 +112,10 @@ export class ProviderBillingBffService {
       });
     }
 
-    const customerIds = [...new Set(Object.values(contractsById || {}).map((c: any) => c.customerId).filter(Boolean))];
+    const customerIds = [...new Set([
+      ...Object.values(contractsById || {}).map((c: any) => c.customerId),
+      ...invoicesResp.data.map((inv: any) => inv.customerId),
+    ].filter(Boolean))];
     const roomIds = [...new Set(Object.values(contractsById || {}).map((c: any) => c.roomId).filter(Boolean))];
     
     const [identities, rooms] = await Promise.all([
@@ -114,12 +127,13 @@ export class ProviderBillingBffService {
 
     const mappedData = invoicesResp.data.map((inv: any) => {
       const contract = contractsById?.[inv.contractId];
-      const identity = contract?.customerId ? identitiesById.get(contract.customerId) : null;
+      const resolvedCustomerId = contract?.customerId || inv.customerId || '';
+      const identity = resolvedCustomerId ? identitiesById.get(resolvedCustomerId) : null;
       const room = contract?.roomId ? roomsById.get(contract.roomId) : null;
       return {
         id: inv.id,
         invoice_number: inv.invoiceNumber,
-        customer_id: contract?.customerId || '',
+        customer_id: resolvedCustomerId,
         customer_name: identity?.fullName || identity?.email || identity?.phone || 'Khách hàng',
         contract_id: inv.contractId,
         contract_number: contract?.contractNumber || '',

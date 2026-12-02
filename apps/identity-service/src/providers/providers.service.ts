@@ -382,59 +382,77 @@ export class ProvidersService {
    * Tìm kiếm khách hàng trên toàn hệ thống theo từ khóa (email, SĐT hoặc họ tên eKYC)
    * với thông tin tối thiểu đã được che bớt PII để Provider chọn khi tạo hợp đồng mới.
    */
-  async lookupCustomers(keyword: string) {
-    const q = (keyword || '').trim();
-    if (q.length < 2) {
-      return [];
-    }
+  async lookupCustomers(keyword = '', page = 1, limit = 10) {
+    const q = (keyword || '').trim().normalize('NFC');
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.min(50, Math.max(1, Number(limit) || 10));
+    const skip = (safePage - 1) * safeLimit;
 
-    const identities = await this.prisma.identity.findMany({
-      where: {
-        status: 'ACTIVE',
-        role: { name: 'CUSTOMER' },
-        OR: [
-          { email: { contains: q, mode: 'insensitive' } },
-          { phone: { contains: q, mode: 'insensitive' } },
-          {
-            verifications: {
-              some: {
-                documents: {
+    const where: any = {
+      status: 'ACTIVE',
+      role: { name: 'CUSTOMER' },
+      ...(q
+        ? {
+            OR: [
+              { email: { contains: q, mode: 'insensitive' } },
+              { phone: { contains: q, mode: 'insensitive' } },
+              {
+                verifications: {
                   some: {
-                    fullName: { contains: q, mode: 'insensitive' },
+                    documents: {
+                      some: {
+                        fullName: { contains: q, mode: 'insensitive' },
+                      },
+                    },
                   },
                 },
               },
-            },
-          },
-        ],
-      },
-      select: {
-        id: true,
-        email: true,
-        phone: true,
-        isEkycVerified: true,
-        verifications: {
-          orderBy: { createdAt: 'desc' },
-          take: 1,
-          select: {
-            documents: {
-              orderBy: { createdAt: 'desc' },
-              take: 1,
-              select: { fullName: true },
+            ],
+          }
+        : {}),
+    };
+
+    const [total, identities] = await Promise.all([
+      this.prisma.identity.count({ where }),
+      this.prisma.identity.findMany({
+        where,
+        select: {
+          id: true,
+          email: true,
+          phone: true,
+          isEkycVerified: true,
+          verifications: {
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: {
+              documents: {
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+                select: { fullName: true },
+              },
             },
           },
         },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 10,
-    });
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        skip,
+        take: safeLimit,
+      }),
+    ]);
 
-    return identities.map((u) => ({
+    const items = identities.map((u) => ({
       id: u.id,
       fullName: u.verifications?.[0]?.documents?.[0]?.fullName || this.maskEmail(u.email),
       emailMasked: this.maskEmail(u.email),
       phoneMasked: this.maskPhone(u.phone),
       isEkycVerified: u.isEkycVerified,
     }));
+
+    return {
+      items,
+      total,
+      page: safePage,
+      limit: safeLimit,
+      hasMore: skip + items.length < total,
+    };
   }
 }

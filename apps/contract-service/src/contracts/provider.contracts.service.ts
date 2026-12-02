@@ -1235,7 +1235,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
    */
   async findContracts(query: ContractQueryPayload): Promise<EnrichedContract[]> {
     this.logger.log(`Fetching contracts with query: ${JSON.stringify(query)}`);
-    const { providerId, status, page = 1, limit = 10 } = query;
+    const { providerId, status, page = 1, limit = 500 } = query;
     const contracts = await this.prisma.contract.findMany({
       where: {
         providerId,

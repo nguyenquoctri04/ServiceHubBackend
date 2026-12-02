@@ -192,6 +192,7 @@ const externalServicesData = [
         price: 25000,
         unit: "kg",
         img: "https://images.unsplash.com/photo-1545173168-9f1947eebb7f?w=800",
+        templateNum: 6,
     },
     {
         providerNum: 11,
@@ -205,6 +206,7 @@ const externalServicesData = [
         price: 90000,
         unit: "bộ",
         img: "https://images.unsplash.com/photo-1517677208171-0bc6725a3e60?w=800",
+        templateNum: 6,
     },
     // Provider 12: Vệ sinh Hoàn Mỹ
     {
@@ -219,6 +221,7 @@ const externalServicesData = [
         price: 1600000,
         unit: "căn",
         img: "https://images.unsplash.com/photo-1581578731548-c64695cc6952?w=800",
+        templateNum: 4,
     },
     {
         providerNum: 12,
@@ -232,6 +235,7 @@ const externalServicesData = [
         price: 350000,
         unit: "bộ",
         img: "https://images.unsplash.com/photo-1527515637462-cff94eecc1ac?w=800",
+        templateNum: 4,
     },
     // Provider 13: Điện nước Minh Trí
     {
@@ -246,6 +250,7 @@ const externalServicesData = [
         price: 250000,
         unit: "lần",
         img: "https://images.unsplash.com/photo-1621905251189-08b45d6a269e?w=800",
+        templateNum: 7,
     },
     {
         providerNum: 13,
@@ -259,6 +264,7 @@ const externalServicesData = [
         price: 300000,
         unit: "lần",
         img: "https://images.unsplash.com/photo-1585704032915-c3400ca199e7?w=800",
+        templateNum: 8,
     },
     // Provider 14: Điện lạnh Á Châu
     {
@@ -273,6 +279,7 @@ const externalServicesData = [
         price: 180000,
         unit: "máy",
         img: "https://images.unsplash.com/photo-1621905252507-b35492cc74b4?w=800",
+        templateNum: 9,
     },
     {
         providerNum: 14,
@@ -286,6 +293,7 @@ const externalServicesData = [
         price: 350000,
         unit: "lần",
         img: "https://images.unsplash.com/photo-1504384308090-c894fdcc538d?w=800",
+        templateNum: 9,
     },
     // Provider 15: JupViec Dọn dẹp
     {
@@ -300,6 +308,7 @@ const externalServicesData = [
         price: 85000,
         unit: "giờ",
         img: "https://images.unsplash.com/photo-1584820927498-cfe5211fd8bf?w=800",
+        templateNum: 5,
     },
     {
         providerNum: 15,
@@ -313,6 +322,7 @@ const externalServicesData = [
         price: 2400000,
         unit: "tháng",
         img: "https://images.unsplash.com/photo-1528740561666-dc2479dc08ab?w=800",
+        templateNum: 5,
     },
     // Provider 16: Rentokil Diệt côn trùng
     {
@@ -327,6 +337,7 @@ const externalServicesData = [
         price: 550000,
         unit: "lần",
         img: "https://images.unsplash.com/photo-1616401784845-180882ba9ba8?w=800",
+        templateNum: 11,
     },
     {
         providerNum: 16,
@@ -340,6 +351,7 @@ const externalServicesData = [
         price: 1800000,
         unit: "gói",
         img: "https://images.unsplash.com/photo-1532938911079-1b06ac7ceec7?w=800",
+        templateNum: 11,
     },
     // Provider 17: AquaWater Nước suối
     {
@@ -354,6 +366,7 @@ const externalServicesData = [
         price: 68000,
         unit: "bình",
         img: "https://images.unsplash.com/photo-1548839140-29a749e1bc4e?w=800",
+        templateNum: 15,
     },
     {
         providerNum: 17,
@@ -367,6 +380,7 @@ const externalServicesData = [
         price: 55000,
         unit: "bình",
         img: "https://images.unsplash.com/photo-1559839914-17aae19cec71?w=800",
+        templateNum: 15,
     },
     // Provider 18: Sửa khóa nhanh 24/7
     {
@@ -381,6 +395,7 @@ const externalServicesData = [
         price: 150000,
         unit: "lần",
         img: "https://images.unsplash.com/photo-1558002038-1055907df827?w=800",
+        templateNum: 12,
     },
     {
         providerNum: 18,
@@ -394,6 +409,7 @@ const externalServicesData = [
         price: 3800000,
         unit: "bộ",
         img: "https://images.unsplash.com/photo-1558002038-1055907df827?w=800",
+        templateNum: 12,
     },
     // Provider 19: Camera Đạt Phát
     {
@@ -408,6 +424,7 @@ const externalServicesData = [
         price: 750000,
         unit: "máy",
         img: "https://images.unsplash.com/photo-1557597774-9d273605dfa9?w=800",
+        templateNum: 13,
     },
     // Provider 20: Viettel Cáp Quang
     {
@@ -422,6 +439,7 @@ const externalServicesData = [
         price: 180000,
         unit: "tháng",
         img: "https://images.unsplash.com/photo-1544197150-b99a580bb7a8?w=800",
+        templateNum: 16,
     },
     {
         providerNum: 20,
@@ -435,6 +453,7 @@ const externalServicesData = [
         price: 240000,
         unit: "tháng",
         img: "https://images.unsplash.com/photo-1461151304267-38535e780c79?w=800",
+        templateNum: 16,
     },
     // Provider 21: Hoàng Long Security
     {
@@ -449,6 +468,7 @@ const externalServicesData = [
         price: 120000,
         unit: "giờ",
         img: "https://images.unsplash.com/photo-1508873696983-2df5293cb32f?w=800",
+        templateNum: 17,
     },
     // Provider 22: Thành Hưng Chuyển Nhà
     {
@@ -463,6 +483,7 @@ const externalServicesData = [
         price: 850000,
         unit: "chuyến",
         img: "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?w=800",
+        templateNum: 14,
     },
     // Provider 23: Nội Thất Xinh
     {
@@ -477,6 +498,7 @@ const externalServicesData = [
         price: 2200000,
         unit: "bộ",
         img: "https://images.unsplash.com/photo-1518455027359-f3f8164ba6bd?w=800",
+        templateNum: 18,
     },
     // Provider 24: Tâm Phát Thực Phẩm
     {
@@ -491,6 +513,7 @@ const externalServicesData = [
         price: 45000,
         unit: "suất",
         img: "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=800",
+        templateNum: 10,
     },
     // Provider 25: ITCare
     {
@@ -505,6 +528,7 @@ const externalServicesData = [
         price: 150000,
         unit: "máy",
         img: "https://images.unsplash.com/photo-1588702547919-26089e690ecc?w=800",
+        templateNum: 20,
     },
     // Provider 26: Dịch vụ Tiện ích Cư dân Vinhomes (support@vinhomes.vn)
     {
@@ -519,6 +543,7 @@ const externalServicesData = [
         price: 35000,
         unit: "kg",
         img: "https://images.unsplash.com/photo-1545173168-9f1947eebb7f?w=800",
+        templateNum: 6,
     },
     {
         providerNum: 26,
@@ -532,6 +557,7 @@ const externalServicesData = [
         price: 850000,
         unit: "tháng",
         img: "https://images.unsplash.com/photo-1581578731548-c64695cc6952?w=800",
+        templateNum: 20,
     },
     {
         providerNum: 26,
@@ -1139,7 +1165,7 @@ async function main() {
             longitude: prop.lng,
             requiresPrepayment: false,
             requiresContract: true,
-            contractTemplateId: contractTemplateId(2), // Gắn Template Hợp đồng tiện ích (Template 2)
+            contractTemplateId: contractTemplateId(2), // Gắn Template Hợp đồng điện sinh hoạt phụ trợ (Template 2)
             providerId: providerId(prop.providerNum),
             categoryId: categoryId(3), // Bảo trì & Tiện ích
             billingRuleId: elecRuleId,
@@ -1207,7 +1233,7 @@ async function main() {
             longitude: prop.lng,
             requiresPrepayment: false,
             requiresContract: true,
-            contractTemplateId: contractTemplateId(2), // Gắn Template Hợp đồng tiện ích (Template 2)
+            contractTemplateId: contractTemplateId(3), // Gắn Template Hợp đồng nước sinh hoạt phụ trợ (Template 3)
             providerId: providerId(prop.providerNum),
             categoryId: categoryId(3),
             billingRuleId: waterRuleId,
@@ -1292,7 +1318,7 @@ async function main() {
             longitude: 106.7009,
             requiresPrepayment: s.freq === "ONE_TIME",
             requiresContract: true,
-            contractTemplateId: contractTemplateId(3), // Gắn Template Hợp đồng dịch vụ ngoài (Template 3)
+            contractTemplateId: contractTemplateId((s as any).templateNum || 20),
             providerId: providerId(s.providerNum),
             categoryId: categoryId(s.catId),
             billingRuleId: rId,

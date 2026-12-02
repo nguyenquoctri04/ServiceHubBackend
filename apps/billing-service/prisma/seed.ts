@@ -1,7 +1,13 @@
 import { PrismaClient, InvoiceStatus, PaymentMethod, PaymentStatus, ReadingSource, ReadingStatus, MeterStatus, LedgerType, LedgerStatus, PayoutBatchStatus } from "@prisma/client-billing";
+import { PrismaClient as ContractClient } from "@prisma/client-contract";
+import { PrismaClient as CatalogClient } from "@prisma/client-catalog";
+import { PrismaClient as IdentityClient } from "@prisma/client-identity";
 import * as crypto from "crypto";
 
 const prisma = new PrismaClient();
+const contractPrisma = new ContractClient();
+const catalogPrisma = new CatalogClient();
+const identityPrisma = new IdentityClient();
 const now = new Date();
 
 // Cross-service UUID generators (Đồng bộ chuẩn 100% với identity, catalog, contract, notification, audit)
@@ -38,6 +44,41 @@ const propertyBaseRents = [
 
 async function main() {
     console.log("--> Đang seed Billing Service...");
+
+    // Tải dữ liệu tham chiếu chuẩn từ Identity, Catalog và Contract để bảo đảm toàn vẹn 100%
+    const [allContracts, allPrices, allProviders] = await Promise.all([
+        contractPrisma.contract.findMany({
+            include: { services: true, billingPeriods: true },
+        }),
+        catalogPrisma.servicePrice.findMany({
+            include: { service: true },
+        }),
+        identityPrisma.provider.findMany({
+            select: { id: true, identityId: true },
+        }),
+    ]);
+
+    const contractMap = new Map(allContracts.map((c) => [c.id, c]));
+    const priceMap = new Map(allPrices.map((p) => [p.id, p]));
+    const providerIdentityMap = new Map(allProviders.map((p) => [p.id, p.identityId]));
+
+    const findMatchingPeriodId = (c: (typeof allContracts)[number] | undefined, targetDate: Date): string | null => {
+        if (!c?.billingPeriods?.length) return null;
+        const y = targetDate.getFullYear();
+        const m = targetDate.getMonth();
+        const exact = c.billingPeriods.find((bp) => {
+            const ps = new Date(bp.periodStart);
+            return ps.getFullYear() === y && ps.getMonth() === m;
+        });
+        if (exact) return exact.id;
+        const rangeMatch = c.billingPeriods.find((bp) => {
+            const ps = new Date(bp.periodStart).getTime();
+            const pe = new Date(bp.periodEnd).getTime();
+            const t = targetDate.getTime();
+            return t >= ps && t <= pe;
+        });
+        return rangeMatch?.id ?? null;
+    };
 
     // 1. CLEAR DỮ LIỆU CŨ THEO ĐÚNG THỨ TỰ PHỤ THUỘC (Ledger tham chiếu Invoice & PayoutBatch)
     await prisma.ledger.deleteMany();
@@ -105,14 +146,18 @@ async function main() {
     // --- A. HÓA ĐƠN HOUSING (TIỀN NHÀ + ĐIỆN + NƯỚC) ---
     for (let cNum = 1; cNum <= 120; cNum++) {
         const cId = contractId(cNum);
+        const contractObj = contractMap.get(cId);
+        if (!contractObj) continue;
+
         const pNum = Math.floor((cNum - 1) / 12) + 1; // Provider 1 -> 10
-        const custId = userId(101 + ((cNum - 1) % 60));
-        const rId = roomId(((pNum - 1) * 40) + ((cNum - 1) % 12) + 1);
+        const custId = contractObj.customerId;
+        const provId = contractObj.providerId;
+        const rId = contractObj.roomId || roomId(((pNum - 1) * 40) + ((cNum - 1) % 12) + 1);
+        const recorderId = providerIdentityMap.get(provId) || userId(200 + pNum);
         const cIdx = ((cNum - 1) % 12) + 1; // 1 to 12
 
-        // Chỉ seed hóa đơn cho các hợp đồng đang ACTIVE (cIdx 5 đến 10) hoặc PENDING_PAYMENT (cIdx 4)
-        // cIdx 1, 2 là DRAFT; cIdx 3 là PENDING_SIGNATURE; cIdx 11, 12 là EXPIRED/TERMINATED
-        if (cIdx < 4 || cIdx > 10) {
+        // Chỉ seed hóa đơn cho các hợp đồng đang ACTIVE hoặc PENDING_PAYMENT
+        if (contractObj.status !== "ACTIVE" && contractObj.status !== "PENDING_PAYMENT") {
             continue;
         }
 
@@ -120,10 +165,10 @@ async function main() {
         const elecPriceId = servicePriceId((pNum - 1) * 3 + 2);
         const waterPriceId = servicePriceId((pNum - 1) * 3 + 3);
 
-        const baseRent = propertyBaseRents[pNum - 1];
+        const baseRent = Number(priceMap.get(housingPriceId)?.price ?? propertyBaseRents[pNum - 1]);
 
         // Hợp đồng PENDING_PAYMENT: Chỉ có duy nhất 1 hóa đơn tiền đặt cọc giữ chỗ ở trạng thái UNPAID
-        if (cIdx === 4) {
+        if (contractObj.status === "PENDING_PAYMENT") {
             const depInvId = invoiceId(invoiceCounter++);
             invoiceInserts.push({
                 id: depInvId,
@@ -131,7 +176,7 @@ async function main() {
                 customerId: custId,
                 contractId: cId,
                 billingPeriodId: null,
-                providerId: providerId(pNum),
+                providerId: provId,
                 total: baseRent,
                 status: "UNPAID",
                 createdAt: new Date(now.getTime() - 12 * 3600000),
@@ -152,14 +197,14 @@ async function main() {
 
         // Tạo 1 hóa đơn tiền đặt cọc ban đầu (PAID) khi bắt đầu hợp đồng để bảo đảm tính minh bạch giữa Hợp đồng và Hóa đơn
         const depInvId = invoiceId(invoiceCounter++);
-        const contractStartDate = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+        const contractStartDate = new Date(contractObj.startDate);
         invoiceInserts.push({
             id: depInvId,
             invoiceNumber: `HDCOC-${contractStartDate.getFullYear()}${String(contractStartDate.getMonth() + 1).padStart(2, "0")}-${String(invoiceCounter).padStart(5, "0")}`,
             customerId: custId,
             contractId: cId,
             billingPeriodId: null,
-            providerId: providerId(pNum),
+            providerId: provId,
             total: baseRent,
             status: "PAID",
             createdAt: contractStartDate,
@@ -201,6 +246,7 @@ async function main() {
             const invoiceYear = targetDate.getFullYear();
             const invoiceMonth = targetDate.getMonth() + 1;
             const invoiceDate = targetDate;
+            const assignedPeriodId = findMatchingPeriodId(contractObj, targetDate);
 
             // Mức tiêu thụ điện, nước sinh hoạt thực tế
             const elecUsage = 95 + ((cNum * 7 + m * 13) % 80); // 95 -> 175 kWh
@@ -241,7 +287,7 @@ async function main() {
                 roomId: rId,
                 contractId: cId,
                 meterId: elecMeterDbId,
-                recordedBy: userId(1),
+                recordedBy: recorderId,
                 value: startElecVal,
                 imgUrl: elecMeterPhotos[startElecId.charCodeAt(startElecId.length - 1) % elecMeterPhotos.length],
                 source: "MANUAL" as ReadingSource,
@@ -255,7 +301,7 @@ async function main() {
                 roomId: rId,
                 contractId: cId,
                 meterId: elecMeterDbId,
-                recordedBy: userId(1),
+                recordedBy: recorderId,
                 value: endElecVal,
                 imgUrl: elecMeterPhotos[endElecId.charCodeAt(endElecId.length - 1) % elecMeterPhotos.length],
                 source: "IMAGE" as ReadingSource,
@@ -269,7 +315,7 @@ async function main() {
                 roomId: rId,
                 contractId: cId,
                 meterId: waterMeterDbId,
-                recordedBy: userId(1),
+                recordedBy: recorderId,
                 value: startWaterVal,
                 imgUrl: waterMeterPhotos[startWaterId.charCodeAt(startWaterId.length - 1) % waterMeterPhotos.length],
                 source: "MANUAL" as ReadingSource,
@@ -283,7 +329,7 @@ async function main() {
                 roomId: rId,
                 contractId: cId,
                 meterId: waterMeterDbId,
-                recordedBy: userId(1),
+                recordedBy: recorderId,
                 value: endWaterVal,
                 imgUrl: waterMeterPhotos[endWaterId.charCodeAt(endWaterId.length - 1) % waterMeterPhotos.length],
                 source: "IMAGE" as ReadingSource,
@@ -292,8 +338,7 @@ async function main() {
                 updatedAt: invoiceDate,
             });
 
-            // Ghi nhận ServiceUsage
-            const assignedPeriodId = periodId((cNum - 1) * 12 + m + 1);
+            // Ghi nhận ServiceUsage gắn đúng BillingPeriod của kỳ đó
             usageInserts.push({
                 id: usageId(usageCounter++),
                 billingPeriodId: assignedPeriodId,
@@ -311,10 +356,10 @@ async function main() {
 
             // Phân bổ trạng thái hóa đơn 6 kỳ:
             // m < 4 (các tháng trước): 100% PAID
-            // m = 4 (tháng trước): 85% PAID, 15% OVERDUE
+            // m = 4 (tháng trước): 85% PAID, 15% OVERDUE (bao gồm cNum === 5 để khớp TRIG_PAYMENT_CRITICAL)
             // m = 5 (tháng hiện tại): 40% PAID, 50% UNPAID, 10% OVERDUE
             let invStatus: InvoiceStatus = "PAID";
-            if (m === 4 && cNum % 7 === 0) {
+            if (m === 4 && (cNum % 7 === 0 || cNum === 5)) {
                 invStatus = "OVERDUE";
             } else if (m === 5) {
                 if (cNum % 10 === 0) invStatus = "OVERDUE";
@@ -331,7 +376,7 @@ async function main() {
                 customerId: custId,
                 contractId: cId,
                 billingPeriodId: assignedPeriodId,
-                providerId: providerId(pNum),
+                providerId: provId,
                 total: totalInvoiceAmount,
                 status: invStatus,
                 createdAt: invoiceDate,
@@ -424,43 +469,34 @@ async function main() {
     // --- B. HÓA ĐƠN DỊCH VỤ NGOÀI (EXTERNAL SERVICES) CHO 6 THÁNG ---
     for (let extC = 121; extC <= 168; extC++) {
         const cId = contractId(extC);
-        const pNum = 11 + ((extC - 121) % 16); // Provider 11 -> 26
-        if (pNum === 26) {
+        const contractObj = contractMap.get(cId);
+        if (!contractObj || contractObj.providerId === providerId(26)) {
             continue; // Provider 26 (support@vinhomes.vn) được xử lý cấu hình đa dạng ở Khối C riêng biệt
         }
-        const custId = userId(101 + ((extC * 3) % 60));
-        const extPriceMap: Record<number, number> = { 11: 31, 12: 33, 13: 35, 14: 37, 15: 39, 16: 41, 17: 43, 18: 45, 19: 47, 20: 48, 21: 50, 22: 51, 23: 52, 24: 53, 25: 54, 26: 56 };
-        const extPriceId = servicePriceId(extPriceMap[pNum] || 31);
-        const extIdx = extC - 120;
 
-        let status: "DRAFT" | "PENDING_SIGNATURE" | "ACTIVE" | "PENDING_PAYMENT" | "CANCELLED" = "ACTIVE";
-        if (extIdx <= 5) {
-            status = "DRAFT";
-        } else if (extIdx <= 8) {
-            status = "PENDING_SIGNATURE";
-        } else if (extIdx <= 10) {
-            status = "PENDING_PAYMENT";
-        } else if (extIdx > 35) {
-            status = "CANCELLED";
-        }
+        const custId = contractObj.customerId;
+        const provId = contractObj.providerId;
+        const extPriceId = contractObj.services?.[0]?.servicePriceId || servicePriceId(31);
+        const priceObj = priceMap.get(extPriceId);
+        const serviceAmount = Number(priceObj?.price ?? 250000);
+        const unitLabel = priceObj?.unit || "gói";
 
         // Hợp đồng DRAFT, PENDING_SIGNATURE, CANCELLED: Tuyệt đối KHÔNG có hóa đơn quá khứ
-        if (status === "DRAFT" || status === "PENDING_SIGNATURE" || status === "CANCELLED") {
+        if (contractObj.status === "DRAFT" || contractObj.status === "PENDING_SIGNATURE" || contractObj.status === "CANCELLED") {
             continue;
         }
 
         // Hợp đồng PENDING_PAYMENT: Chỉ có DUY NHẤT 1 hóa đơn trả trước ở trạng thái UNPAID
-        if (status === "PENDING_PAYMENT") {
+        if (contractObj.status === "PENDING_PAYMENT") {
             const invDate = new Date(now.getTime() - 6 * 3600000);
             const invId = invoiceId(invoiceCounter++);
-            const serviceAmount = 250000 + ((extC % 5) * 150000);
             invoiceInserts.push({
                 id: invId,
                 invoiceNumber: `HDDV-${invDate.getFullYear()}${String(invDate.getMonth() + 1).padStart(2, "0")}-${String(invoiceCounter).padStart(5, "0")}`,
                 customerId: custId,
                 contractId: cId,
                 billingPeriodId: null,
-                providerId: providerId(pNum),
+                providerId: provId,
                 total: serviceAmount,
                 status: "UNPAID",
                 createdAt: invDate,
@@ -471,7 +507,7 @@ async function main() {
                 invoiceId: invId,
                 servicePriceId: extPriceId,
                 quantity: 1,
-                unit: "gói",
+                unit: unitLabel,
                 unitPrice: serviceAmount,
                 amount: serviceAmount,
                 createdAt: invDate,
@@ -480,18 +516,14 @@ async function main() {
         }
 
         for (let m = 0; m < 6; m++) {
-            const invDate = new Date(now.getFullYear(), now.getMonth() - (5 - m), 10 + (extC % 15));
+            const day = 10 + (extC % 15);
+            const invDate = new Date(now.getFullYear(), now.getMonth() - (5 - m), day);
             const invId = invoiceId(invoiceCounter++);
-            const serviceAmount = 250000 + ((extC % 5) * 150000); // 250k -> 850k
+            const assignedPeriodId = findMatchingPeriodId(contractObj, invDate);
 
             let invStatus: InvoiceStatus = "PAID";
             if (m === 5) {
-                if (pNum === 26) {
-                    const step = Math.floor((extC - 121) / 16);
-                    if (step === 0) invStatus = "PAID";
-                    else if (step === 1) invStatus = "UNPAID";
-                    else invStatus = "OVERDUE";
-                } else if (extC % 4 === 0) invStatus = "UNPAID";
+                if (extC % 4 === 0) invStatus = "UNPAID";
                 else if (extC % 6 === 0) invStatus = "OVERDUE";
                 else invStatus = "PAID";
             } else if (m === 4 && extC % 7 === 0) {
@@ -503,8 +535,8 @@ async function main() {
                 invoiceNumber: `HDDV-${invDate.getFullYear()}${String(invDate.getMonth() + 1).padStart(2, "0")}-${String(invoiceCounter).padStart(5, "0")}`,
                 customerId: custId,
                 contractId: cId,
-                billingPeriodId: null,
-                providerId: providerId(pNum),
+                billingPeriodId: assignedPeriodId,
+                providerId: provId,
                 total: serviceAmount,
                 status: invStatus,
                 createdAt: invDate,
@@ -516,7 +548,7 @@ async function main() {
                 invoiceId: invId,
                 servicePriceId: extPriceId,
                 quantity: 1,
-                unit: "gói",
+                unit: unitLabel,
                 unitPrice: serviceAmount,
                 amount: serviceAmount,
                 createdAt: invDate,
@@ -541,18 +573,19 @@ async function main() {
     }
 
     // --- C. HÓA ĐƠN ĐA DẠNG DÀNH RIÊNG CHO PROVIDER 26 (support@vinhomes.vn - EXTERNAL_SERVICE) ---
+    // Mỗi hóa đơn gắn với đúng hợp đồng ACTIVE (136, 152, 183..188), đúng customerId, đúng servicePriceId và đúng BillingPeriod!
     const p26Id = providerId(26);
-    const p26Contract1 = contractId(136); // HD-DV-0136 (Gói Vệ sinh định kỳ sắp hết hạn sau 5 ngày)
-    const p26Contract2 = contractId(152); // HD-DV-0152 (Gói Giặt rèm & bảo dưỡng)
-    const p26PriceId = servicePriceId(56);
+    const p26ActiveContracts = [136, 152, 183, 184, 185, 186, 187, 188]
+        .map((num) => contractMap.get(contractId(num)))
+        .filter((c): c is NonNullable<typeof c> => Boolean(c));
 
     // Dữ liệu 6 tháng cho Provider 26: T6 -> T10 tăng trưởng đạt 46.5M; T11 đạt 22.5M kèm 16.0M nợ cước
     const p26MonthlyProfiles = [
-        { monthOffset: 5, totalPaid: 18500000, invoicesCount: 4 }, // T6 (5 tháng trước)
-        { monthOffset: 4, totalPaid: 26000000, invoicesCount: 6 }, // T7 (4 tháng trước)
-        { monthOffset: 3, totalPaid: 33500000, invoicesCount: 8 }, // T8 (3 tháng trước)
-        { monthOffset: 2, totalPaid: 41000000, invoicesCount: 10 }, // T9 (2 tháng trước)
-        { monthOffset: 1, totalPaid: 46500000, invoicesCount: 12 }, // T10 (1 tháng trước)
+        { monthOffset: 5, totalPaid: 18500000, invoicesCount: 4 },
+        { monthOffset: 4, totalPaid: 26000000, invoicesCount: 6 },
+        { monthOffset: 3, totalPaid: 33500000, invoicesCount: 8 },
+        { monthOffset: 2, totalPaid: 41000000, invoicesCount: 10 },
+        { monthOffset: 1, totalPaid: 46500000, invoicesCount: 12 },
     ];
 
     for (const profile of p26MonthlyProfiles) {
@@ -560,16 +593,18 @@ async function main() {
         const invAmountPerItem = Math.floor(profile.totalPaid / profile.invoicesCount);
         for (let i = 0; i < profile.invoicesCount; i++) {
             const invId = invoiceId(invoiceCounter++);
-            const assignedContract = (i % 2 === 0) ? p26Contract1 : p26Contract2;
-            const custId = userId(101 + ((i * 7 + profile.monthOffset) % 50));
+            const assignedContract = p26ActiveContracts[i % p26ActiveContracts.length];
+            const itemPriceId = assignedContract.services?.[0]?.servicePriceId || servicePriceId(56);
+            const itemUnit = priceMap.get(itemPriceId)?.unit || "gói";
             const subInvDate = new Date(invDate.getTime() + i * 86400000);
+            const assignedPeriodId = findMatchingPeriodId(assignedContract, subInvDate);
 
             invoiceInserts.push({
                 id: invId,
                 invoiceNumber: `HDDV-${subInvDate.getFullYear()}${String(subInvDate.getMonth() + 1).padStart(2, "0")}-${String(invoiceCounter).padStart(5, "0")}`,
-                customerId: custId,
-                contractId: assignedContract,
-                billingPeriodId: null,
+                customerId: assignedContract.customerId,
+                contractId: assignedContract.id,
+                billingPeriodId: assignedPeriodId,
                 providerId: p26Id,
                 total: invAmountPerItem,
                 status: "PAID" as InvoiceStatus,
@@ -580,9 +615,9 @@ async function main() {
             invoiceItemInserts.push({
                 id: invoiceItemId(invoiceItemCounter++),
                 invoiceId: invId,
-                servicePriceId: p26PriceId,
+                servicePriceId: itemPriceId,
                 quantity: 1,
-                unit: "gói",
+                unit: itemUnit,
                 unitPrice: invAmountPerItem,
                 amount: invAmountPerItem,
                 createdAt: subInvDate,
@@ -600,21 +635,23 @@ async function main() {
         }
     }
 
-    // Tháng hiện tại (T11 / monthOffset: 0):
+    // Tháng hiện tại (monthOffset: 0):
     // 1. 6 Hóa đơn PAID (Tổng: 22.500.000 đ)
     const p26PaidCurrentAmounts = [4000000, 3500000, 4500000, 3500000, 3500000, 3500000];
     p26PaidCurrentAmounts.forEach((amt, idx) => {
         const invId = invoiceId(invoiceCounter++);
-        const assignedContract = (idx % 2 === 0) ? p26Contract1 : p26Contract2;
-        const custId = userId(101 + ((idx * 9) % 50));
+        const assignedContract = p26ActiveContracts[idx % p26ActiveContracts.length];
+        const itemPriceId = assignedContract.services?.[0]?.servicePriceId || servicePriceId(56);
+        const itemUnit = priceMap.get(itemPriceId)?.unit || "gói";
         const invDate = new Date(now.getFullYear(), now.getMonth(), 2 + idx * 3);
+        const assignedPeriodId = findMatchingPeriodId(assignedContract, invDate);
 
         invoiceInserts.push({
             id: invId,
             invoiceNumber: `HDDV-${invDate.getFullYear()}${String(invDate.getMonth() + 1).padStart(2, "0")}-${String(invoiceCounter).padStart(5, "0")}`,
-            customerId: custId,
-            contractId: assignedContract,
-            billingPeriodId: null,
+            customerId: assignedContract.customerId,
+            contractId: assignedContract.id,
+            billingPeriodId: assignedPeriodId,
             providerId: p26Id,
             total: amt,
             status: "PAID" as InvoiceStatus,
@@ -625,9 +662,9 @@ async function main() {
         invoiceItemInserts.push({
             id: invoiceItemId(invoiceItemCounter++),
             invoiceId: invId,
-            servicePriceId: p26PriceId,
+            servicePriceId: itemPriceId,
             quantity: 1,
-            unit: "gói",
+            unit: itemUnit,
             unitPrice: amt,
             amount: amt,
             createdAt: invDate,
@@ -648,16 +685,18 @@ async function main() {
     const p26UnpaidCurrentAmounts = [3000000, 3500000];
     p26UnpaidCurrentAmounts.forEach((amt, idx) => {
         const invId = invoiceId(invoiceCounter++);
-        const assignedContract = (idx === 0) ? p26Contract1 : p26Contract2;
-        const custId = userId(120 + idx);
-        const invDate = new Date(now.getTime() - (3 + idx * 2) * 86400000); // 3-5 ngày trước
+        const assignedContract = p26ActiveContracts[(idx + 2) % p26ActiveContracts.length];
+        const itemPriceId = assignedContract.services?.[0]?.servicePriceId || servicePriceId(56);
+        const itemUnit = priceMap.get(itemPriceId)?.unit || "gói";
+        const invDate = new Date(now.getTime() - (3 + idx * 2) * 86400000);
+        const assignedPeriodId = findMatchingPeriodId(assignedContract, invDate);
 
         invoiceInserts.push({
             id: invId,
             invoiceNumber: `HDDV-${invDate.getFullYear()}${String(invDate.getMonth() + 1).padStart(2, "0")}-${String(invoiceCounter).padStart(5, "0")}`,
-            customerId: custId,
-            contractId: assignedContract,
-            billingPeriodId: null,
+            customerId: assignedContract.customerId,
+            contractId: assignedContract.id,
+            billingPeriodId: assignedPeriodId,
             providerId: p26Id,
             total: amt,
             status: "UNPAID" as InvoiceStatus,
@@ -668,29 +707,31 @@ async function main() {
         invoiceItemInserts.push({
             id: invoiceItemId(invoiceItemCounter++),
             invoiceId: invId,
-            servicePriceId: p26PriceId,
+            servicePriceId: itemPriceId,
             quantity: 1,
-            unit: "gói",
+            unit: itemUnit,
             unitPrice: amt,
             amount: amt,
             createdAt: invDate,
         });
     });
 
-    // 3. 2 Hóa đơn OVERDUE (Tổng: 9.500.000 đ - Quá hạn 12-15 ngày)
+    // 3. 2 Hóa đơn OVERDUE (Tổng: 9.500.000 đ - Quá hạn 15-17 ngày)
     const p26OverdueCurrentAmounts = [4500000, 5000000];
     p26OverdueCurrentAmounts.forEach((amt, idx) => {
         const invId = invoiceId(invoiceCounter++);
-        const assignedContract = (idx === 0) ? p26Contract1 : p26Contract2;
-        const custId = userId(130 + idx);
-        const invDate = new Date(now.getTime() - (15 + idx * 2) * 86400000); // 15-17 ngày trước
+        const assignedContract = p26ActiveContracts[(idx + 4) % p26ActiveContracts.length];
+        const itemPriceId = assignedContract.services?.[0]?.servicePriceId || servicePriceId(56);
+        const itemUnit = priceMap.get(itemPriceId)?.unit || "gói";
+        const invDate = new Date(now.getTime() - (15 + idx * 2) * 86400000);
+        const assignedPeriodId = findMatchingPeriodId(assignedContract, invDate);
 
         invoiceInserts.push({
             id: invId,
             invoiceNumber: `HDDV-${invDate.getFullYear()}${String(invDate.getMonth() + 1).padStart(2, "0")}-${String(invoiceCounter).padStart(5, "0")}`,
-            customerId: custId,
-            contractId: assignedContract,
-            billingPeriodId: null,
+            customerId: assignedContract.customerId,
+            contractId: assignedContract.id,
+            billingPeriodId: assignedPeriodId,
             providerId: p26Id,
             total: amt,
             status: "OVERDUE" as InvoiceStatus,
@@ -701,9 +742,9 @@ async function main() {
         invoiceItemInserts.push({
             id: invoiceItemId(invoiceItemCounter++),
             invoiceId: invId,
-            servicePriceId: p26PriceId,
+            servicePriceId: itemPriceId,
             quantity: 1,
-            unit: "gói",
+            unit: itemUnit,
             unitPrice: amt,
             amount: amt,
             createdAt: invDate,
@@ -843,41 +884,48 @@ async function main() {
         return crypto.createHmac("sha256", hmacSecret).update(`${eventType}:${aggregateId}:${rev}:${pHash}:${occurredAt.toISOString()}`).digest("hex");
     };
 
-    // 5.1 Kịch bản Saga & Phạt vi phạm (tổng hợp từ tooling/seed-saga.ts)
+    // 5.1 Kịch bản Prepayment (Contract 169), Saga & Phạt vi phạm (tổng hợp từ tooling/seed-saga.ts)
     const sagaInvoices = [
-        { id: "83000000-0000-4000-8000-000000000991", num: "INV-SAGA-ACTIVATE-001", cId: "70000000-0000-4000-8000-000000000991", custId: userId(101), total: 16000000, status: "UNPAID" as InvoiceStatus },
-        { id: "83000000-0000-4000-8000-000000000992", num: "INV-SAGA-CANCEL-002", cId: "70000000-0000-4000-8000-000000000992", custId: userId(102), total: 16000000, status: "UNPAID" as InvoiceStatus },
-        { id: "83000000-0000-4000-8000-000000000995", num: "INV-SAGA-FAIL-SIGN-005", cId: "70000000-0000-4000-8000-000000000995", custId: userId(103), total: 16000000, status: "UNPAID" as InvoiceStatus },
-        { id: "83000000-0000-4000-8000-000000000996", num: "INV-PEN-DEMO001", cId: contractId(6), custId: userId(106), total: 400000, status: "UNPAID" as InvoiceStatus },
+        { id: "83000000-0000-4000-8000-000000000990", num: "INV-TRIG-PREPAY-169", cId: contractId(169), custId: userId(101), provId: providerId(11), spId: servicePriceId(31), total: 25000, status: "UNPAID" as InvoiceStatus },
+        { id: "83000000-0000-4000-8000-000000000991", num: "INV-SAGA-ACTIVATE-001", cId: "70000000-0000-4000-8000-000000000991", custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 16000000, status: "UNPAID" as InvoiceStatus },
+        { id: "83000000-0000-4000-8000-000000000992", num: "INV-SAGA-CANCEL-002", cId: "70000000-0000-4000-8000-000000000992", custId: userId(102), provId: providerId(1), spId: servicePriceId(1), total: 16000000, status: "UNPAID" as InvoiceStatus },
+        { id: "83000000-0000-4000-8000-000000000995", num: "INV-SAGA-FAIL-SIGN-005", cId: "70000000-0000-4000-8000-000000000995", custId: userId(103), provId: providerId(1), spId: servicePriceId(1), total: 16000000, status: "UNPAID" as InvoiceStatus },
+        { id: "83000000-0000-4000-8000-000000000996", num: "INV-PEN-DEMO001", cId: contractId(6), custId: userId(106), provId: providerId(1), spId: servicePriceId(1), total: 400000, status: "UNPAID" as InvoiceStatus },
     ];
+    const sagaInvoiceInserts: any[] = [];
+    const sagaInvoiceItemInserts: any[] = [];
     for (let i = 0; i < sagaInvoices.length; i++) {
         const si = sagaInvoices[i];
-        await prisma.invoice.create({
-            data: {
-                id: si.id,
-                invoiceNumber: si.num,
-                contractId: si.cId,
-                customerId: si.custId,
-                providerId: providerId(1),
-                total: si.total,
-                status: si.status,
-                revision: 1,
-                createdAt: now,
-                updatedAt: now,
-            },
+        const linkedContract = contractMap.get(si.cId);
+        const resolvedCustId = linkedContract?.customerId || si.custId;
+        const resolvedProvId = linkedContract?.providerId || si.provId;
+        const resolvedPriceId = linkedContract?.services?.[0]?.servicePriceId || si.spId;
+
+        sagaInvoiceInserts.push({
+            id: si.id,
+            invoiceNumber: si.num,
+            contractId: si.cId,
+            customerId: resolvedCustId,
+            providerId: resolvedProvId,
+            total: si.total,
+            status: si.status,
+            revision: 1,
+            createdAt: now,
+            updatedAt: now,
         });
-        await prisma.invoiceItem.create({
-            data: {
-                id: invoiceItemId(invoiceItemCounter++),
-                invoiceId: si.id,
-                quantity: 1,
-                unit: si.num.startsWith("INV-PEN") ? "lần" : "tháng",
-                unitPrice: si.total,
-                amount: si.total,
-                createdAt: now,
-            },
+        sagaInvoiceItemInserts.push({
+            id: invoiceItemId(invoiceItemCounter++),
+            invoiceId: si.id,
+            servicePriceId: resolvedPriceId,
+            quantity: 1,
+            unit: si.num.startsWith("INV-PEN") ? "lần" : (si.num.includes("PREPAY") ? "kg" : "tháng"),
+            unitPrice: si.total,
+            amount: si.total,
+            createdAt: now,
         });
     }
+    await prisma.invoice.createMany({ data: sagaInvoiceInserts, skipDuplicates: true });
+    await prisma.invoiceItem.createMany({ data: sagaInvoiceItemInserts, skipDuplicates: true });
 
     await prisma.payment.createMany({
         data: [
@@ -1054,4 +1102,11 @@ main()
         console.error("❌ Lỗi seed Billing Service:", e);
         process.exit(1);
     })
-    .finally(() => prisma.$disconnect());
+    .finally(async () => {
+        await Promise.all([
+            prisma.$disconnect(),
+            contractPrisma.$disconnect(),
+            catalogPrisma.$disconnect(),
+            identityPrisma.$disconnect(),
+        ]);
+    });

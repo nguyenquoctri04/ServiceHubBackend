@@ -86,6 +86,10 @@ export class ProviderContractBffService {
 
   async getContracts(providerId: string, query: any) {
     const response = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.FIND }, { providerId, ...query });
+    if (Array.isArray(response)) {
+      const needsEnrich = response.some((c: any) => !c.customerName || c.customerName === 'Khách hàng');
+      return needsEnrich ? this.enrichContracts(providerId, response) : response;
+    }
     if (response?.data) {
       response.data = await this.enrichContracts(providerId, response.data);
     }
@@ -146,7 +150,7 @@ export class ProviderContractBffService {
     const rawCustomers = await this.proxy.send(
       this.contractClient,
       { cmd: ProviderContractPatterns.CUSTOMERS_FIND },
-      { providerId },
+      { providerId, query: { limit: 2000 } },
     ).catch((err) => {
       this.logger.error(`[getCustomers] Contract Service offline: ${err?.message || err}`);
       return [];

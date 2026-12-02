@@ -1,6 +1,12 @@
 import { PrismaClient, NotificationChannel, NotificationStatus, NotificationKind, NotificationTargetType, NotificationTemplateStatus } from "@prisma/client-notification";
+import { PrismaClient as ContractClient } from "@prisma/client-contract";
+import { PrismaClient as BillingClient } from "@prisma/client-billing";
+import { PrismaClient as IdentityClient } from "@prisma/client-identity";
 
 const prisma = new PrismaClient();
+const contractPrisma = new ContractClient();
+const billingPrisma = new BillingClient();
+const identityPrisma = new IdentityClient();
 const now = new Date();
 
 // Cross-service UUID generators (Đồng bộ chuẩn 100% với identity, catalog, contract, billing, audit)
@@ -147,6 +153,15 @@ const templatesData = [
 async function main() {
     console.log("--> Đang seed Notification Service...");
 
+    const [allContracts, allInvoices, allCases, allProviders] = await Promise.all([
+        contractPrisma.contract.findMany({ select: { id: true, customerId: true, providerId: true, roomId: true, status: true } }),
+        billingPrisma.invoice.findMany({ select: { id: true, customerId: true, providerId: true } }),
+        contractPrisma.violationCase.findMany({ select: { id: true, providerId: true, contract: { select: { customerId: true } } } }),
+        identityPrisma.provider.findMany({ select: { id: true, identityId: true } }),
+    ]);
+    const providerIdentityMap = new Map(allProviders.map((p) => [p.id, p.identityId]));
+    const activeHousingContracts = allContracts.filter((c) => c.status === "ACTIVE" && c.roomId);
+
     // 1. CLEAR DỮ LIỆU CŨ THEO ĐÚNG THỨ TỰ PHỤ THUỘC
     await prisma.inboxMessage.deleteMany();
     await prisma.notification.deleteMany();
@@ -167,8 +182,7 @@ async function main() {
         skipDuplicates: true,
     });
 
-    // 3. TẠO 600 THÔNG BÁO THỰC TẾ
-    // Phân bổ: Khách hàng (101-160), Nhà cung cấp (201-225), Quản trị viên (1-2)
+    // 3. TẠO 600 THÔNG BÁO THỰC TẾ (ĐỒNG BỘ CHỦ THỂ VỚI CONTRACT / INVOICE / VIOLATION)
     const notificationInserts = [];
     let notifCounter = 1;
 
@@ -176,20 +190,6 @@ async function main() {
         const notifDbId = notificationId(notifCounter++);
         const tplIdx = ((i - 1) % templatesData.length);
         const tpl = templatesData[tplIdx];
-
-        // Phân loại người nhận
-        let targetUserId: string;
-        if (i % 10 === 0) {
-            targetUserId = userId(1); // Admin
-        } else if (i % 3 === 0) {
-            // Nhà cung cấp (Provider identity: 201 -> 225)
-            const provNum = 201 + ((i % 25));
-            targetUserId = userId(provNum);
-        } else {
-            // Khách hàng (Customer identity: 101 -> 160)
-            const custNum = 101 + ((i % 60));
-            targetUserId = userId(custNum);
-        }
 
         // Trạng thái thông báo thực tế: 60% READ, 30% SENT, 8% PENDING, 2% FAILED
         let status: NotificationStatus = "READ";
@@ -203,18 +203,56 @@ async function main() {
         const deliveredAt = status !== "PENDING" ? new Date(pastDate.getTime() + 5000) : null;
         const readAt = status === "READ" ? new Date(pastDate.getTime() + 1800000) : null;
 
-        // Xác định loại thực thể liên kết (entityType & entityId)
+        // Xác định thực thể liên kết và người nhận đồng bộ 100%
+        let targetUserId: string;
         let entityType: string | null = null;
         let entityId: string | null = null;
-        if (tpl.code.includes("CONTRACT")) {
+
+        if ((tpl.code.includes("CONTRACT") || tpl.code === "TPL_DEPOSIT_REFUND_DUE" || tpl.code === "TPL_SERVICE_BOOKED") && allContracts.length > 0) {
+            const c = allContracts[(i - 1) % allContracts.length];
             entityType = "CONTRACT";
-            entityId = `70000000-0000-4000-8000-${String((i % 160) + 1).padStart(12, "0")}`;
-        } else if (tpl.code.includes("INVOICE") || tpl.code.includes("PAYMENT")) {
+            entityId = c.id;
+            if (i % 10 === 0) targetUserId = userId(1);
+            else if (i % 3 === 0) targetUserId = providerIdentityMap.get(c.providerId) || userId(201);
+            else targetUserId = c.customerId;
+        } else if ((tpl.code.includes("INVOICE") || tpl.code.includes("PAYMENT")) && allInvoices.length > 0) {
+            const inv = allInvoices[(i - 1) % allInvoices.length];
             entityType = "INVOICE";
-            entityId = `83000000-0000-4000-8000-${String((i % 200) + 1).padStart(12, "0")}`;
-        } else if (tpl.code.includes("VIOLATION")) {
+            entityId = inv.id;
+            if (i % 10 === 0) targetUserId = userId(1);
+            else if (i % 3 === 0) targetUserId = providerIdentityMap.get(inv.providerId) || userId(201);
+            else targetUserId = inv.customerId || userId(101);
+        } else if ((tpl.code.includes("VIOLATION") || tpl.code.includes("APPEAL")) && allCases.length > 0) {
+            const vc = allCases[(i - 1) % allCases.length];
             entityType = "VIOLATION_CASE";
-            entityId = `77000000-0000-4000-8000-${String((i % 24) + 1).padStart(12, "0")}`;
+            entityId = vc.id;
+            if (i % 10 === 0) targetUserId = userId(1);
+            else if (i % 3 === 0) targetUserId = providerIdentityMap.get(vc.providerId) || userId(201);
+            else targetUserId = vc.contract.customerId;
+        } else if (tpl.code.includes("METER") && activeHousingContracts.length > 0) {
+            const c = activeHousingContracts[(i - 1) % activeHousingContracts.length];
+            entityType = "CONTRACT";
+            entityId = c.id;
+            targetUserId = (i % 3 === 0) ? (providerIdentityMap.get(c.providerId) || userId(201)) : c.customerId;
+        } else if (tpl.code.includes("COMPLIANCE")) {
+            const prov = allProviders[(i - 1) % Math.max(allProviders.length, 1)];
+            entityType = "COMPLIANCE";
+            entityId = prov?.id || null;
+            targetUserId = prov?.identityId || userId(201);
+        } else if (tpl.code === "TPL_INTEGRITY_TAMPER") {
+            entityType = "CONTRACT";
+            entityId = "70000000-0000-4000-8000-000000000181";
+            targetUserId = (i % 2 === 0) ? userId(1) : userId(201);
+        } else if (tpl.code === "TPL_PII_PURGED") {
+            entityType = "CONTRACT";
+            entityId = "70000000-0000-4000-8000-000000000179";
+            targetUserId = (i % 2 === 0) ? userId(1) : userId(203);
+        } else if (i % 10 === 0) {
+            targetUserId = userId(1);
+        } else if (i % 3 === 0) {
+            targetUserId = userId(201 + (i % 25));
+        } else {
+            targetUserId = userId(101 + (i % 60));
         }
 
         notificationInserts.push({
@@ -347,4 +385,11 @@ main()
         console.error("❌ Lỗi seed Notification Service:", e);
         process.exit(1);
     })
-    .finally(() => prisma.$disconnect());
+    .finally(async () => {
+        await Promise.all([
+            prisma.$disconnect(),
+            contractPrisma.$disconnect(),
+            billingPrisma.$disconnect(),
+            identityPrisma.$disconnect(),
+        ]);
+    });

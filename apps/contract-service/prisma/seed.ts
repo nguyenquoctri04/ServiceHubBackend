@@ -1069,9 +1069,9 @@ async function main() {
             let status: "DRAFT" | "PENDING_SIGNATURE" | "PENDING_PAYMENT" | "ACTIVE" | "EXPIRED" | "TERMINATED" = "ACTIVE";
             let requireSignature = true;
             let contractCode = `HD-2026-${String(currentContractNum).padStart(4, "0")}`;
-            let signedAt: Date | null = new Date("2026-01-05T10:00:00Z");
-            let startDate = new Date("2026-01-01");
-            let endDate: Date | null = new Date("2026-12-31");
+            let signedAt: Date | null = new Date(now.getFullYear(), now.getMonth() - 5, 2, 10, 0, 0);
+            let startDate = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+            let endDate: Date | null = new Date(now.getFullYear(), now.getMonth() + 7, 0);
 
             if (cIdx === 1) {
                 status = "DRAFT";
@@ -1097,9 +1097,9 @@ async function main() {
                 endDate = new Date(now.getFullYear() + 1, now.getMonth(), 1);
             } else if (cIdx === 5) {
                 status = "ACTIVE";
-                signedAt = new Date(now.getTime() - 2 * 3600000); // Khách ký 2 giờ trước
-                startDate = new Date(now.getFullYear(), now.getMonth(), 1);
-                endDate = new Date(now.getFullYear() + 1, now.getMonth(), 1);
+                signedAt = new Date(now.getFullYear(), now.getMonth() - 5, 2, 9, 0, 0);
+                startDate = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+                endDate = new Date(now.getFullYear(), now.getMonth() + 7, 0);
             } else if (cIdx === 6) {
                 // Hợp đồng Căn hộ sắp hết hạn trong 4 ngày tới (Kịch bản vàng cho AI Copilot)
                 status = "ACTIVE";
@@ -1116,8 +1116,8 @@ async function main() {
                 status = "ACTIVE";
                 requireSignature = false;
                 signedAt = null; // Không cần ký
-                startDate = new Date(now.getFullYear(), now.getMonth() - 2, 1);
-                endDate = new Date(now.getFullYear() + 1, now.getMonth() - 2, 0);
+                startDate = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+                endDate = new Date(now.getFullYear(), now.getMonth() + 7, 0);
             } else if (cIdx === 11) {
                 status = "EXPIRED";
                 startDate = new Date("2024-01-01");
@@ -1226,45 +1226,50 @@ async function main() {
 
         let status: "DRAFT" | "PENDING_SIGNATURE" | "PENDING_PAYMENT" | "ACTIVE" | "CANCELLED" = "ACTIVE";
         let contractCode = `HD-DV-${String(currentContractNum).padStart(4, "0")}`;
-        let startDate = new Date("2026-01-10");
-        let endDate: Date | null = new Date("2026-07-10");
-        let signedAt: Date | null = new Date("2026-01-11T09:30:00Z");
+        let startDate = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+        let endDate: Date | null = new Date(now.getFullYear(), now.getMonth() + 6, 0);
+        let signedAt: Date | null = new Date(now.getFullYear(), now.getMonth() - 5, 2, 9, 30, 0);
 
         if (pNum === 26) {
             const vhStep = Math.floor(extIdx / 16); // 1, 2, 3
             if (vhStep === 1) {
                 // Hợp đồng 136: Sắp hết hạn trong 5 ngày (để kích hoạt Action Intent gia hạn hợp đồng)
                 status = "ACTIVE";
-                startDate = new Date(now.getFullYear(), now.getMonth() - 6, 1);
+                startDate = new Date(now.getFullYear(), now.getMonth() - 5, 1);
                 endDate = new Date(now.getTime() + 5 * 86400000);
-                signedAt = new Date(now.getFullYear(), now.getMonth() - 6, 1);
+                signedAt = new Date(now.getFullYear(), now.getMonth() - 5, 2);
             } else if (vhStep === 2) {
                 // Hợp đồng 152: Đang hiệu lực, còn 9 tháng
                 status = "ACTIVE";
-                startDate = new Date(now.getFullYear(), now.getMonth() - 3, 10);
+                startDate = new Date(now.getFullYear(), now.getMonth() - 5, 1);
                 endDate = new Date(now.getFullYear(), now.getMonth() + 9, 10);
-                signedAt = new Date(now.getFullYear(), now.getMonth() - 3, 10);
+                signedAt = new Date(now.getFullYear(), now.getMonth() - 5, 2);
             } else {
                 // Hợp đồng 168: Yêu cầu mới chờ khách xác nhận và ký số
                 status = "PENDING_SIGNATURE";
                 startDate = new Date(now.getTime() - 5 * 3600000);
+                endDate = new Date(now.getFullYear(), now.getMonth() + 6, 0);
                 signedAt = null;
                 contractCode = `YCDV-${String(currentContractNum).padStart(4, "0")}`;
             }
         } else if (extIdx <= 5) {
             status = "DRAFT";
             contractCode = `YCDV-${String(currentContractNum).padStart(4, "0")}`;
+            startDate = new Date(now.getTime() - 12 * 3600000);
             signedAt = null;
         } else if (extIdx <= 8) {
             status = "PENDING_SIGNATURE";
+            startDate = new Date(now.getTime() - 24 * 3600000);
             signedAt = null;
         } else if (extIdx <= 10) {
             status = "PENDING_PAYMENT";
-            signedAt = new Date("2026-01-11T09:30:00Z");
+            startDate = new Date(now.getTime() - 6 * 3600000);
+            signedAt = new Date(now.getTime() - 5 * 3600000);
         } else if (extIdx > 35) {
             status = "CANCELLED";
             signedAt = null;
-            endDate = new Date("2026-01-15");
+            startDate = new Date(now.getFullYear(), now.getMonth() - 6, 1);
+            endDate = new Date(now.getFullYear(), now.getMonth() - 5, 15);
         }
 
         const extDeposit = extIdx % 4 === 0 ? 500000 : 0;
@@ -1321,9 +1326,11 @@ async function main() {
         }
 
         if (status === "ACTIVE") {
-            for (let m = 0; m < 6; m++) {
-                const pStart = new Date(2026, m, 1);
-                const pEnd = new Date(2026, m + 1, 0);
+            for (let m = 0; m < 12; m++) {
+                const startYear = startDate.getFullYear();
+                const startMonth = startDate.getMonth() + m;
+                const pStart = new Date(startYear, startMonth, 1);
+                const pEnd = new Date(startYear, startMonth + 1, 0);
                 billingPeriodInserts.push({
                     id: periodId((currentContractNum - 1) * 12 + m + 1),
                     contractId: cId,
@@ -1336,6 +1343,71 @@ async function main() {
         }
 
         contractCounter++;
+    }
+
+    // --- B.2 BỔ SUNG 6 HỢP ĐỒNG ACTIVE CHO PROVIDER 26 (support@vinhomes.vn - EXTERNAL_SERVICE) ---
+    // Để mỗi khách hàng có hợp đồng riêng, toàn vẹn với hóa đơn 6 tháng của Provider 26
+    const p26ExtraContracts = [
+        { num: 183, custNum: 101, pId: 56 },
+        { num: 184, custNum: 102, pId: 55 },
+        { num: 185, custNum: 103, pId: 57 },
+        { num: 186, custNum: 104, pId: 56 },
+        { num: 187, custNum: 105, pId: 56 },
+        { num: 188, custNum: 106, pId: 55 },
+    ];
+    for (const extra of p26ExtraContracts) {
+        const cId = contract(extra.num);
+        const startDate = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+        const endDate = new Date(now.getFullYear(), now.getMonth() + 7, 0);
+        const signedAt = new Date(now.getFullYear(), now.getMonth() - 5, 2, 9, 30, 0);
+        contractInserts.push({
+            id: cId,
+            contractNumber: `HD-DV-${String(extra.num).padStart(4, "0")}`,
+            providerId: providerId(26),
+            roomId: null,
+            customerId: userId(extra.custNum),
+            startDate,
+            endDate,
+            status: "ACTIVE" as const,
+            requireSignature: true,
+            signedAt,
+            depositAmount: 0 as any,
+            termsParameters: {
+                silentAcceptanceHours: 48,
+                warrantyPeriodMonths: 3,
+                cancellationFreeHours: 2,
+                lateCancellationFee: 50000,
+            },
+            createdAt: startDate,
+            updatedAt: signedAt,
+        });
+        contractServiceInserts.push({
+            id: contractService(cServiceCounter++),
+            contractId: cId,
+            servicePriceId: priceId(extra.pId),
+            quantity: "1.00" as any,
+            createdAt: startDate,
+        });
+        for (let t = 1; t <= 12; t++) {
+            contractTermInserts.push({
+                id: contractTermId(cTermCounter++),
+                contractId: cId,
+                termId: termId(t),
+                createdAt: startDate,
+            });
+        }
+        for (let m = 0; m < 12; m++) {
+            const pStart = new Date(startDate.getFullYear(), startDate.getMonth() + m, 1);
+            const pEnd = new Date(startDate.getFullYear(), startDate.getMonth() + m + 1, 0);
+            billingPeriodInserts.push({
+                id: periodId((extra.num - 1) * 12 + m + 1),
+                contractId: cId,
+                periodStart: pStart,
+                periodEnd: pEnd,
+                createdAt: pStart,
+                updatedAt: pStart,
+            });
+        }
     }
 
     // Insert Contracts theo chunks
@@ -1406,17 +1478,20 @@ async function main() {
         skipDuplicates: true,
     });
 
-    const caseInserts = [];
-    const evidenceInserts = [];
-    const actionInserts = [];
-    const restrictionInserts = [];
-    const appealInserts = [];
+    const caseInserts: any[] = [];
+    const autoViolationTriggerExecutions: any[] = [];
+    const evidenceInserts: any[] = [];
+    const actionInserts: any[] = [];
+    const restrictionInserts: any[] = [];
+    const appealInserts: any[] = [];
 
     let caseCounter = 1;
     let evidenceCounter = 1;
     let actionCounter = 1;
     let restCounter = 1;
     let appealCounter = 1;
+
+    const contractByIdMap = new Map(contractInserts.map((item) => [item.id, item]));
 
     // Tạo 24 vụ vi phạm thực tế gắn với các hợp đồng đang có hiệu lực (ACTIVE)
     for (let c = 1; c <= 24; c++) {
@@ -1428,28 +1503,56 @@ async function main() {
         const activeOffset = 5 + ((c - 1) % 6); // 5, 6, 7, 8, 9, 10
         const relatedContractNum = pBlock * 12 + activeOffset;
         const relatedContractId = contract(relatedContractNum);
+        const targetContract = contractByIdMap.get(relatedContractId)!;
+        const actualCustId = targetContract.customerId;
         const actualPNum = pBlock + 1;
         const servId = serviceId((actualPNum - 1) * 3 + 1);
         const pNum = actualPNum;
-        const provId = providerId(pNum);
+        const provId = targetContract.providerId;
+        const provIdentityId = userId(200 + pNum);
 
-        // Phân định chuẩn xác chủ thể báo cáo (reportedBy):
+        // CHỈ máy tự sinh (isAutoGenerated: true) cho Rule 1 (Nợ cước) và Rule 6 (Hủy lịch hẹn sát giờ < 2h)
+        // Các vi phạm hành vi thực tế (ồn ào lúc 23h, ở ghép, hỏng thiết bị, tự ý cắt điện) BẮT BUỘC isAutoGenerated: false
+        const isAuto = (ruleIdx === 1 || (ruleIdx === 6 && c % 2 === 0));
+        const caseOccurredAt = isAuto ? new Date(Date.now() - (c * 86400000)) : new Date(Date.now() - (c * 86400000 * 2));
+
+        // Phân định chuẩn xác chủ thể báo cáo (reportedBy) khớp với hợp đồng:
         // Rule 1 (Nợ cước): Hệ thống phát hiện tự động
-        // Rule 2 (Ồn ào sau 22h đêm): Cư dân lân cận hoặc bảo vệ tòa nhà lập biên bản
+        // Rule 2 (Ồn ào sau 22h đêm): Ban quản lý tòa nhà / bảo vệ lập biên bản
         // Rule 3 (Ở ghép trái phép): Quản lý tòa nhà / Provider phát hiện
-        // Rule 4, 5 (Provider vi phạm thiết bị / tự ý cắt điện): Khách hàng thuê phòng báo cáo
-        // Rule 6 (Hủy lịch đột xuất): Tự động hệ thống hoặc khách hàng/provider
+        // Rule 4, 5 (Provider vi phạm thiết bị / tự ý cắt điện): Khách hàng của chính hợp đồng báo cáo
+        // Rule 6 (Hủy lịch đột xuất): Tự động hệ thống hoặc khách hàng của chính hợp đồng
         let repBy = userId(1);
         if (ruleIdx === 1) {
-            repBy = userId(1); // Robot hệ thống / Admin
-        } else if (ruleIdx === 2) {
-            repBy = userId(101 + ((c * 3) % 40)); // Cư dân cùng tầng hoặc bảo vệ
-        } else if (ruleIdx === 3) {
-            repBy = userId(201 + (pNum - 1)); // Quản lý tòa nhà (Provider)
+            repBy = userId(1);
+        } else if (ruleIdx === 2 || ruleIdx === 3) {
+            repBy = provIdentityId;
         } else if (ruleIdx === 4 || ruleIdx === 5) {
-            repBy = userId(101 + c); // Khách hàng thuê phòng tố cáo Provider
+            repBy = actualCustId;
         } else {
-            repBy = (c % 2 === 0) ? userId(1) : userId(101 + c);
+            repBy = isAuto ? userId(1) : actualCustId;
+        }
+
+        // Tạo bản ghi TriggerExecution khớp đúng hợp đồng và rule nếu là vi phạm tự sinh
+        let linkedExecId: string | null = null;
+        if (isAuto) {
+            linkedExecId = triggerExecutionId(500 + c);
+            const trigCode = ruleIdx === 1 ? "TRIG_PAYMENT_CRITICAL" : "TRIG_LATE_CANCELLATION";
+            const trigVerId = triggerMap.get(trigCode) || triggerVersionId(17);
+            autoViolationTriggerExecutions.push({
+                id: linkedExecId,
+                triggerVersionId: trigVerId,
+                contractId: relatedContractId,
+                executionKey: `${trigCode}_${relatedContractId}_CASE_${c}`,
+                idempotencyKey: `IDEMP_${trigCode}_${relatedContractId}_CASE_${c}`,
+                status: "SUCCEEDED" as const,
+                inputSnapshot: { contractId: relatedContractId, violationCaseId: caseDbId, ruleIdx },
+                resultPayload: { autoViolationCreated: true, violationCaseId: caseDbId },
+                attemptCount: 1,
+                executedAt: caseOccurredAt,
+                createdAt: caseOccurredAt,
+                updatedAt: caseOccurredAt,
+            });
         }
 
         // Đủ 4 trạng thái: REPORTED, RESOLVED, REJECTED, CANCELLED
@@ -1469,11 +1572,6 @@ async function main() {
         };
         const caseDesc = caseDescriptions[ruleIdx] || `Ghi nhận vụ việc vi phạm số ${c}: Vi phạm điều khoản hợp đồng và quy chuẩn an toàn lưu trú.`;
 
-        // CHỈ máy tự sinh (isAutoGenerated: true) cho Rule 1 (Nợ cước) và Rule 6 (Hủy lịch hẹn sát giờ < 2h)
-        // Các vi phạm hành vi thực tế (ồn ào lúc 23h, ở ghép, hỏng thiết bị, tự ý cắt điện) BẮT BUỘC isAutoGenerated: false
-        const isAuto = (ruleIdx === 1 || (ruleIdx === 6 && c % 2 === 0));
-        const caseOccurredAt = isAuto ? new Date(Date.now() - (c * 86400000)) : new Date(Date.now() - (c * 86400000 * 2));
-
         caseInserts.push({
             id: caseDbId,
             violationRuleId: ruleDbId,
@@ -1484,7 +1582,7 @@ async function main() {
             status: caseStatus,
             description: caseDesc,
             isAutoGenerated: isAuto,
-            triggerExecutionId: isAuto ? triggerExecutionId(c) : null,
+            triggerExecutionId: linkedExecId,
             occurredAt: caseOccurredAt,
             createdAt: now,
             updatedAt: now,
@@ -1517,8 +1615,11 @@ async function main() {
         // Biện pháp xử lý kỷ luật nếu RESOLVED
         if (caseStatus === "RESOLVED") {
             const actDbId = actionId(actionCounter++);
-            const actionTypes: Array<"WARNING" | "FINE" | "RESTRICT" | "REQUEST_CORRECTION"> = ["WARNING", "FINE", "RESTRICT", "REQUEST_CORRECTION"];
-            const chosenAction = actionTypes[c % 4];
+            const isCustomerViolator = isAuto || ruleIdx === 1 || ruleIdx === 2 || ruleIdx === 3;
+            const actionTypes: Array<"WARNING" | "FINE" | "RESTRICT" | "REQUEST_CORRECTION"> = isCustomerViolator
+                ? ["WARNING", "FINE", "RESTRICT", "REQUEST_CORRECTION"]
+                : ["WARNING", "FINE", "REQUEST_CORRECTION"];
+            const chosenAction = actionTypes[c % actionTypes.length];
 
             const actionReasons: Record<string, string> = {
                 WARNING: `Đã xác minh chứng cứ thực tế. Ban hành văn bản cảnh cáo và yêu cầu chấm dứt ngay hành vi vi phạm nội quy.`,
@@ -1537,13 +1638,13 @@ async function main() {
                 createdAt: now,
             });
 
-            // Nếu chế tài là RESTRICT -> Tạo Restriction
-            if (chosenAction === "RESTRICT") {
+            // Nếu chế tài là RESTRICT và bên vi phạm là Khách hàng -> Tạo Restriction khớp đúng customerId của hợp đồng
+            if (chosenAction === "RESTRICT" && isCustomerViolator) {
                 restrictionInserts.push({
                     id: restrictionId(restCounter++),
                     violationActionId: actDbId,
                     providerId: provId,
-                    customerId: userId(101 + c),
+                    customerId: actualCustId,
                     serviceId: null,
                     scopeType: "PLATFORM" as const,
                     reason: "Tạm khóa quyền tạo hợp đồng mới trong 14 ngày do vi phạm nội quy lưu trú.",
@@ -1556,7 +1657,7 @@ async function main() {
                 });
             }
 
-            // Tạo Khiếu nại (Appeal) cho các vụ đã xử phạt
+            // Tạo Khiếu nại (Appeal) cho các vụ đã xử phạt — appellantId khớp đúng bên bị xử phạt trên hợp đồng
             if (c % 2 === 0) {
                 const appealStatuses: Array<"PENDING" | "APPROVED" | "REJECTED"> = ["PENDING", "APPROVED", "REJECTED"];
                 const appStatus = appealStatuses[(c / 2) % 3];
@@ -1564,7 +1665,7 @@ async function main() {
                 appealInserts.push({
                     id: appealId(appealCounter++),
                     violationCaseId: caseDbId,
-                    appellantId: userId(101 + c),
+                    appellantId: isCustomerViolator ? actualCustId : provIdentityId,
                     reviewedBy: appStatus !== "PENDING" ? userId(1) : null,
                     reason: "Tôi đã khắc phục hoàn toàn sự cố, thực hiện đầy đủ nghĩa vụ bồi thường và kính đề nghị Hội đồng giảm nhẹ mức chế tài xử lý.",
                     status: appStatus,
@@ -1582,6 +1683,8 @@ async function main() {
     // Thêm 2 vụ khiếu nại SLA / vi phạm dịch vụ cho Provider 26 (Dịch vụ Tiện ích Cư dân Vinhomes)
     const p26ContractExpiring = contract(136); // HD-DV-0136 (hết hạn trong 5 ngày)
     const p26ContractActive = contract(152); // HD-DV-0152 (đang hiệu lực)
+    const p26ExpiringCust = contractByIdMap.get(p26ContractExpiring)!.customerId;
+    const p26ActiveCust = contractByIdMap.get(p26ContractActive)!.customerId;
 
     // Vụ 25: Rule 6 (Hủy lịch đột xuất / Vi phạm thời hạn cung cấp dịch vụ) trên hợp đồng HD-DV-0136
     const case25Id = violationCaseId(25);
@@ -1590,7 +1693,7 @@ async function main() {
         violationRuleId: violationRuleId(6),
         contractId: p26ContractExpiring,
         providerId: providerId(26),
-        reportedBy: userId(105),
+        reportedBy: p26ExpiringCust,
         serviceId: serviceId(56),
         status: "REPORTED" as const,
         description: "Khách hàng phản ánh: Nhân viên vệ sinh tự ý hủy lịch dọn dẹp định kỳ trước giờ hẹn 35 phút vào sáng Chủ Nhật khiến gia đình không kịp chuẩn bị tiếp khách. Căn cứ cam kết SLA và Điều 520 Bộ luật Dân sự 2015. Đề nghị Provider giải trình, xin lỗi và xếp lịch dọn bù miễn phí.",
@@ -1613,7 +1716,7 @@ async function main() {
         violationRuleId: violationRuleId(4),
         contractId: p26ContractActive,
         providerId: providerId(26),
-        reportedBy: userId(108),
+        reportedBy: p26ActiveCust,
         serviceId: serviceId(56),
         status: "REPORTED" as const,
         description: "Biên bản sự cố thi công: Nhân viên giặt rèm làm nứt gãy phụ kiện thanh treo rèm thông minh phòng khách. Khách hàng đã lập biên bản tại chỗ yêu cầu đơn vị dịch vụ chịu chi phí thay mới phụ kiện chính hãng.",
@@ -1629,6 +1732,81 @@ async function main() {
         fileUrl: "https://images.unsplash.com/photo-1621905251189-08b45d6a269e?w=800",
     });
 
+    // Vụ 28: Liên kết với LegalHold RELEASED trên contract(12) (Provider 1)
+    const c12 = contractByIdMap.get(contract(12))!;
+    caseInserts.push({
+        id: violationCaseId(28),
+        violationRuleId: violationRuleId(2),
+        contractId: c12.id,
+        providerId: c12.providerId,
+        reportedBy: userId(201),
+        serviceId: serviceId(1),
+        status: "RESOLVED" as const,
+        description: "Tranh chấp hoàn trả hiện trạng khi thanh lý hợp đồng HD-2026-0012 (đã hòa giải xong).",
+        isAutoGenerated: false,
+        triggerExecutionId: null,
+        occurredAt: new Date(Date.now() - 120 * 86400000),
+        createdAt: now,
+        updatedAt: now,
+    });
+
+    // Vụ 29: Liên kết với Restriction hết hạn (restrictionId(900)) trên contract(11) (Provider 1)
+    const c11 = contractByIdMap.get(contract(11))!;
+    caseInserts.push({
+        id: violationCaseId(29),
+        violationRuleId: violationRuleId(2),
+        contractId: c11.id,
+        providerId: c11.providerId,
+        reportedBy: userId(201),
+        serviceId: serviceId(1),
+        status: "RESOLVED" as const,
+        description: "Vi phạm nội quy khu căn hộ trên hợp đồng HD-2026-0011 (đã xử phạt tạm khóa 14 ngày và đã hết hạn).",
+        isAutoGenerated: false,
+        triggerExecutionId: null,
+        occurredAt: new Date(Date.now() - 16 * 86400000),
+        createdAt: now,
+        updatedAt: now,
+    });
+    actionInserts.push({
+        id: actionId(900),
+        violationCaseId: violationCaseId(29),
+        performedBy: userId(1),
+        actionType: "RESTRICT" as const,
+        reason: "Tạm khóa 14 ngày do vi phạm nội quy khu dân cư.",
+        amount: null,
+        createdAt: new Date(Date.now() - 16 * 86400000),
+    });
+
+    // Vụ 30: Liên kết với hóa đơn phạt INV-PEN-DEMO001 (400,000đ) trên contract(6)
+    const c6 = contractByIdMap.get(contract(6))!;
+    caseInserts.push({
+        id: violationCaseId(30),
+        violationRuleId: violationRuleId(1),
+        contractId: c6.id,
+        providerId: c6.providerId,
+        reportedBy: userId(1),
+        serviceId: serviceId(1),
+        status: "RESOLVED" as const,
+        description: "Phạt vi phạm chậm thanh toán kỳ trước trên hợp đồng HD-2026-0006 (khớp hóa đơn phạt INV-PEN-DEMO001).",
+        isAutoGenerated: false,
+        triggerExecutionId: null,
+        occurredAt: new Date(Date.now() - 5 * 86400000),
+        createdAt: now,
+        updatedAt: now,
+    });
+    actionInserts.push({
+        id: actionId(901),
+        violationCaseId: violationCaseId(30),
+        performedBy: userId(1),
+        actionType: "FINE" as const,
+        reason: "Áp dụng khoản phạt 400.000 VNĐ tuân thủ trần 8% theo Điều 301 Luật Thương mại 2005.",
+        amount: "400000.00" as any,
+        createdAt: new Date(Date.now() - 5 * 86400000),
+    });
+
+    if (autoViolationTriggerExecutions.length > 0) {
+        await prisma.triggerExecution.createMany({ data: autoViolationTriggerExecutions, skipDuplicates: true });
+    }
     await prisma.violationCase.createMany({ data: caseInserts, skipDuplicates: true });
     await prisma.violationEvidence.createMany({ data: evidenceInserts, skipDuplicates: true });
     await prisma.violationAction.createMany({ data: actionInserts, skipDuplicates: true });
@@ -1679,88 +1857,132 @@ async function main() {
         // 182: Phương án A TRIG_INTEGRITY_TAMPER (Hash file lệch Revision hash để daily scanner phát hiện live)
         { num: 182, code: "HD-TAMPER-LIVE-182", providerNum: 1, custNum: 111, roomNum: 39, status: "ACTIVE" as const, requireSig: true, start: monthsAgo(2), end: new Date(now.getTime() + 300 * daysMs), signedAt: monthsAgo(2), paused: false, deposit: 6000000, updatedAt: now, fileNum: 182, tamperFile: true },
         // Saga kịch bản từ tooling/seed-saga.ts (991, 992, 995) — signedAt = null trên PENDING_PAYMENT để cron 2h không tự hủy trước khi test tay
-        { num: 991, code: "HD-SAGA-ACTIVATE-001", providerNum: 1, custNum: 101, roomNum: 31, status: "PENDING_PAYMENT" as const, requireSig: false, start: new Date("2026-02-01"), end: new Date("2027-01-31"), signedAt: null, paused: false, deposit: 0, updatedAt: now, fileNum: null },
-        { num: 992, code: "HD-SAGA-CANCEL-002", providerNum: 1, custNum: 102, roomNum: 32, status: "PENDING_SIGNATURE" as const, requireSig: false, start: new Date("2026-03-01"), end: new Date("2027-02-28"), signedAt: null, paused: false, deposit: 0, updatedAt: now, fileNum: null },
-        { num: 995, code: "HD-SAGA-FAIL-SIGN-005", providerNum: 1, custNum: 103, roomNum: 33, status: "PENDING_PAYMENT" as const, requireSig: true, start: new Date("2026-03-01"), end: new Date("2027-02-28"), signedAt: null, paused: false, deposit: 0, updatedAt: now, fileNum: null },
+        { num: 991, code: "HD-SAGA-ACTIVATE-001", providerNum: 1, custNum: 101, roomNum: 31, status: "PENDING_PAYMENT" as const, requireSig: false, start: new Date("2026-02-01"), end: new Date("2027-01-31"), signedAt: null, paused: false, deposit: 0, createdAt: now, updatedAt: now, fileNum: null },
+        { num: 992, code: "HD-SAGA-CANCEL-002", providerNum: 1, custNum: 102, roomNum: 32, status: "PENDING_SIGNATURE" as const, requireSig: false, start: new Date("2026-03-01"), end: new Date("2027-02-28"), signedAt: null, paused: false, deposit: 0, createdAt: now, updatedAt: now, fileNum: null },
+        { num: 995, code: "HD-SAGA-FAIL-SIGN-005", providerNum: 1, custNum: 103, roomNum: 33, status: "PENDING_PAYMENT" as const, requireSig: true, start: new Date("2026-03-01"), end: new Date("2027-02-28"), signedAt: null, paused: false, deposit: 0, createdAt: now, updatedAt: now, fileNum: null },
     ];
+
+    const scContractInserts: any[] = [];
+    const scServiceInserts: any[] = [];
+    const scTermInserts: any[] = [];
+    const scPeriodInserts: any[] = [];
+    const scFileInserts: any[] = [];
+    const scRevisionInserts: any[] = [];
 
     for (const sc of scenarioContracts) {
         const cId = contract(sc.num);
-        await prisma.contract.upsert({
-            where: { id: cId },
-            update: {},
-            create: {
-                id: cId,
-                contractNumber: sc.code,
-                providerId: providerId(sc.providerNum),
-                roomId: sc.roomNum ? roomId(sc.roomNum) : null,
-                customerId: userId(sc.custNum),
-                startDate: sc.start,
-                endDate: sc.end,
-                status: sc.status,
-                requireSignature: sc.requireSig,
-                signedAt: sc.signedAt,
-                isExecutionPaused: sc.paused,
-                depositAmount: sc.deposit as any,
-                termsParameters: {
-                    depositRefundDays: 15,
-                    meterBillingDay: 25,
-                    paymentDueDays: 5,
-                    curePeriodDays: 10,
-                    silentAcceptanceHours: 48,
-                },
-                revision: 1,
-                createdAt: sc.start,
-                updatedAt: sc.updatedAt,
+        const resolvedServicePriceId = sc.roomNum ? priceId(((sc.providerNum - 1) * 3) + 1) : priceId(sc.providerNum === 12 ? 33 : 31);
+
+        scContractInserts.push({
+            id: cId,
+            contractNumber: sc.code,
+            providerId: providerId(sc.providerNum),
+            roomId: sc.roomNum ? roomId(sc.roomNum) : null,
+            customerId: userId(sc.custNum),
+            startDate: sc.start,
+            endDate: sc.end,
+            status: sc.status,
+            requireSignature: sc.requireSig,
+            signedAt: sc.signedAt,
+            isExecutionPaused: sc.paused,
+            depositAmount: sc.deposit as any,
+            termsParameters: {
+                depositRefundDays: 15,
+                meterBillingDay: 25,
+                paymentDueDays: 5,
+                curePeriodDays: 10,
+                silentAcceptanceHours: 48,
             },
+            revision: 1,
+            createdAt: (sc as any).createdAt ?? sc.start,
+            updatedAt: sc.updatedAt,
         });
 
-        await prisma.contractService.upsert({
-            where: { id: contractService(sc.num * 10) },
-            update: {},
-            create: {
-                id: contractService(sc.num * 10),
-                contractId: cId,
-                servicePriceId: sc.roomNum ? priceId(((sc.providerNum - 1) * 3) + 1) : priceId(31),
-                quantity: "1.00" as any,
-                createdAt: sc.start,
-            },
+        scServiceInserts.push({
+            id: contractService(sc.num * 10),
+            contractId: cId,
+            servicePriceId: resolvedServicePriceId,
+            quantity: "1.00" as any,
+            createdAt: sc.start,
         });
+
+        for (let t = 1; t <= 12; t++) {
+            scTermInserts.push({
+                id: contractTermId(cTermCounter++),
+                contractId: cId,
+                termId: termId(t),
+                createdAt: sc.start,
+            });
+        }
+
+        if (sc.status === "ACTIVE" || sc.status === "EXPIRED" || sc.status === "TERMINATED") {
+            for (let m = 0; m < 12; m++) {
+                const pStart = new Date(sc.start.getFullYear(), sc.start.getMonth() + m, 1);
+                const pEnd = new Date(sc.start.getFullYear(), sc.start.getMonth() + m + 1, 0);
+                scPeriodInserts.push({
+                    id: periodId((sc.num - 1) * 12 + m + 1),
+                    contractId: cId,
+                    periodStart: pStart,
+                    periodEnd: pEnd,
+                    createdAt: pStart,
+                    updatedAt: pStart,
+                });
+            }
+        }
 
         if (sc.fileNum) {
             const expectedHash = sha256(`HASH-${cId}`);
             const actualHash = (sc as any).tamperFile ? sha256(`TAMPERED-FILE-${cId}`) : expectedHash;
-            await prisma.contractFile.upsert({
-                where: { id: fileId(sc.fileNum) },
-                update: {},
-                create: {
-                    id: fileId(sc.fileNum),
-                    contractId: cId,
-                    // Dùng domain .local để reconcileBrokenContractFiles() lúc startup không tự động render đè làm mất mẫu tamper
-                    pdfUrl: `https://cdn.servicehub.local/seed-contracts/${sc.code}.pdf`,
-                    hashContract: actualHash,
-                },
+            scFileInserts.push({
+                id: fileId(sc.fileNum),
+                contractId: cId,
+                // Dùng domain .local để reconcileBrokenContractFiles() lúc startup không tự động render đè làm mất mẫu tamper
+                pdfUrl: `https://cdn.servicehub.local/seed-contracts/${sc.code}.pdf`,
+                hashContract: actualHash,
             });
 
             if (sc.status === "ACTIVE" || sc.status === "EXPIRED" || sc.status === "TERMINATED") {
-                await prisma.contractRevision.upsert({
-                    where: { id: contractRevisionId(sc.fileNum) },
-                    update: {},
-                    create: {
-                        id: contractRevisionId(sc.fileNum),
-                        contractId: cId,
-                        revisionNumber: 1,
-                        renderedPdfHash: expectedHash,
-                        signedPdfUrl: `https://storage.servicehub.vn/contracts/${sc.code}-signed.pdf`,
-                        termsSnapshot: { depositAmount: sc.deposit, terms: activeTerms },
-                        triggersSnapshot: { triggers: ["TRIG_CONTRACT_ACTIVATE", "TRIG_INTEGRITY_TAMPER", "TRIG_PII_RETENTION_PURGE"] },
-                        signedAt: sc.signedAt || sc.start,
-                        createdAt: sc.start,
-                    },
+                scRevisionInserts.push({
+                    id: contractRevisionId(sc.fileNum),
+                    contractId: cId,
+                    revisionNumber: 1,
+                    renderedPdfHash: expectedHash,
+                    signedPdfUrl: `https://storage.servicehub.vn/contracts/${sc.code}-signed.pdf`,
+                    termsSnapshot: { depositAmount: sc.deposit, terms: activeTerms },
+                    triggersSnapshot: { triggers: ["TRIG_CONTRACT_ACTIVATE", "TRIG_INTEGRITY_TAMPER", "TRIG_PII_RETENTION_PURGE"] },
+                    signedAt: sc.signedAt || sc.start,
+                    createdAt: sc.start,
                 });
             }
         }
     }
+
+    await prisma.contract.createMany({ data: scContractInserts, skipDuplicates: true });
+    await Promise.all([
+        prisma.contractService.createMany({ data: scServiceInserts, skipDuplicates: true }),
+        prisma.contractTerm.createMany({ data: scTermInserts, skipDuplicates: true }),
+        prisma.billingPeriod.createMany({ data: scPeriodInserts, skipDuplicates: true }),
+        scFileInserts.length > 0 ? prisma.contractFile.createMany({ data: scFileInserts, skipDuplicates: true }) : Promise.resolve(),
+        scRevisionInserts.length > 0 ? prisma.contractRevision.createMany({ data: scRevisionInserts, skipDuplicates: true }) : Promise.resolve(),
+    ]);
+
+    // Vụ 27: Liên kết với LegalHold ACTIVE trên contract(180) (Provider 4, customer userId(109))
+    await prisma.violationCase.create({
+        data: {
+            id: violationCaseId(27),
+            violationRuleId: violationRuleId(1),
+            contractId: contract(180),
+            providerId: providerId(4),
+            reportedBy: userId(109),
+            serviceId: serviceId(10),
+            status: "REPORTED",
+            description: "Tranh chấp hoàn trả tiền cọc và chi phí khắc phục hư hại trên hợp đồng HD-TRIG-PIIHOLD-180 (đang áp dụng LegalHold).",
+            isAutoGenerated: false,
+            occurredAt: monthsAgo(2),
+            createdAt: monthsAgo(2),
+            updatedAt: now,
+        },
+    });
 
     // LegalHold: 1 ACTIVE (chặn TRIG_PII_RETENTION_PURGE trên Contract 180) + 1 RELEASED (Contract 12)
     await prisma.legalHold.createMany({
@@ -1768,7 +1990,7 @@ async function main() {
             {
                 id: legalHoldId(1),
                 contractId: contract(180),
-                violationCaseId: violationCaseId(1),
+                violationCaseId: violationCaseId(27),
                 reason: "Bảo lưu chứng cứ phục vụ khiếu nại tiền cọc & tranh chấp bồi thường thiệt hại tại Tòa án.",
                 issuedBy: userId(1),
                 status: "ACTIVE",
@@ -1777,7 +1999,7 @@ async function main() {
             {
                 id: legalHoldId(2),
                 contractId: contract(12),
-                violationCaseId: violationCaseId(2),
+                violationCaseId: violationCaseId(28),
                 reason: "Vụ việc đã hòa giải xong và các bên xác nhận giải tỏa bảo lưu chứng cứ.",
                 issuedBy: userId(1),
                 status: "RELEASED",
@@ -1788,14 +2010,14 @@ async function main() {
         skipDuplicates: true,
     });
 
-    // Restriction đã hết hạn endAt để TRIG_RESTRICTION_AUTO_LIFT quét gỡ tự động
+    // Restriction đã hết hạn endAt để TRIG_RESTRICTION_AUTO_LIFT quét gỡ tự động (khớp Contract 11 - Provider 1 - userId(111))
     await prisma.restriction.createMany({
         data: [
             {
                 id: restrictionId(900),
-                violationActionId: actionId(1),
+                violationActionId: actionId(900),
                 providerId: providerId(1),
-                customerId: userId(102),
+                customerId: userId(111),
                 scopeType: "PLATFORM",
                 reason: "Lệnh hạn chế 14 ngày đã hết hiệu lực - chờ TRIG_RESTRICTION_AUTO_LIFT gỡ bỏ.",
                 startAt: new Date(now.getTime() - 16 * daysMs),
@@ -1869,11 +2091,11 @@ async function main() {
             {
                 id: triggerExecutionId(905),
                 triggerVersionId: triggerVersionId(12), // TRIG_METER_SPIKE_ALERT
-                contractId: contract(6),
-                executionKey: `TRIG_METER_SPIKE_ALERT_${contract(6)}_RETRY`,
-                idempotencyKey: `IDEMP_SPIKE_${contract(6)}_RETRY`,
+                contractId: contract(5),
+                executionKey: `TRIG_METER_SPIKE_ALERT_${contract(5)}_RETRY`,
+                idempotencyKey: `IDEMP_SPIKE_${contract(5)}_RETRY`,
                 status: "FAILED_RETRYABLE",
-                inputSnapshot: { ratioPercent: 250 },
+                inputSnapshot: { ratioPercent: 475 },
                 resultPayload: { errorMessage: "Transient broker timeout" },
                 attemptCount: 1,
                 nextAttemptAt: new Date(now.getTime() + 60000),

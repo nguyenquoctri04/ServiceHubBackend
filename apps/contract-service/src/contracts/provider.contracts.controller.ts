@@ -45,7 +45,7 @@ export class ProviderContractsController {
 
   @MessagePattern({ cmd: ProviderContractPatterns.CUSTOMERS_FIND })
   async findCustomers(@Payload() payload: { providerId: string; query?: Record<string, unknown> }) {
-    return this.providerContractsService.findContracts({ providerId: payload.providerId, ...payload.query });
+    return this.providerContractsService.findContracts({ providerId: payload.providerId, limit: 2000, ...payload.query });
   }
 
   @MessagePattern({ cmd: ProviderContractPatterns.FIND })

@@ -343,7 +343,15 @@ describe('TriggerEventsService', () => {
           }),
         }),
       );
-      expect(mockLedger.transitionStatus).toHaveBeenCalledWith(
+      expect(mockLedger.transitionStatus).toHaveBeenNthCalledWith(
+        1,
+        'exec-1',
+        TriggerExecutionStatus.EVALUATING,
+        {},
+        mockPrisma,
+      );
+      expect(mockLedger.transitionStatus).toHaveBeenNthCalledWith(
+        2,
         'exec-1',
         TriggerExecutionStatus.SUCCEEDED,
         expect.objectContaining({
@@ -417,7 +425,15 @@ describe('TriggerEventsService', () => {
           contractId: 'cont-prov-2',
         }),
       );
-      expect(mockLedger.transitionStatus).toHaveBeenCalledWith(
+      expect(mockLedger.transitionStatus).toHaveBeenNthCalledWith(
+        1,
+        'exec-1',
+        TriggerExecutionStatus.EVALUATING,
+        {},
+        mockPrisma,
+      );
+      expect(mockLedger.transitionStatus).toHaveBeenNthCalledWith(
+        2,
         'exec-1',
         TriggerExecutionStatus.AWAITING_APPROVAL,
         expect.objectContaining({

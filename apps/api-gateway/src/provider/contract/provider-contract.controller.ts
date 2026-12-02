@@ -10,10 +10,11 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
+import { Throttle } from '@nestjs/throttler';
 import { CurrentUser, JwtAuthGuard, Roles, RolesGuard } from '@app/common';
 import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
-import { ProviderContractPatterns } from '@app/common/constants/provider.patterns';
+import { ProviderContractPatterns, ProviderIdentityPatterns } from '@app/common/constants/provider.patterns';
 import {
   ContractActionDto,
   ContractQueryDto,
@@ -37,6 +38,7 @@ export class ProviderContractController {
   constructor(
     @Inject('CONTRACT_SERVICE') private readonly contractClient: ClientProxy,
     @Inject('SIGNATURE_SERVICE') private readonly signatureClient: ClientProxy,
+    @Inject('IDENTITY_SERVICE') private readonly identityClient: ClientProxy,
     private readonly proxy: GatewayProxyService,
     private readonly providerCache: ProviderCacheService,
     private readonly contractBffService: ProviderContractBffService,
@@ -77,6 +79,16 @@ export class ProviderContractController {
   async getContractById(@CurrentUser() user: CurrentUserPayload, @Param('id') contractId: string) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
     return this.contractBffService.getContractById(providerId, contractId);
+  }
+
+  @Get('contracts/:id/triggers')
+  async getContractTriggers(@CurrentUser() user: CurrentUserPayload, @Param('id') contractId: string) {
+    const providerId = await this.providerCache.resolveActiveProvider(user);
+    return this.proxy.send(
+      this.contractClient,
+      { cmd: ProviderContractPatterns.TRIGGERS_FIND },
+      { providerId, contractId },
+    );
   }
 
   @Post('contracts')
@@ -244,6 +256,20 @@ export class ProviderContractController {
       description: `Xử lý vi phạm (${dto.actionType}): ${dto.description}`,
     });
     return result;
+  }
+
+  @Get('customers/lookup')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async lookupCustomers(
+    @CurrentUser() user: CurrentUserPayload,
+    @Query('keyword') keyword = '',
+  ) {
+    await this.providerCache.resolveActiveProvider(user);
+    return this.proxy.send(
+      this.identityClient,
+      { cmd: ProviderIdentityPatterns.CUSTOMERS_LOOKUP },
+      { keyword },
+    );
   }
 
   @Get('customers')

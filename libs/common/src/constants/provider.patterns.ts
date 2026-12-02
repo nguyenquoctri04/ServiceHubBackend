@@ -8,6 +8,7 @@ export class ProviderContractPatterns {
   public static readonly FIND = 'contracts.find';
   public static readonly SEARCH = 'contracts.search';
   public static readonly FIND_ONE = 'contracts.findOne';
+  public static readonly TRIGGERS_FIND = 'contracts.triggers.find';
   public static readonly FIND_BY_IDS = 'contracts.findByIds';
   public static readonly FIND_ACTIVE_BY_ROOM_IDS = 'contracts.findActiveByRoomIds';
   public static readonly HAS_ROOM_REFERENCES = 'contracts.hasRoomReferences';
@@ -47,4 +48,5 @@ export class ProviderIdentityPatterns {
   public static readonly IDENTITIES_BATCH = 'provider.identities.batch';
   public static readonly GET_BY_ID = 'get.provider.by.id';
   public static readonly GET_CUSTOMER_BY_ID = 'get.customer.by.id';
+  public static readonly CUSTOMERS_LOOKUP = 'provider.customers.lookup';
 }

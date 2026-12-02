@@ -100,6 +100,18 @@ export class TriggerEventsController {
     return this.service.checkPiiPurgeSafety(payload);
   }
 
+  @MessagePattern({ cmd: 'triggers.security.listTamperAlerts' })
+  listIntegrityTamperAlerts(
+    @Payload()
+    payload: {
+      status?: 'AWAITING_APPROVAL' | 'SUCCEEDED' | 'ALL';
+      page?: number;
+      limit?: number;
+    },
+  ) {
+    return this.service.listIntegrityTamperAlerts(payload);
+  }
+
   @MessagePattern({ cmd: 'triggers.security.resolveTamper' })
   resolveIntegrityTamper(
     @Payload()

@@ -21,6 +21,8 @@ export interface CreateContractPayload {
   requireSignature?: boolean;
   services: { servicePriceId: string; quantity?: number }[];
   termIds?: string[];
+  depositAmount?: number;
+  termsParameters?: Record<string, any>;
 }
 
 /**
@@ -339,6 +341,21 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     const startDate = dto.startDate ? new Date(dto.startDate) : new Date();
     if (dto.templateId) await this.ensureTemplateAvailable(providerId, dto.templateId);
 
+    if (dto.depositAmount !== undefined || dto.termsParameters !== undefined) {
+      const valResult = this.penaltyCapValidator.validateClauseParameters({
+        parameters: {
+          ...(dto.termsParameters || {}),
+          ...(dto.depositAmount !== undefined ? { depositAmount: Number(dto.depositAmount) } : {}),
+        },
+      });
+      if (!valResult.isValid) {
+        throw new RpcException({
+          statusCode: 400,
+          message: valResult.errors.join(' '),
+        });
+      }
+    }
+
     return this.prisma.$transaction(async (tx) => {
       const contract = await tx.contract.create({
         data: {
@@ -350,6 +367,8 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           startDate,
           endDate: dto.endDate ? new Date(dto.endDate) : undefined,
           requireSignature: dto.requireSignature ?? false,
+          depositAmount: dto.depositAmount ?? null,
+          termsParameters: dto.termsParameters ?? undefined,
           createdAt: new Date(),
           updatedAt: new Date(),
           services: finalServices.length ? {
@@ -2179,5 +2198,91 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       this.isExpiringSigning = false;
       await releaseRedisLock(this.redisService, lockKey, lockToken);
     }
+  }
+
+  /**
+   * Trả về lịch sử TriggerExecution thật và trạng thái LegalHold của hợp đồng (server-side scoped theo providerId).
+   */
+  async findContractTriggers(providerId: string, contractId: string) {
+    const contract = await this.prisma.contract.findFirst({
+      where: { id: contractId, providerId },
+      select: {
+        id: true,
+        contractNumber: true,
+        status: true,
+        revision: true,
+        isExecutionPaused: true,
+      },
+    });
+
+    if (!contract) {
+      throw new RpcException({ statusCode: 404, message: 'Contract not found' });
+    }
+
+    const [executions, legalHolds] = await Promise.all([
+      this.prisma.triggerExecution.findMany({
+        where: { contractId },
+        include: {
+          triggerVersion: {
+            include: {
+              triggerDefinition: {
+                select: {
+                  code: true,
+                  name: true,
+                  triggerClass: true,
+                  defaultAction: true,
+                  riskLevel: true,
+                },
+              },
+            },
+          },
+          contractRevision: {
+            select: {
+              revisionNumber: true,
+            },
+          },
+        },
+        orderBy: [{ executedAt: 'desc' }, { createdAt: 'desc' }],
+        take: 100,
+      }),
+      this.prisma.legalHold.findMany({
+        where: { contractId },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
+
+    return {
+      contractId: contract.id,
+      contractNumber: contract.contractNumber,
+      contractStatus: contract.status,
+      contractRevision: contract.revision,
+      isExecutionPaused: contract.isExecutionPaused,
+      legalHolds: legalHolds.map((hold) => ({
+        id: hold.id,
+        violationCaseId: hold.violationCaseId,
+        reason: hold.reason,
+        issuedBy: hold.issuedBy,
+        status: hold.status,
+        createdAt: hold.createdAt,
+        releasedAt: hold.releasedAt,
+      })),
+      executions: executions.map((exec) => ({
+        id: exec.id,
+        executionKey: exec.executionKey,
+        triggerCode: exec.triggerVersion?.triggerDefinition?.code || 'UNKNOWN',
+        triggerName: exec.triggerVersion?.triggerDefinition?.name || 'Trigger',
+        triggerClass: exec.triggerVersion?.triggerDefinition?.triggerClass || 'LIFECYCLE',
+        actionType: exec.triggerVersion?.triggerDefinition?.defaultAction || null,
+        riskLevel: exec.triggerVersion?.triggerDefinition?.riskLevel || 'LOW',
+        triggerVersion: exec.triggerVersion?.version ?? 1,
+        revisionNumber: exec.contractRevision?.revisionNumber ?? null,
+        status: exec.status,
+        attemptCount: exec.attemptCount,
+        nextAttemptAt: exec.nextAttemptAt,
+        executedAt: exec.executedAt,
+        createdAt: exec.createdAt,
+        resultPayload: exec.resultPayload,
+      })),
+    };
   }
 }

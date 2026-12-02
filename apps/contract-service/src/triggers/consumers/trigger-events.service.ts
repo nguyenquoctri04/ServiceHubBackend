@@ -29,6 +29,30 @@ export class TriggerEventsService {
   ) { }
 
   /**
+   * Chuyển TriggerExecution qua EVALUATING trước khi tới trạng thái đích theo đúng state machine của Ledger.
+   */
+  private async transitionFromScheduled(
+    executionId: string,
+    currentStatus: TriggerExecutionStatus,
+    targetStatus: TriggerExecutionStatus,
+    options: { resultPayload?: Record<string, any> },
+    tx?: any,
+  ): Promise<void> {
+    if (currentStatus === TriggerExecutionStatus.SCHEDULED) {
+      if (tx) {
+        await this.ledger.transitionStatus(executionId, TriggerExecutionStatus.EVALUATING, {}, tx);
+      } else {
+        await this.ledger.transitionStatus(executionId, TriggerExecutionStatus.EVALUATING, {});
+      }
+    }
+    if (tx) {
+      await this.ledger.transitionStatus(executionId, targetStatus, options, tx);
+    } else {
+      await this.ledger.transitionStatus(executionId, targetStatus, options);
+    }
+  }
+
+  /**
    * Fact tức thời: Hóa đơn đã thanh toán thành công (billing.invoice_paid.v1)
    * Kích hoạt TRIG_PAYMENT_SUCCESS: Gạch nợ, chuyển PENDING_PAYMENT sang ACTIVE nếu đủ điều kiện
    */
@@ -92,8 +116,11 @@ export class TriggerEventsService {
         });
 
         // Mark execution succeeded
-        if (execution.status === TriggerExecutionStatus.SCHEDULED) {
-          await this.ledger.transitionStatus(execution.id, TriggerExecutionStatus.SUCCEEDED, {
+        if (
+          execution.status === TriggerExecutionStatus.SCHEDULED ||
+          execution.status === TriggerExecutionStatus.EVALUATING
+        ) {
+          await this.transitionFromScheduled(execution.id, execution.status, TriggerExecutionStatus.SUCCEEDED, {
             resultPayload: {
               invoiceId,
               amount,
@@ -173,8 +200,11 @@ export class TriggerEventsService {
           },
         });
 
-        if (execution.status === TriggerExecutionStatus.SCHEDULED) {
-          await this.ledger.transitionStatus(execution.id, TriggerExecutionStatus.SUCCEEDED, {
+        if (
+          execution.status === TriggerExecutionStatus.SCHEDULED ||
+          execution.status === TriggerExecutionStatus.EVALUATING
+        ) {
+          await this.transitionFromScheduled(execution.id, execution.status, TriggerExecutionStatus.SUCCEEDED, {
             resultPayload: {
               contractNumber,
               activatedAt: activatedAt || new Date().toISOString(),
@@ -680,7 +710,10 @@ export class TriggerEventsService {
           nextAttemptAt: new Date(),
         });
 
-        if (execution.status === TriggerExecutionStatus.SCHEDULED) {
+        if (
+          execution.status === TriggerExecutionStatus.SCHEDULED ||
+          execution.status === TriggerExecutionStatus.EVALUATING
+        ) {
           await this.prisma.$transaction(async (tx) => {
             await this.outboxService.publishLocal(tx, {
               aggregateType: 'Contract',
@@ -703,8 +736,9 @@ export class TriggerEventsService {
               },
             });
 
-            await this.ledger.transitionStatus(
+            await this.transitionFromScheduled(
               execution.id,
+              execution.status,
               TriggerExecutionStatus.SUCCEEDED,
               {
                 resultPayload: {
@@ -818,11 +852,15 @@ export class TriggerEventsService {
           nextAttemptAt: new Date(),
         });
 
-        if (execution.status === TriggerExecutionStatus.SCHEDULED) {
+        if (
+          execution.status === TriggerExecutionStatus.SCHEDULED ||
+          execution.status === TriggerExecutionStatus.EVALUATING
+        ) {
           // Tuân thủ Invariant: Chế tài rủi ro cao yêu cầu Human Gate
           await this.prisma.$transaction(async (tx) => {
-            await this.ledger.transitionStatus(
+            await this.transitionFromScheduled(
               execution.id,
+              execution.status,
               TriggerExecutionStatus.AWAITING_APPROVAL,
               {
                 resultPayload: {
@@ -971,6 +1009,99 @@ export class TriggerEventsService {
    * Internal RPC: Admin xử lý Human Gate cho TRIG_INTEGRITY_TAMPER (ADMIN_SECURITY_UNLOCK).
    * Cho phép mở băng hợp đồng sau khi kiểm chứng tính toàn vẹn hoặc chấm dứt hợp đồng vi phạm bảo mật.
    */
+  async listIntegrityTamperAlerts(payload?: {
+    status?: 'AWAITING_APPROVAL' | 'SUCCEEDED' | 'ALL';
+    page?: number;
+    limit?: number;
+  }) {
+    const page = Math.max(1, Number(payload?.page || 1));
+    const limit = Math.min(100, Math.max(1, Number(payload?.limit || 20)));
+    const statusFilter = payload?.status && payload.status !== 'ALL' ? payload.status : undefined;
+
+    const where: any = {
+      triggerVersion: {
+        triggerDefinition: {
+          code: 'TRIG_INTEGRITY_TAMPER',
+        },
+      },
+      ...(statusFilter ? { status: statusFilter } : {}),
+    };
+
+    const [total, rows] = await Promise.all([
+      this.prisma.triggerExecution.count({ where }),
+      this.prisma.triggerExecution.findMany({
+        where,
+        include: {
+          contract: {
+            select: {
+              id: true,
+              contractNumber: true,
+              providerId: true,
+              customerId: true,
+              status: true,
+              revision: true,
+              isExecutionPaused: true,
+              updatedAt: true,
+              files: {
+                select: {
+                  id: true,
+                  hashContract: true,
+                  pdfUrl: true,
+                },
+                orderBy: { id: 'desc' },
+                take: 1,
+              },
+            },
+          },
+          triggerVersion: {
+            include: {
+              triggerDefinition: {
+                select: {
+                  code: true,
+                  name: true,
+                  riskLevel: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
+
+    return {
+      items: rows.map((row) => ({
+        executionId: row.id,
+        executionKey: row.executionKey,
+        executionStatus: row.status,
+        triggerCode: row.triggerVersion?.triggerDefinition?.code || 'TRIG_INTEGRITY_TAMPER',
+        triggerName: row.triggerVersion?.triggerDefinition?.name || 'Cảnh báo toàn vẹn hợp đồng',
+        riskLevel: row.triggerVersion?.triggerDefinition?.riskLevel || 'HIGH',
+        contractId: row.contractId,
+        contractNumber: row.contract?.contractNumber || '',
+        providerId: row.contract?.providerId || '',
+        customerId: row.contract?.customerId || '',
+        contractStatus: row.contract?.status || 'ACTIVE',
+        contractRevision: row.contract?.revision ?? 1,
+        isExecutionPaused: Boolean(row.contract?.isExecutionPaused),
+        latestFileHash: row.contract?.files?.[0]?.hashContract || null,
+        latestPdfUrl: row.contract?.files?.[0]?.pdfUrl || null,
+        inputSnapshot: row.inputSnapshot,
+        resultPayload: row.resultPayload,
+        executedAt: row.executedAt,
+        createdAt: row.createdAt,
+      })),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    };
+  }
+
   async resolveIntegrityTamper(payload: {
     contractId: string;
     executionId?: string;

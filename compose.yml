@@ -48,6 +48,8 @@ services:
     mem_limit: 512m
     stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
     ports:
       - 3000:3000   # DUY NHẤT service expose ra ngoài
     depends_on:
@@ -89,6 +91,8 @@ services:
     mem_limit: 512m
     stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -123,6 +127,8 @@ services:
     mem_limit: 512m
     stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -156,6 +162,8 @@ services:
     mem_limit: 512m
     stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -189,6 +197,8 @@ services:
     mem_limit: 512m
     stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
     volumes:
       - gnupg-data:/var/lib/signature-service/gnupg
     depends_on:
@@ -224,6 +234,8 @@ services:
     mem_limit: 512m
     stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -257,6 +269,8 @@ services:
     mem_limit: 512m
     stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -296,6 +310,8 @@ services:
     mem_limit: 512m
     stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
     depends_on:
       rabbitmq:
         condition: service_healthy

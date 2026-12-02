@@ -105,6 +105,11 @@ export class ProvidersController {
    * Đăng ký một provider mới dưới identity hiện tại.
    * Caller: API Gateway → POST /api/provider/register
    */
+  @MessagePattern({ cmd: ProviderIdentityPatterns.CUSTOMERS_LOOKUP })
+  async lookupCustomers(@Payload() payload: { keyword?: string }) {
+    return this.providersService.lookupCustomers(payload?.keyword || '');
+  }
+
   @MessagePattern({ cmd: ProviderIdentityPatterns.CREATE })
   async createProvider(
     @Payload() payload: { identityId: string; dto: CreateProviderDto },

@@ -79,6 +79,11 @@ export class ProviderContractsController {
     return this.providerContractsService.findOneContract(payload.providerId, payload.contractId);
   }
 
+  @MessagePattern({ cmd: ProviderContractPatterns.TRIGGERS_FIND })
+  async findContractTriggers(@Payload() payload: { providerId: string; contractId: string }) {
+    return this.providerContractsService.findContractTriggers(payload.providerId, payload.contractId);
+  }
+
   @MessagePattern({ cmd: ProviderContractPatterns.FIND_BY_IDS })
   async findContractsByIds(@Payload() payload: { providerId: string; contractIds: string[] }) {
     return this.providerContractsService.getContractsByIdsForProvider(payload.providerId, payload.contractIds);

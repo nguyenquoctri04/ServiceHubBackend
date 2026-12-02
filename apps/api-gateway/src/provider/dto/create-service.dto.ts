@@ -1,4 +1,4 @@
-import { IsBoolean, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, ValidateNested, IsArray, IsEnum, Min } from 'class-validator';
+import { IsBoolean, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, ValidateNested, IsArray, IsEnum, Max, MaxLength, Min } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 
 export enum ServiceType {
@@ -35,7 +35,8 @@ export class ServiceBillingRuleDto {
 
   @Type(() => Number)
   @IsNumber()
-  @Min(1)
+  @Min(1, { message: 'Khoảng chu kỳ phải từ 1 trở lên' })
+  @Max(3650, { message: 'Khoảng chu kỳ không được vượt quá 3.650' })
   @IsOptional()
   billingIntervalValue?: number;
 
@@ -47,29 +48,34 @@ export class ServiceBillingRuleDto {
 export class ServicePriceTierDto {
   @Type(() => Number)
   @IsNumber()
-  @Min(0)
+  @Min(0, { message: 'Mốc từ không được nhỏ hơn 0' })
+  @Max(999999999999, { message: 'Mốc từ vượt quá giới hạn cho phép' })
   fromValue: number;
 
   @Transform(({ value }) => (value === null || value === '' || value === undefined ? undefined : Number(value)))
   @IsNumber()
-  @Min(0)
+  @Min(0, { message: 'Mốc đến không được nhỏ hơn 0' })
+  @Max(999999999999, { message: 'Mốc đến vượt quá giới hạn cho phép' })
   @IsOptional()
   toValue?: number;
 
   @Type(() => Number)
   @IsNumber()
-  @Min(0)
+  @Min(0, { message: 'Đơn giá không được nhỏ hơn 0' })
+  @Max(999999999999, { message: 'Đơn giá vượt quá giới hạn cho phép (tối đa 999.999.999.999)' })
   price: number;
 }
 
 export class ServicePriceDto {
   @Type(() => Number)
   @IsNumber()
-  @Min(0)
+  @Min(0, { message: 'Giá dịch vụ không được nhỏ hơn 0' })
+  @Max(999999999999, { message: 'Giá dịch vụ vượt quá giới hạn cho phép (tối đa 999.999.999.999)' })
   @IsNotEmpty()
   price: number;
 
   @IsString()
+  @MaxLength(100, { message: 'Đơn vị tính tối đa 100 ký tự' })
   @IsNotEmpty()
   unit: string;
 

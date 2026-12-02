@@ -27,6 +27,19 @@ export class ProviderNotificationsController {
     return this.service.getUserNotifications(userIds.length > 0 ? userIds : [payload?.userId!]);
   }
 
+  /**
+   * Đếm số thông báo IN_APP chưa đọc của user/provider.
+   * Caller: API Gateway → GET /api/provider/notifications/unread-count
+   */
+  @MessagePattern({ cmd: NotificationPatterns.GET_USER_UNREAD_COUNT })
+  async getUserUnreadCount(
+    @Payload() data: any,
+  ) {
+    const payload = extractPayload<{ userId?: string; providerId?: string }>(data);
+    const userIds = [payload?.userId, payload?.providerId].filter(Boolean) as string[];
+    return this.service.getUnreadCount(userIds.length > 0 ? userIds : [payload?.userId!]);
+  }
+
   @MessagePattern({ cmd: NotificationPatterns.CREATE_IN_APP })
   async createInAppNotification(
     @Payload() raw: any,

@@ -6,6 +6,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
   Min,
 } from 'class-validator';
@@ -94,13 +95,15 @@ export class CreateRoomTypeDto {
   typeName: string;
 
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 })
-  @Min(0.01)
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Diện tích phải là số hợp lệ (tối đa 2 chữ số thập phân)' })
+  @Min(0.01, { message: 'Diện tích phải lớn hơn 0' })
+  @Max(99999999, { message: 'Diện tích không được vượt quá 99.999.999 m²' })
   area: number;
 
   @Type(() => Number)
-  @IsInt()
-  @Min(1)
+  @IsInt({ message: 'Sức chứa tối đa phải là số nguyên' })
+  @Min(1, { message: 'Sức chứa tối đa phải từ 1 trở lên' })
+  @Max(9999, { message: 'Sức chứa tối đa không được vượt quá 9.999 người' })
   maxOccupancy: number;
 
   @IsOptional()
@@ -115,8 +118,8 @@ export class CreateRoomTypeDto {
 
 export class UpdateRoomTypeDto {
   @IsOptional() @IsString() @MaxLength(100) typeName?: string;
-  @IsOptional() @Type(() => Number) @IsNumber() @Min(0.01) area?: number;
-  @IsOptional() @Type(() => Number) @IsInt() @Min(1) maxOccupancy?: number;
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(0.01) @Max(99999999) area?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(9999) maxOccupancy?: number;
   @IsOptional() @IsString() @MaxLength(2000) description?: string;
   @IsOptional() @IsIn(['ACTIVE', 'INACTIVE']) status?: 'ACTIVE' | 'INACTIVE';
 }

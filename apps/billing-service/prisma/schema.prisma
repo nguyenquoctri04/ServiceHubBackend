@@ -84,6 +84,8 @@ model Invoice {
   @@index([providerId])
   @@index([providerId, status])
   @@index([status])
+  @@index([status, updatedAt])
+  @@index([providerId, status, updatedAt])
   @@map("invoice")
 }
 
@@ -285,7 +287,7 @@ model OutboxMessage {
 
   @@index([status, nextAttemptAt, occurredAt], name: "idx_outbox_polling")
   @@index([aggregateType, aggregateId], name: "idx_outbox_aggregate")
-  @@unique([eventType, aggregateId, aggregateRevision], name: "uq_outbox_event_revision")
+  @@unique([eventType, aggregateId, aggregateRevision, subject], name: "uq_outbox_event_revision")
   @@map("outbox_message")
 }
 

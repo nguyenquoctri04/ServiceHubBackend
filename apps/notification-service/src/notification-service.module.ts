@@ -2,7 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { PrismaModule } from './prisma/prisma.module';
 import { NotificationsModule } from './notifications/notifications.module';
-import { CommonModule, HmacGuard } from '@app/common';
+import { CommonModule, HmacGuard, ReliabilityModule } from '@app/common';
 import { APP_GUARD } from '@nestjs/core';
 
 @Module({
@@ -12,6 +12,7 @@ import { APP_GUARD } from '@nestjs/core';
       serviceName: "NOTIFICATION_SERVICE_NAME",
       secretEnv: "NOTIFICATION_SERVICE_SECRET",
     }),
+    ReliabilityModule,
     PrismaModule,
     NotificationsModule
   ],
@@ -23,4 +24,4 @@ import { APP_GUARD } from '@nestjs/core';
     },
   ],
 })
-export class NotificationServiceModule {}
+export class NotificationServiceModule { }

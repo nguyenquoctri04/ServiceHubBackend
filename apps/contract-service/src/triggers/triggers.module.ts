@@ -5,6 +5,7 @@ import { PenaltyCapValidatorService } from './validators/penalty-cap-validator.s
 import { TriggerExecutionLedgerService } from './ledger/trigger-execution-ledger.service';
 import { DisputeFreezeService } from './dispute/dispute-freeze.service';
 import { CursorTriggerSchedulerWorker } from './scheduler/cursor-trigger-scheduler.worker';
+import { TriggerScheduleScannerWorker } from './scheduler/trigger-schedule-scanner.worker';
 import { TriggerEventsService } from './consumers/trigger-events.service';
 import { TriggerEventsController } from './consumers/trigger-events.controller';
 import { OutboxService } from '@app/common/reliability/outbox.service';
@@ -57,6 +58,7 @@ import { IntegrityTamperHandler } from './handlers/compliance-security/integrity
     TriggerExecutionLedgerService,
     DisputeFreezeService,
     CursorTriggerSchedulerWorker,
+    TriggerScheduleScannerWorker,
     TriggerEventsService,
     OutboxService,
     InboxService,
@@ -101,6 +103,7 @@ import { IntegrityTamperHandler } from './handlers/compliance-security/integrity
     TriggerExecutionLedgerService,
     DisputeFreezeService,
     CursorTriggerSchedulerWorker,
+    TriggerScheduleScannerWorker,
     TriggerEventsService,
     TriggerHandlerRegistry,
   ],

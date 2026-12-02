@@ -1,7 +1,15 @@
 import { Controller, Logger } from '@nestjs/common';
-import { EventPattern, Payload } from '@nestjs/microservices';
+import { EventPattern, MessagePattern, Payload } from '@nestjs/microservices';
 import { TriggerEventsService, EventEnvelope } from './trigger-events.service';
-import { BillingEventPatterns, ContractEventPatterns, ComplianceEventPatterns } from '@app/common/constants/event.patterns';
+import {
+  BillingEventPatterns,
+  ContractEventPatterns,
+  ComplianceEventPatterns,
+  MeteringEventPatterns,
+  DisputeEventPatterns,
+  ViolationEventPatterns,
+  ServicesEventPatterns,
+} from '@app/common/constants/event.patterns';
 
 @Controller()
 export class TriggerEventsController {
@@ -17,44 +25,62 @@ export class TriggerEventsController {
 
   @EventPattern(BillingEventPatterns.INVOICE_ISSUED)
   async onInvoiceIssued(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || 'billing.invoice_issued.v1'}`);
+    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || BillingEventPatterns.INVOICE_ISSUED}`);
     await this.service.handleInvoiceIssued(envelope);
   }
 
-  @EventPattern('dispute.opened.v1')
+  @EventPattern(BillingEventPatterns.INVOICE_MARKED_OVERDUE)
+  async onInvoiceMarkedOverdue(@Payload() envelope: EventEnvelope<any>) {
+    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || BillingEventPatterns.INVOICE_MARKED_OVERDUE}`);
+    await this.service.handleInvoiceMarkedOverdue(envelope);
+  }
+
+  @EventPattern(MeteringEventPatterns.SPIKE_DETECTED)
+  async onMeteringSpikeDetected(@Payload() envelope: EventEnvelope<any>) {
+    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || MeteringEventPatterns.SPIKE_DETECTED}`);
+    await this.service.handleMeteringSpikeDetected(envelope);
+  }
+
+  @EventPattern(DisputeEventPatterns.OPENED)
   async onDisputeOpened(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received dispute.opened.v1`);
+    this.logger.debug(`[TriggerEventsController] Received ${DisputeEventPatterns.OPENED}`);
     await this.service.handleDisputeOpened(envelope);
   }
 
-  @EventPattern('violation.case_created.v1')
+  @EventPattern(ViolationEventPatterns.CASE_CREATED)
   async onViolationCaseCreated(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received violation.case_created.v1`);
+    this.logger.debug(`[TriggerEventsController] Received ${ViolationEventPatterns.CASE_CREATED}`);
     await this.service.handleDisputeOpened(envelope);
   }
 
-  @EventPattern('dispute.resolved.v1')
+  @EventPattern(DisputeEventPatterns.RESOLVED)
   async onDisputeResolved(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received dispute.resolved.v1`);
+    this.logger.debug(`[TriggerEventsController] Received ${DisputeEventPatterns.RESOLVED}`);
     await this.service.handleDisputeResolved(envelope);
   }
 
-  @EventPattern('violation.appeal_resolved.v1')
+  @EventPattern(ViolationEventPatterns.APPEAL_RESOLVED)
   async onViolationAppealResolved(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received violation.appeal_resolved.v1`);
+    this.logger.debug(`[TriggerEventsController] Received ${ViolationEventPatterns.APPEAL_RESOLVED}`);
     await this.service.handleDisputeResolved(envelope);
   }
 
-  @EventPattern('contract.service_completed.v1')
+  @EventPattern(ContractEventPatterns.SERVICE_COMPLETED)
   async onServiceCompleted(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received contract.service_completed.v1`);
+    this.logger.debug(`[TriggerEventsController] Received ${ContractEventPatterns.SERVICE_COMPLETED}`);
     await this.service.handleServiceCompleted(envelope);
   }
 
-  @EventPattern('catalog.booking.completed.v1')
+  @EventPattern(ServicesEventPatterns.BOOKING_COMPLETED)
   async onCatalogBookingCompleted(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received catalog.booking.completed.v1`);
+    this.logger.debug(`[TriggerEventsController] Received ${ServicesEventPatterns.BOOKING_COMPLETED}`);
     await this.service.handleServiceCompleted(envelope);
+  }
+
+  @EventPattern(ServicesEventPatterns.BOOKING_CANCELLED)
+  async onCatalogBookingCancelled(@Payload() envelope: EventEnvelope<any>) {
+    this.logger.debug(`[TriggerEventsController] Received ${ServicesEventPatterns.BOOKING_CANCELLED}`);
+    await this.service.handleBookingCancelled(envelope);
   }
 
   @EventPattern(ComplianceEventPatterns.DOCUMENT_EXPIRING)
@@ -67,6 +93,25 @@ export class TriggerEventsController {
   async onComplianceDocumentExpired(@Payload() envelope: EventEnvelope<any>) {
     this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || ComplianceEventPatterns.DOCUMENT_EXPIRED}`);
     await this.service.handleComplianceDocumentExpired(envelope);
+  }
+
+  @MessagePattern({ cmd: 'triggers.compliance.checkPiiSafety' })
+  checkPiiPurgeSafety(@Payload() payload: { contractId: string; customerId?: string }) {
+    return this.service.checkPiiPurgeSafety(payload);
+  }
+
+  @MessagePattern({ cmd: 'triggers.security.resolveTamper' })
+  resolveIntegrityTamper(
+    @Payload()
+    payload: {
+      contractId: string;
+      executionId?: string;
+      adminUserId: string;
+      resolution: 'UNFREEZE' | 'TERMINATE';
+      reason?: string;
+    },
+  ) {
+    return this.service.resolveIntegrityTamper(payload);
   }
 }
 

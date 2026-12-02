@@ -66,6 +66,7 @@ export class PiiRetentionPurgeHandler implements ITriggerHandler {
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,
+        customerId: contract.customerId,
         retentionMonths,
         purgedAt: now.toISOString(),
         legalBasis: 'Nghị định 13/2023/NĐ-CP về bảo vệ dữ liệu cá nhân (Hết thời hạn lưu trữ 12 tháng sau thanh lý)',

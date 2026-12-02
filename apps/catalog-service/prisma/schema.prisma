@@ -340,7 +340,7 @@ model OutboxMessage {
 
   @@index([status, nextAttemptAt, occurredAt], name: "idx_outbox_polling")
   @@index([aggregateType, aggregateId], name: "idx_outbox_aggregate")
-  @@unique([eventType, aggregateId, aggregateRevision], name: "uq_outbox_event_revision")
+  @@unique([eventType, aggregateId, aggregateRevision, subject], name: "uq_outbox_event_revision")
   @@map("outbox_message")
 }
 

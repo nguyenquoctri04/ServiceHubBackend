@@ -1,9 +1,9 @@
-import { Injectable, Inject, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, Inject, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
 import { OcrService } from '../ocr/ocr.service';
 import { Prisma, Meter } from '@prisma/client-billing';
-import { CatalogPatterns, ProviderContractPatterns, SecureRpcService } from '@app/common';
+import { CatalogPatterns, MeteringEventPatterns, OutboxService, ProviderContractPatterns, SecureRpcService } from '@app/common';
 import { ExcelRowDto } from './dto/meter.dto';
 
 export interface MeterContext {
@@ -20,6 +20,7 @@ export class MetersService {
     @Inject('CATALOG_SERVICE') private readonly catalogClient: ClientProxy,
     @Inject('CONTRACT_SERVICE') private readonly contractClient: ClientProxy,
     private readonly secureRpc: SecureRpcService,
+    @Optional() private readonly outboxService?: OutboxService,
   ) {}
 
   async findMeters(payload: { providerId: string; page?: string; limit?: string }) {
@@ -123,6 +124,7 @@ export class MetersService {
       throw new RpcException(new BadRequestException('Chỉ số công tơ không hợp lệ'));
     }
 
+    let previousValue: number | null = null;
     if (this.prisma.meterReading?.findFirst) {
       const previousReading = await this.prisma.meterReading.findFirst({
         where: {
@@ -144,6 +146,9 @@ export class MetersService {
           ),
         );
       }
+      if (previousReading) {
+        previousValue = Number(previousReading.value);
+      }
     }
 
     const reading = await this.prisma.meterReading.create({
@@ -160,6 +165,65 @@ export class MetersService {
         updatedAt: new Date(),
       }
     });
+
+    // Phát hiện đột biến tiêu thụ (>= 200% trung bình 3 kỳ gần nhất) -> ghi Outbox kích hoạt TRIG_METER_SPIKE_ALERT
+    if (
+      previousValue !== null &&
+      data.contractId &&
+      this.outboxService &&
+      this.prisma.outboxMessage &&
+      typeof this.prisma.meterReading?.findMany === 'function'
+    ) {
+      try {
+        const recentReadings = await this.prisma.meterReading.findMany({
+          where: {
+            meterId: meter.id,
+            status: 'VALID',
+            ...(data.roomId ? { roomId: data.roomId } : { contractId: data.contractId }),
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+          select: { id: true, value: true },
+        });
+        const baselineValues = (recentReadings || [])
+          .filter((r: any) => r.id !== reading.id)
+          .map((r: any) => Number(r.value));
+        const deltas: number[] = [];
+        for (let i = 0; i < baselineValues.length - 1 && deltas.length < 3; i++) {
+          const d = baselineValues[i] - baselineValues[i + 1];
+          if (d > 0) deltas.push(d);
+        }
+        const currentConsumption = numericValue - previousValue;
+        const avgConsumption =
+          deltas.length > 0 ? deltas.reduce((sum, v) => sum + v, 0) / deltas.length : 0;
+
+        if (avgConsumption > 0 && currentConsumption >= avgConsumption * 2) {
+          await this.outboxService.publishLocal(this.prisma, {
+            aggregateType: 'MeterReading',
+            aggregateId: reading.id,
+            aggregateRevision: 1,
+            subject: reading.id,
+            orderingKey: data.contractId,
+            source: 'servicehub.billing',
+            eventType: MeteringEventPatterns.SPIKE_DETECTED,
+            payload: {
+              contractId: data.contractId,
+              providerId,
+              meterId: meter.id,
+              roomId: data.roomId || null,
+              readingId: reading.id,
+              currentReading: numericValue,
+              previousReading: previousValue,
+              currentConsumption,
+              averageConsumption: Number(avgConsumption.toFixed(2)),
+              ratioPercent: Math.round((currentConsumption / avgConsumption) * 100),
+            },
+          });
+        }
+      } catch {
+        // Không làm rớt thao tác ghi chỉ số nếu outbox phụ bị lỗi
+      }
+    }
 
     return reading;
   }

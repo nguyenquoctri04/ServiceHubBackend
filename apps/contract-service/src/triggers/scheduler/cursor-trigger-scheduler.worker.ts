@@ -256,11 +256,14 @@ export class CursorTriggerSchedulerWorker implements OnModuleInit, OnModuleDestr
           continue;
         }
 
-        // 5. Human Gate vs Safe Action Execution
-        const requiresApproval = riskLevel === TriggerRiskLevel.HIGH;
+        // 5. Human Gate vs Integrity Tamper & PII Retention vs Safe Action Execution
+        const triggerCode = item.triggerVersion.triggerDefinition.code;
+        const isIntegrityTamper = triggerCode === 'TRIG_INTEGRITY_TAMPER';
+        const isPiiPurge = triggerCode === 'TRIG_PII_RETENTION_PURGE';
+        const requiresViolationApproval = riskLevel === TriggerRiskLevel.HIGH && !isIntegrityTamper && !isPiiPurge;
 
-        if (requiresApproval) {
-          // High Risk: Transition to AWAITING_APPROVAL and create auto-generated ViolationCase
+        if (requiresViolationApproval) {
+          // High Risk (Violation/Compliance Lock): Chuyển AWAITING_APPROVAL và tạo ViolationCase chờ con người duyệt
           await this.prisma.$transaction(async (tx) => {
             await this.ledger.transitionStatus(
               item.id,
@@ -315,13 +318,167 @@ export class CursorTriggerSchedulerWorker implements OnModuleInit, OnModuleDestr
               eventType: 'trigger.awaiting_approval.v1',
               payload: {
                 executionId: item.id,
-                triggerCode: item.triggerVersion.triggerDefinition.code,
+                triggerCode,
+                providerId: item.contract.providerId,
                 evaluatedAt: now.toISOString(),
               },
             });
           });
 
           result.awaitingApproval++;
+        } else if (isIntegrityTamper) {
+          // TRIG_INTEGRITY_TAMPER:
+          // Chạy đối soát hash ngay; nếu lệch hash thì đóng băng hợp đồng ngay lập tức,
+          // đẩy cảnh báo CRITICAL cho Admin + AuditLog và chuyển execution sang AWAITING_APPROVAL chờ Admin mở khóa.
+          let awaitingAdminUnlock = false;
+          await this.prisma.$transaction(async (tx) => {
+            let handlerResult: any = { executed: true };
+            const handler = this.handlerRegistry?.get(triggerCode);
+            if (handler) {
+              handlerResult = await handler.execute({
+                executionId: item.id,
+                contract: item.contract,
+                triggerVersion: item.triggerVersion,
+                inputSnapshot: inputPayload,
+                tx,
+                now,
+                outboxService: this.outboxService,
+              });
+            }
+
+            awaitingAdminUnlock = handlerResult?.actionTaken === 'INTEGRITY_TAMPER_DETECTED_FROZEN';
+
+            if (awaitingAdminUnlock) {
+              await this.ledger.transitionStatus(
+                item.id,
+                TriggerExecutionStatus.AWAITING_APPROVAL,
+                {
+                  resultPayload: {
+                    matched: true,
+                    requiresApproval: true,
+                    humanGateType: 'ADMIN_SECURITY_UNLOCK',
+                    handlerResult,
+                  },
+                },
+                tx,
+              );
+
+              await this.outboxService.publishLocal(tx, {
+                aggregateType: 'Contract',
+                aggregateId: item.contractId,
+                aggregateRevision: item.contract.revision,
+                orderingKey: item.contractId,
+                eventType: 'trigger.awaiting_approval.v1',
+                payload: {
+                  executionId: item.id,
+                  triggerCode,
+                  humanGateType: 'ADMIN_SECURITY_UNLOCK',
+                  severity: 'CRITICAL',
+                  evaluatedAt: now.toISOString(),
+                },
+              });
+            } else {
+              await this.ledger.transitionStatus(
+                item.id,
+                TriggerExecutionStatus.SUCCEEDED,
+                {
+                  resultPayload: {
+                    matched: true,
+                    executed: true,
+                    handlerResult,
+                  },
+                },
+                tx,
+              );
+            }
+          });
+
+          if (awaitingAdminUnlock) {
+            result.awaitingApproval++;
+          } else {
+            result.succeeded++;
+          }
+        } else if (isPiiPurge) {
+          // TRIG_PII_RETENTION_PURGE:
+          // Chạy tự động theo lịch nếu 0 LegalHold ACTIVE và 0 ViolationCase đang mở (chống race condition).
+          await this.prisma.$transaction(async (tx) => {
+            const openViolation = tx.violationCase?.findFirst
+              ? await tx.violationCase.findFirst({
+                  where: {
+                    contractId: item.contractId,
+                    status: { in: [ViolationCaseStatus.REPORTED] },
+                  },
+                  select: { id: true, status: true },
+                })
+              : null;
+
+            let handlerResult: any;
+            if (openViolation) {
+              await this.outboxService.publishLocal(tx, {
+                aggregateType: 'Contract',
+                aggregateId: item.contractId,
+                aggregateRevision: item.contract.revision,
+                orderingKey: item.contractId,
+                eventType: 'compliance.pii_purge_blocked.v1',
+                payload: {
+                  contractId: item.contractId,
+                  contractNumber: item.contract.contractNumber,
+                  openViolationCaseId: openViolation.id,
+                  reason: 'Có hồ sơ vi phạm/tranh chấp đang mở chưa giải quyết.',
+                  blockedAt: now.toISOString(),
+                  executionId: item.id,
+                },
+              });
+              handlerResult = {
+                success: true,
+                actionTaken: 'PURGE_BLOCKED_BY_OPEN_VIOLATION',
+                resultPayload: { blocked: true, openViolationCaseId: openViolation.id },
+              };
+            } else {
+              const handler = this.handlerRegistry?.get(triggerCode);
+              handlerResult = handler
+                ? await handler.execute({
+                    executionId: item.id,
+                    contract: item.contract,
+                    triggerVersion: item.triggerVersion,
+                    inputSnapshot: inputPayload,
+                    tx,
+                    now,
+                    outboxService: this.outboxService,
+                  })
+                : { executed: true };
+            }
+
+            await this.ledger.transitionStatus(
+              item.id,
+              TriggerExecutionStatus.SUCCEEDED,
+              {
+                resultPayload: {
+                  matched: true,
+                  executed: true,
+                  handlerResult,
+                },
+              },
+              tx,
+            );
+
+            await this.outboxService.publishLocal(tx, {
+              aggregateType: 'Contract',
+              aggregateId: item.contractId,
+              aggregateRevision: item.contract.revision,
+              orderingKey: item.contractId,
+              eventType: 'trigger.executed_safe.v1',
+              payload: {
+                executionId: item.id,
+                triggerCode,
+                actionConfig: item.triggerVersion.actionConfig,
+                handlerResult,
+                executedAt: now.toISOString(),
+              },
+            });
+          });
+
+          result.succeeded++;
         } else {
           // Safe Action: Execute directly (delegating to custom handler if registered) and transition to SUCCEEDED
           await this.prisma.$transaction(async (tx) => {

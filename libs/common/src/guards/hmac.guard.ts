@@ -4,6 +4,8 @@ import { RpcException } from '@nestjs/microservices';
 import { HmacService } from '../security/hmac.service';
 import { ReplayProtectionService } from '../security/replay-protection.service';
 import { SecureRpcRequest } from '../security/hmac.type';
+import { isAllowedEventSource } from '../constants/event.patterns';
+import { resolveEventHmacSecret, verifyCloudEventSignature } from '../reliability/outbox.service';
 
 interface ServiceCredentialEnv {
     nameEnv: string;
@@ -41,9 +43,24 @@ export class HmacGuard implements CanActivate {
         try {
             const request = context.switchToRpc().getData() as any;
 
-            // Bỏ qua kiểm tra RPC envelope nếu đây là EventEnvelope từ Saga / Transactional Outbox
-            // (Domain Events tuân theo chuẩn CloudEvents và đã được bảo vệ bởi Row Signature & Inbox deduplication)
+            // CloudEvents Domain Event từ Saga / Transactional Outbox:
+            // Bắt buộc xác thực nguồn gửi (ALLOWED_EVENT_SOURCES) và chữ ký HMAC của EventEnvelope.
             if (request?.specVersion && request?.eventType) {
+                if (!isAllowedEventSource(request.eventType, request.source)) {
+                    this.logger.warn(
+                        `HmacGuard: Untrusted CloudEvent source="${request.source}" for eventType="${request.eventType}"`,
+                    );
+                    throw new RpcException({ message: 'Untrusted event source', statusCode: 401 });
+                }
+
+                const eventSecret = resolveEventHmacSecret(this.config);
+                if (!verifyCloudEventSignature(request, eventSecret)) {
+                    this.logger.warn(
+                        `HmacGuard: Invalid or missing CloudEvent HMAC signature for eventType="${request.eventType}" id="${request.id}"`,
+                    );
+                    throw new RpcException({ message: 'Invalid CloudEvent HMAC signature', statusCode: 401 });
+                }
+
                 return true;
             }
 

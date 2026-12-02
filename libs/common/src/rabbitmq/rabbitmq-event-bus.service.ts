@@ -4,6 +4,8 @@ import * as amqp from 'amqp-connection-manager';
 import { ChannelWrapper } from 'amqp-connection-manager';
 import { TOPIC_EXCHANGE } from './rabbitmq-topology.service';
 
+const PUBLISH_TIMEOUT_MS = 10_000;
+
 @Injectable()
 export class RabbitMqEventBusService implements OnModuleDestroy {
   private readonly logger = new Logger(RabbitMqEventBusService.name);
@@ -13,8 +15,8 @@ export class RabbitMqEventBusService implements OnModuleDestroy {
   constructor(private readonly config: ConfigService) {}
 
   /**
-   * Kết nối lười (Lazy Connect): Chỉ mở connection khi thực sự có sự kiện cần phát tán (Outbox Worker).
-   * Giúp tiết kiệm connection tuyệt đối cho các service không phát domain events.
+   * Kết nối lười (Lazy Connect) với ConfirmChannel bật Publisher Confirms và Return Listener
+   * (bắt event unrouted khi mandatory=true theo RabbitMQ Reliability Guide).
    */
   private getChannel(): ChannelWrapper {
     if (this.channelWrapper) {
@@ -28,14 +30,25 @@ export class RabbitMqEventBusService implements OnModuleDestroy {
 
     this.connection = amqp.connect([url]);
     this.channelWrapper = this.connection.createChannel({
-      json: true,
+      confirm: true,
+      json: false,
+      publishTimeout: PUBLISH_TIMEOUT_MS,
       setup: async (channel: any) => {
         await channel.assertExchange(TOPIC_EXCHANGE, 'topic', { durable: true });
+        if (typeof channel.on === 'function') {
+          channel.on('return', (msg: any) => {
+            const routingKey = msg?.fields?.routingKey || 'unknown';
+            const replyText = msg?.properties?.headers?.['x-first-death-reason'] || msg?.fields?.replyText || 'NO_ROUTE';
+            this.logger.warn(
+              `[RMQ RETURN] Event routingKey="${routingKey}" không có queue nào bind nhận (${replyText}).`,
+            );
+          });
+        }
       },
     });
 
     this.channelWrapper.on('connect', () => {
-      this.logger.log('✅ RabbitMqEventBusService đã kết nối tới RabbitMQ Broker');
+      this.logger.log('✅ RabbitMqEventBusService đã kết nối tới RabbitMQ Broker (Publisher Confirms ON)');
     });
 
     this.channelWrapper.on('error', (err: any) => {
@@ -46,8 +59,7 @@ export class RabbitMqEventBusService implements OnModuleDestroy {
   }
 
   /**
-   * Phát tán Domain Event lên Topic Exchange.
-   * Đóng gói Buffer chuẩn format { pattern, data } tương thích 100% với NestJS Deserializer.
+   * Phát tán Domain Event lên Topic Exchange với Publisher Confirm + mandatory routing check.
    */
   async emit(eventType: string, envelope: any): Promise<void> {
     const ch = this.getChannel();
@@ -58,7 +70,9 @@ export class RabbitMqEventBusService implements OnModuleDestroy {
       Buffer.from(JSON.stringify(packet)),
       {
         persistent: true,
+        mandatory: true,
         contentType: 'application/json',
+        timeout: PUBLISH_TIMEOUT_MS,
       },
     );
   }

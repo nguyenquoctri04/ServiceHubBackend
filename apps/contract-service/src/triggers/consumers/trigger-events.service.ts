@@ -317,9 +317,9 @@ export class TriggerEventsService {
 
   /**
    * Lắng nghe sự kiện giải quyết tranh chấp (dispute.resolved.v1 hoặc violation.appeal_resolved.v1)
-   * Kích hoạt giải tỏa đóng băng và khôi phục các trigger về SCHEDULED
+   * Kích hoạt giải tỏa đóng băng và lập lịch TRIG_APPEAL_RESOLVED nếu khiếu nại được chấp thuận.
    */
-  async handleDisputeResolved(envelope: EventEnvelope<{ contractId: string; resolvedBy: string; notes?: string }>) {
+  async handleDisputeResolved(envelope: EventEnvelope<{ contractId: string; resolvedBy: string; notes?: string; appealId?: string; violationCaseId?: string; outcome?: string; decision?: string }>) {
     const consumerName = 'trigger-dispute-resolved-consumer';
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
@@ -331,7 +331,7 @@ export class TriggerEventsService {
 
     if (!claimed) return;
 
-    const { contractId, resolvedBy, notes } = envelope.payload || {};
+    const { contractId, resolvedBy, notes, appealId, violationCaseId, outcome, decision } = envelope.payload || {};
     if (!contractId) {
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
       return;
@@ -339,9 +339,176 @@ export class TriggerEventsService {
 
     try {
       await this.disputeFreezeService.unfreezeContractTriggers(contractId, resolvedBy || 'system', notes);
+
+      if ((outcome === 'APPROVED' || decision === 'APPROVED') && appealId) {
+        const appealTrigger = await this.prisma.triggerDefinition.findUnique({
+          where: { code: 'TRIG_APPEAL_RESOLVED' },
+          include: {
+            versions: {
+              where: { status: 'EFFECTIVE' },
+              orderBy: { version: 'desc' },
+              take: 1,
+            },
+          },
+        });
+        if (appealTrigger && appealTrigger.versions.length > 0) {
+          await this.ledger.recordOrGetExecution({
+            triggerVersionId: appealTrigger.versions[0].id,
+            triggerCode: appealTrigger.code,
+            contractId,
+            occurrenceKey: `appeal_resolved_${appealId}`,
+            idempotencyKey: `idemp_appeal_resolved_${appealId}`,
+            inputSnapshot: {
+              appealId,
+              violationCaseId,
+              outcome: 'APPROVED',
+              resolvedBy: resolvedBy || 'system',
+            },
+            nextAttemptAt: new Date(),
+          });
+        }
+      }
+
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
     } catch (err: any) {
       this.logger.error(`[handleDisputeResolved] Failed to unfreeze contract ${contractId}: ${err?.message || err}`);
+      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
+      throw err;
+    }
+  }
+
+  /**
+   * Lắng nghe hóa đơn chuyển quá hạn (billing.invoice_marked_overdue.v1)
+   * Lập lịch TRIG_PAYMENT_GRACE_EXCEED (Cure Period 10 ngày) và TRIG_PAYMENT_CRITICAL (sau khi hết Cure Period).
+   */
+  async handleInvoiceMarkedOverdue(envelope: EventEnvelope<{ invoiceId: string; contractId?: string; total?: number; overdueAt?: string; paymentDueDays?: number }>) {
+    const consumerName = 'trigger-invoice-overdue-consumer';
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId: envelope.id,
+      eventType: envelope.eventType,
+      producer: envelope.source,
+      orderingKey: envelope.orderingKey,
+    });
+    if (!claimed) return;
+
+    const { invoiceId, contractId, total, overdueAt } = envelope.payload || {};
+    if (!contractId || !invoiceId) {
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+      return;
+    }
+
+    try {
+      const isFrozen = await this.disputeFreezeService.isContractFrozen(contractId);
+      if (isFrozen) {
+        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+        return;
+      }
+
+      const [graceTrigger, criticalTrigger] = await Promise.all([
+        this.prisma.triggerDefinition.findUnique({
+          where: { code: 'TRIG_PAYMENT_GRACE_EXCEED' },
+          include: { versions: { where: { status: 'EFFECTIVE' }, orderBy: { version: 'desc' }, take: 1 } },
+        }),
+        this.prisma.triggerDefinition.findUnique({
+          where: { code: 'TRIG_PAYMENT_CRITICAL' },
+          include: { versions: { where: { status: 'EFFECTIVE' }, orderBy: { version: 'desc' }, take: 1 } },
+        }),
+      ]);
+
+      const overdueTime = overdueAt ? new Date(overdueAt).getTime() : Date.now();
+
+      if (graceTrigger?.versions?.length) {
+        await this.ledger.recordOrGetExecution({
+          triggerVersionId: graceTrigger.versions[0].id,
+          triggerCode: graceTrigger.code,
+          contractId,
+          occurrenceKey: `${invoiceId}_grace_exceed`,
+          idempotencyKey: `idemp_grace_${invoiceId}`,
+          inputSnapshot: {
+            invoiceId,
+            debtAmount: total || 0,
+            curePeriodDays: 10,
+            overdueAt: new Date(overdueTime).toISOString(),
+          },
+          nextAttemptAt: BusinessHoursFilter.scheduleExecutionTime(new Date(overdueTime), false, 5, 20),
+        });
+      }
+
+      if (criticalTrigger?.versions?.length) {
+        const criticalDate = new Date(overdueTime + 10 * 24 * 60 * 60 * 1000);
+        await this.ledger.recordOrGetExecution({
+          triggerVersionId: criticalTrigger.versions[0].id,
+          triggerCode: criticalTrigger.code,
+          contractId,
+          occurrenceKey: `${invoiceId}_payment_critical`,
+          idempotencyKey: `idemp_critical_${invoiceId}`,
+          inputSnapshot: {
+            invoiceId,
+            debtAmount: total || 0,
+            daysOverdue: 15,
+            bypassBusinessHours: true,
+          },
+          nextAttemptAt: criticalDate,
+        });
+      }
+
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+    } catch (err: any) {
+      this.logger.error(`[handleInvoiceMarkedOverdue] Failed for ${envelope.id}: ${err?.message || err}`);
+      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
+      throw err;
+    }
+  }
+
+  /**
+   * Lắng nghe đột biến sản lượng công tơ (metering.spike_detected.v1) -> lập lịch TRIG_METER_SPIKE_ALERT
+   */
+  async handleMeteringSpikeDetected(envelope: EventEnvelope<{ contractId: string; readingId: string; meterId?: string; currentConsumption: number; averageConsumption: number; ratioPercent?: number }>) {
+    const consumerName = 'trigger-metering-spike-consumer';
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId: envelope.id,
+      eventType: envelope.eventType,
+      producer: envelope.source,
+      orderingKey: envelope.orderingKey,
+    });
+    if (!claimed) return;
+
+    const { contractId, readingId, meterId, currentConsumption, averageConsumption, ratioPercent } = envelope.payload || {};
+    if (!contractId || !readingId) {
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+      return;
+    }
+
+    try {
+      const trigger = await this.prisma.triggerDefinition.findUnique({
+        where: { code: 'TRIG_METER_SPIKE_ALERT' },
+        include: { versions: { where: { status: 'EFFECTIVE' }, orderBy: { version: 'desc' }, take: 1 } },
+      });
+
+      if (trigger?.versions?.length) {
+        await this.ledger.recordOrGetExecution({
+          triggerVersionId: trigger.versions[0].id,
+          triggerCode: trigger.code,
+          contractId,
+          occurrenceKey: `spike_${readingId}`,
+          idempotencyKey: `idemp_spike_${readingId}`,
+          inputSnapshot: {
+            readingId,
+            meterId,
+            currentConsumption,
+            averageConsumption,
+            ratioPercent,
+            bypassBusinessHours: true,
+          },
+          nextAttemptAt: new Date(),
+        });
+      }
+
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+    } catch (err: any) {
+      this.logger.error(`[handleMeteringSpikeDetected] Failed for ${envelope.id}: ${err?.message || err}`);
       await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
       throw err;
     }
@@ -724,6 +891,275 @@ export class TriggerEventsService {
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
     } catch (err: any) {
       this.logger.error(`[handleComplianceDocumentExpired] Lỗi xử lý event ${envelope.id}: ${err?.message || err}`);
+      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
+      throw err;
+    }
+  }
+
+  /**
+   * Internal RPC: Kiểm tra điều kiện an toàn trước khi Identity Service xóa/ẩn PII (NĐ 13/2023/NĐ-CP).
+   * Bắt buộc: 0 LegalHold ACTIVE, 0 ViolationCase đang mở (REPORTED/IN_DISPUTE), 0 hợp đồng còn hiệu lực khác của customer.
+   */
+  async checkPiiPurgeSafety(payload: { contractId: string; customerId?: string }) {
+    const contract = await this.prisma.contract.findUnique({
+      where: { id: payload.contractId },
+      select: { id: true, customerId: true, status: true, endDate: true, updatedAt: true },
+    });
+
+    if (!contract) {
+      return {
+        safeToPurge: false,
+        contractId: payload.contractId,
+        customerId: payload.customerId || null,
+        activeLegalHolds: 0,
+        openViolationCases: 0,
+        activeOtherContracts: 0,
+        reason: 'CONTRACT_NOT_FOUND',
+      };
+    }
+
+    const customerId = payload.customerId || contract.customerId;
+    const [activeLegalHolds, openViolationCases, activeOtherContracts] = await Promise.all([
+      this.prisma.legalHold.count({
+        where: { contractId: contract.id, status: 'ACTIVE' as any },
+      }),
+      this.prisma.violationCase.count({
+        where: {
+          contractId: contract.id,
+          status: { in: [ViolationCaseStatus.REPORTED] },
+        },
+      }),
+      customerId
+        ? this.prisma.contract.count({
+            where: {
+              customerId,
+              id: { not: contract.id },
+              status: {
+                in: [
+                  ContractStatus.DRAFT,
+                  ContractStatus.PENDING_SIGNATURE,
+                  ContractStatus.PENDING_PAYMENT,
+                  ContractStatus.ACTIVE,
+                ],
+              },
+            },
+          })
+        : Promise.resolve(0),
+    ]);
+
+    const safeToPurge =
+      activeLegalHolds === 0 && openViolationCases === 0 && activeOtherContracts === 0;
+
+    return {
+      safeToPurge,
+      contractId: contract.id,
+      customerId,
+      activeLegalHolds,
+      openViolationCases,
+      activeOtherContracts,
+      reason: safeToPurge
+        ? 'OK'
+        : activeLegalHolds > 0
+          ? 'ACTIVE_LEGAL_HOLD'
+          : openViolationCases > 0
+            ? 'OPEN_VIOLATION_CASE'
+            : 'CUSTOMER_HAS_OTHER_ACTIVE_CONTRACTS',
+    };
+  }
+
+  /**
+   * Internal RPC: Admin xử lý Human Gate cho TRIG_INTEGRITY_TAMPER (ADMIN_SECURITY_UNLOCK).
+   * Cho phép mở băng hợp đồng sau khi kiểm chứng tính toàn vẹn hoặc chấm dứt hợp đồng vi phạm bảo mật.
+   */
+  async resolveIntegrityTamper(payload: {
+    contractId: string;
+    executionId?: string;
+    adminUserId: string;
+    resolution: 'UNFREEZE' | 'TERMINATE';
+    reason?: string;
+  }) {
+    const execution = payload.executionId
+      ? await this.prisma.triggerExecution.findUnique({ where: { id: payload.executionId } })
+      : await this.prisma.triggerExecution.findFirst({
+          where: {
+            contractId: payload.contractId,
+            triggerVersion: { triggerDefinition: { code: 'TRIG_INTEGRITY_TAMPER' } },
+            status: TriggerExecutionStatus.AWAITING_APPROVAL,
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+
+    if (!execution || execution.contractId !== payload.contractId) {
+      return {
+        resolved: false,
+        reason: 'INTEGRITY_EXECUTION_NOT_FOUND',
+      };
+    }
+
+    if (execution.status !== TriggerExecutionStatus.AWAITING_APPROVAL) {
+      return {
+        resolved: true,
+        alreadyResolved: true,
+        executionId: execution.id,
+        status: execution.status,
+      };
+    }
+
+    const adminUserId = payload.adminUserId || 'admin';
+    const note = payload.reason || `Admin ${payload.resolution} integrity lock`;
+    const prevPayload =
+      typeof execution.resultPayload === 'object' && execution.resultPayload
+        ? (execution.resultPayload as Record<string, any>)
+        : {};
+
+    if (payload.resolution === 'TERMINATE') {
+      await this.prisma.$transaction(async (tx) => {
+        const contract = await tx.contract.update({
+          where: { id: payload.contractId },
+          data: {
+            status: ContractStatus.TERMINATED,
+            isExecutionPaused: true,
+            revision: { increment: 1 },
+            updatedAt: new Date(),
+          },
+        });
+
+        await this.ledger.transitionStatus(
+          execution.id,
+          TriggerExecutionStatus.SUCCEEDED,
+          {
+            resultPayload: {
+              ...prevPayload,
+              adminResolution: 'TERMINATE',
+              approvedBy: adminUserId,
+              approvedAt: new Date().toISOString(),
+              resolvedBy: adminUserId,
+              reason: note,
+            },
+          },
+          tx,
+        );
+
+        await this.outboxService.publishLocal(tx, {
+          aggregateType: 'Contract',
+          aggregateId: contract.id,
+          aggregateRevision: contract.revision,
+          orderingKey: contract.id,
+          eventType: 'contract.terminated.v1',
+          payload: {
+            contractId: contract.id,
+            contractNumber: contract.contractNumber,
+            providerId: contract.providerId,
+            customerId: contract.customerId,
+            reason: note,
+            terminatedBy: adminUserId,
+            executionId: execution.id,
+          },
+        });
+      });
+
+      return {
+        resolved: true,
+        resolution: 'TERMINATE',
+        executionId: execution.id,
+        contractId: payload.contractId,
+      };
+    }
+
+    await this.ledger.transitionStatus(execution.id, TriggerExecutionStatus.SUCCEEDED, {
+      resultPayload: {
+        ...prevPayload,
+        adminResolution: 'UNFREEZE',
+        approvedBy: adminUserId,
+        approvedAt: new Date().toISOString(),
+        resolvedBy: adminUserId,
+        reason: note,
+      },
+    });
+
+    await this.disputeFreezeService.unfreezeContractTriggers(payload.contractId, adminUserId, note);
+
+    return {
+      resolved: true,
+      resolution: 'UNFREEZE',
+      executionId: execution.id,
+      contractId: payload.contractId,
+    };
+  }
+
+  /**
+   * Fact hủy lịch dịch vụ ngoài (catalog.booking.cancelled.v1):
+   * Lập lịch đánh giá TRIG_LATE_CANCELLATION nếu khách hủy sát giờ hẹn (< 2 giờ).
+   */
+  async handleBookingCancelled(
+    envelope: EventEnvelope<{
+      contractId: string;
+      bookingId?: string;
+      appointmentTime?: string;
+      cancelledAt?: string;
+      hoursBeforeAppointment?: number;
+      feeRate?: number;
+    }>,
+  ) {
+    const consumerName = 'trigger-booking-cancelled-consumer';
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId: envelope.id,
+      eventType: envelope.eventType,
+      producer: envelope.source,
+      orderingKey: envelope.orderingKey,
+    });
+    if (!claimed) return;
+
+    const { contractId, bookingId, appointmentTime, cancelledAt, hoursBeforeAppointment, feeRate } =
+      envelope.payload || {};
+    if (!contractId) {
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+      return;
+    }
+
+    try {
+      const isFrozen = await this.disputeFreezeService.isContractFrozen(contractId);
+      if (isFrozen) {
+        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+        return;
+      }
+
+      const lateCancelTrigger = await this.prisma.triggerDefinition.findUnique({
+        where: { code: 'TRIG_LATE_CANCELLATION' },
+        include: { versions: { where: { status: 'EFFECTIVE' }, orderBy: { version: 'desc' }, take: 1 } },
+      });
+
+      if (lateCancelTrigger?.versions?.length) {
+        let computedHours = hoursBeforeAppointment;
+        if (computedHours === undefined && appointmentTime) {
+          const apptMs = new Date(appointmentTime).getTime();
+          const cancelMs = cancelledAt ? new Date(cancelledAt).getTime() : Date.now();
+          computedHours = Math.max(0, Number(((apptMs - cancelMs) / (1000 * 60 * 60)).toFixed(2)));
+        }
+
+        const refKey = bookingId || envelope.id;
+        await this.ledger.recordOrGetExecution({
+          triggerVersionId: lateCancelTrigger.versions[0].id,
+          triggerCode: lateCancelTrigger.code,
+          contractId,
+          occurrenceKey: `late_cancel_${refKey}`,
+          idempotencyKey: `idemp_late_cancel_${refKey}`,
+          inputSnapshot: {
+            bookingId,
+            appointmentTime,
+            cancelledAt: cancelledAt || new Date().toISOString(),
+            hoursBeforeAppointment: computedHours ?? 0,
+            feeRate: feeRate ?? 0.08,
+            bypassBusinessHours: true,
+          },
+          nextAttemptAt: new Date(),
+        });
+      }
+
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+    } catch (err: any) {
+      this.logger.error(`[handleBookingCancelled] Failed for contract ${contractId}: ${err?.message || err}`);
       await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
       throw err;
     }

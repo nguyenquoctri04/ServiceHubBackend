@@ -112,15 +112,17 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       this.logger.error(`Failed to reconcile broken contract files: ${err?.message || err}`);
     });
 
-    // P-1: Quét và tự động hủy các hợp đồng quá hạn 48h chờ ký số để giải phóng phòng
-    this.signingExpiryTimeout = setTimeout(() => {
-      void this.expirePendingSignatureContracts();
-    }, 10 * 1000); // Lần đầu sau 10s khởi động
+    // P-1: Quét và tự động hủy các hợp đồng quá hạn 48h chờ ký số (tắt nếu TriggerScheduleScannerWorker đang bật)
+    if (process.env.TRIGGER_SCANNER_ENABLED !== 'true') {
+      this.signingExpiryTimeout = setTimeout(() => {
+        void this.expirePendingSignatureContracts();
+      }, 10 * 1000); // Lần đầu sau 10s khởi động
 
-    this.signingExpiryInterval = setInterval(() => {
-      void this.expirePendingSignatureContracts();
-    }, 15 * 60 * 1000); // Định kỳ mỗi 15 phút
-    this.signingExpiryInterval.unref();
+      this.signingExpiryInterval = setInterval(() => {
+        void this.expirePendingSignatureContracts();
+      }, 15 * 60 * 1000); // Định kỳ mỗi 15 phút
+      this.signingExpiryInterval.unref();
+    }
   }
 
   onModuleDestroy() {

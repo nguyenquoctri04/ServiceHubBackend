@@ -5,6 +5,10 @@ import { SERVICE_QUEUES, getRabbitMqClientOptions } from '@app/common';
 import { ProvidersController } from './providers.controller';
 import { ProvidersService } from './providers.service';
 import { LegalDocumentExpiryWorker } from './legal-document-expiry.worker';
+import {
+  IdentityComplianceController,
+  IdentityComplianceService,
+} from './identity-compliance.consumer';
 
 @Module({
   imports: [
@@ -18,8 +22,8 @@ import { LegalDocumentExpiryWorker } from './legal-document-expiry.worker';
       },
     ]),
   ],
-  controllers: [ProvidersController],
-  providers: [ProvidersService, LegalDocumentExpiryWorker],
-  exports: [ProvidersService, LegalDocumentExpiryWorker],
+  controllers: [ProvidersController, IdentityComplianceController],
+  providers: [ProvidersService, LegalDocumentExpiryWorker, IdentityComplianceService],
+  exports: [ProvidersService, LegalDocumentExpiryWorker, IdentityComplianceService],
 })
-export class ProvidersModule {}
+export class ProvidersModule { }

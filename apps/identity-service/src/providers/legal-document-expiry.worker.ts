@@ -1,7 +1,21 @@
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Inject, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { ClientProxy } from '@nestjs/microservices';
+import { createHash } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
-import { ComplianceEventPatterns, RedisService, tryAcquireRedisLock, releaseRedisLock } from '@app/common';
+import {
+  ComplianceEventPatterns,
+  RedisService,
+  computeCloudEventSignature,
+  releaseRedisLock,
+  resolveEventHmacSecret,
+  tryAcquireRedisLock,
+} from '@app/common';
+
+function toDeterministicUuid(seed: string): string {
+  const hex = createHash('sha256').update(seed).digest('hex').slice(0, 32);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
 
 export interface ExpiryScanResult {
   scanned: number;
@@ -22,7 +36,8 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
     private readonly prisma: PrismaService,
     @Inject('CONTRACT_SERVICE') private readonly contractClient: ClientProxy,
     @Optional() private readonly redisService?: RedisService,
-  ) {}
+    @Optional() private readonly configService?: ConfigService,
+  ) { }
 
   onModuleInit() {
     // 1. Chạy lần đầu sau 15 giây khởi động
@@ -163,8 +178,8 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
           if (!this.processedToday.has(dedupeKey)) {
             this.processedToday.add(dedupeKey);
 
-            const payload = {
-              id: `exp_${doc.id}_${todayStr}`,
+            const payload: any = {
+              id: toDeterministicUuid(`exp:${doc.id}:${todayStr}`),
               specVersion: '1.0',
               eventType: ComplianceEventPatterns.DOCUMENT_EXPIRED,
               source: 'identity-service',
@@ -181,6 +196,10 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
                 daysExpired: Math.abs(diffDays),
               },
             };
+            payload.eventSignature = computeCloudEventSignature(
+              payload,
+              resolveEventHmacSecret(this.configService),
+            );
 
             this.contractClient.emit(ComplianceEventPatterns.DOCUMENT_EXPIRED, payload);
             this.logger.warn(
@@ -194,8 +213,8 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
           if (!this.processedToday.has(dedupeKey)) {
             this.processedToday.add(dedupeKey);
 
-            const payload = {
-              id: `warn_${doc.id}_${todayStr}`,
+            const payload: any = {
+              id: toDeterministicUuid(`warn:${doc.id}:${todayStr}`),
               specVersion: '1.0',
               eventType: ComplianceEventPatterns.DOCUMENT_EXPIRING,
               source: 'identity-service',
@@ -212,6 +231,10 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
                 daysRemaining: diffDays,
               },
             };
+            payload.eventSignature = computeCloudEventSignature(
+              payload,
+              resolveEventHmacSecret(this.configService),
+            );
 
             this.contractClient.emit(ComplianceEventPatterns.DOCUMENT_EXPIRING, payload);
             this.logger.log(

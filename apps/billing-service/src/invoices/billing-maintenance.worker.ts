@@ -20,9 +20,12 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
   private reconcileTimer?: NodeJS.Timeout;
   private overdueStartupTimer?: NodeJS.Timeout;
   private overdueTimer?: NodeJS.Timeout;
+  private issuedStartupTimer?: NodeJS.Timeout;
+  private issuedTimer?: NodeJS.Timeout;
   private isPurging = false;
   private isReconciling = false;
   private isCheckingOverdue = false;
+  private isEmittingIssued = false;
   private lastPurgeDate?: string;
 
   constructor(
@@ -63,8 +66,19 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
     }, 15 * 60 * 1000);
     this.overdueTimer.unref();
 
+    // 4. Phát bù sự kiện billing.invoice_issued.v1 cho hóa đơn UNPAID mới tạo
+    this.issuedStartupTimer = setTimeout(() => {
+      void this.emitPendingIssuedInvoiceEvents();
+    }, 45 * 1000);
+    this.issuedStartupTimer.unref();
+
+    this.issuedTimer = setInterval(() => {
+      void this.emitPendingIssuedInvoiceEvents();
+    }, 5 * 60 * 1000);
+    this.issuedTimer.unref();
+
     this.logger.log(
-      'BillingMaintenanceWorker đã khởi động (Retention: hàng ngày lúc 02:00, Reconciliation: 30m/lần, OverdueCheck: 15m/lần)',
+      'BillingMaintenanceWorker đã khởi động (Retention: hàng ngày lúc 02:00, Reconciliation: 30m/lần, OverdueCheck: 15m/lần, IssuedCheck: 5m/lần)',
     );
   }
 
@@ -74,6 +88,8 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
     if (this.reconcileTimer) clearInterval(this.reconcileTimer);
     if (this.overdueStartupTimer) clearTimeout(this.overdueStartupTimer);
     if (this.overdueTimer) clearInterval(this.overdueTimer);
+    if (this.issuedStartupTimer) clearTimeout(this.issuedStartupTimer);
+    if (this.issuedTimer) clearInterval(this.issuedTimer);
   }
 
   private async tryAcquireDistributedLock(lockKey: string, ttlSeconds: number): Promise<string | null> {
@@ -352,6 +368,112 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
       this.logger.error(`[OverdueCheck] Lỗi trong chu kỳ quét quá hạn: ${error?.message || error}`);
     } finally {
       this.isCheckingOverdue = false;
+      await this.releaseDistributedLock(lockKey, lockToken);
+    }
+  }
+
+  /**
+   * Phát Outbox billing.invoice_issued.v1 cho các hóa đơn UNPAID mới tạo chưa từng phát event
+   * (kích hoạt TRIG_PAYMENT_REMIND tự động).
+   */
+  async emitPendingIssuedInvoiceEvents(): Promise<number> {
+    if (this.isEmittingIssued || !this.prisma.outboxMessage?.findMany) return 0;
+    const lockKey = 'sh:lock:billing:issued-event-scan';
+    const lockToken = await this.tryAcquireDistributedLock(lockKey, 120);
+    if (!lockToken) return 0;
+    this.isEmittingIssued = true;
+
+    try {
+      const lookbackSince = new Date(Date.now() - 48 * 60 * 60 * 1000);
+      const recentInvoices = await this.prisma.invoice.findMany({
+        where: {
+          status: 'UNPAID',
+          contractId: { not: null },
+          createdAt: { gte: lookbackSince },
+        },
+        orderBy: { createdAt: 'asc' },
+        take: 50,
+        select: {
+          id: true,
+          invoiceNumber: true,
+          contractId: true,
+          providerId: true,
+          customerId: true,
+          total: true,
+          createdAt: true,
+        },
+      });
+      if (!recentInvoices?.length) return 0;
+
+      const invoiceIds = recentInvoices.map((inv: any) => inv.id);
+      const alreadyEmitted = await this.prisma.outboxMessage.findMany({
+        where: {
+          eventType: BillingEventPatterns.INVOICE_ISSUED,
+          aggregateId: { in: invoiceIds },
+        },
+        select: { aggregateId: true },
+      });
+      const emittedSet = new Set(alreadyEmitted.map((row: any) => row.aggregateId));
+      const pending = recentInvoices.filter((inv: any) => !emittedSet.has(inv.id));
+      if (pending.length === 0) return 0;
+
+      const contractDueDays = new Map<string, number>();
+      let count = 0;
+
+      for (const inv of pending) {
+        let paymentDueDays = 5;
+        if (inv.contractId) {
+          if (contractDueDays.has(inv.contractId)) {
+            paymentDueDays = contractDueDays.get(inv.contractId)!;
+          } else {
+            try {
+              const contract = await this.secureRpc.send<any>(
+                this.contractClient,
+                { cmd: ProviderContractPatterns.FIND_ONE },
+                { providerId: inv.providerId, contractId: inv.contractId },
+                5000,
+              );
+              const customDays = Number(contract?.termsParameters?.paymentDueDays);
+              if (Number.isFinite(customDays) && customDays > 0) {
+                paymentDueDays = customDays;
+              }
+            } catch {
+              // fallback 5 ngày
+            }
+            contractDueDays.set(inv.contractId, paymentDueDays);
+          }
+        }
+
+        const dueDate = new Date(new Date(inv.createdAt).getTime() + paymentDueDays * 86_400_000).toISOString();
+        await this.prisma.$transaction(async (tx: any) => {
+          await this.outboxService.publishLocal(tx, {
+            aggregateType: 'Invoice',
+            aggregateId: inv.id,
+            aggregateRevision: 1,
+            subject: inv.id,
+            orderingKey: inv.contractId || inv.id,
+            source: 'servicehub.billing',
+            eventType: BillingEventPatterns.INVOICE_ISSUED,
+            payload: {
+              invoiceId: inv.id,
+              invoiceNumber: inv.invoiceNumber,
+              contractId: inv.contractId,
+              providerId: inv.providerId,
+              customerId: inv.customerId,
+              totalAmount: Number(inv.total),
+              dueDate,
+            },
+          });
+        });
+        count++;
+      }
+
+      return count;
+    } catch (error: any) {
+      this.logger.warn(`[IssuedInvoiceScan] Lỗi quét phát sự kiện INVOICE_ISSUED: ${error?.message || error}`);
+      return 0;
+    } finally {
+      this.isEmittingIssued = false;
       await this.releaseDistributedLock(lockKey, lockToken);
     }
   }

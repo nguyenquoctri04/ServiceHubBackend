@@ -1,8 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { isObservable, lastValueFrom } from 'rxjs';
-import { OutboxService } from './outbox.service';
+import { computeCloudEventSignature, OutboxService } from './outbox.service';
 import { OutboxMessageRow, EventEnvelope } from './reliability.types';
+
+const PUBLISH_CONCURRENCY = 10;
+const CLAIM_LEASE_MS = 30_000;
 
 @Injectable()
 export class OutboxPollerService {
@@ -11,19 +14,19 @@ export class OutboxPollerService {
   constructor(private readonly outboxService: OutboxService) {}
 
   /**
-   * Quét và phát các bản ghi Outbox đang chờ xử lý.
-   * Bọc toàn bộ chu trình SELECT ... FOR UPDATE SKIP LOCKED + publish + update
-   * trong cùng 1 transaction để đảm bảo row lock được giữ trọn vẹn giữa các worker.
+   * Two-phase Outbox Relay:
+   * Phase 1 (DB Transaction ngắn): Khóa hàng SKIP LOCKED, verify chữ ký DB (TAMPERED),
+   * gia hạn lease tạm (nextAttemptAt + 30s) rồi đóng transaction để không giữ lock khi gọi RabbitMQ.
+   * Phase 2 (Ngoài Transaction): Ký HMAC CloudEvent + publish qua Broker (có giới hạn concurrency),
+   * sau đó cập nhật PUBLISHED hoặc tăng attemptCount / DEAD_LETTER.
    */
   async processPendingMessages(
     prisma: any,
     clientProxy: ClientProxy,
     batchSize = 50,
   ): Promise<number> {
-    const runInTx = async (tx: any): Promise<number> => {
+    const claimPending = async (tx: any): Promise<OutboxMessageRow[]> => {
       const now = new Date();
-
-      // 1. Quét các dòng PENDING chưa bị khóa bởi worker khác
       const pendingRows: OutboxMessageRow[] = await tx.$queryRaw`
         SELECT 
           id, spec_version as "specVersion", event_type as "eventType", source, subject,
@@ -41,15 +44,12 @@ export class OutboxPollerService {
       `;
 
       if (!pendingRows || pendingRows.length === 0) {
-        return 0;
+        return [];
       }
 
-      let processedCount = 0;
-
+      const validRows: OutboxMessageRow[] = [];
       for (const row of pendingRows) {
-        // 2. Chống Insider Threat: Kiểm tra chữ ký HMAC
-        const isSignatureValid = this.outboxService.verifySignature(row);
-        if (!isSignatureValid) {
+        if (!this.outboxService.verifySignature(row)) {
           this.logger.error(
             `[SECURITY ALERT] Phát hiện bản ghi Outbox ${row.id} có chữ ký HMAC không hợp lệ! Nghi vấn can thiệp DB trực tiếp.`,
           );
@@ -63,72 +63,104 @@ export class OutboxPollerService {
           });
           continue;
         }
-
-        // 3. Đóng gói Event Envelope theo chuẩn CloudEvents
-        const envelope: EventEnvelope = {
-          id: row.id,
-          specVersion: row.specVersion || '1.0',
-          eventType: row.eventType,
-          source: row.source,
-          subject: row.subject,
-          orderingKey: row.orderingKey,
-          aggregateType: row.aggregateType,
-          aggregateId: row.aggregateId,
-          aggregateRevision: row.aggregateRevision,
-          payload: row.payload,
-          correlationId: row.correlationId || undefined,
-          occurredAt: new Date(row.occurredAt).toISOString(),
-        };
-
-        try {
-          // 4. Phát tán sự kiện qua Message Broker (await cả Promise lẫn Observable)
-          const emitResult = clientProxy.emit(row.eventType, envelope) as unknown;
-          if (isObservable(emitResult)) {
-            await lastValueFrom(emitResult);
-          } else if (emitResult && typeof (emitResult as Promise<unknown>).then === 'function') {
-            await emitResult;
-          }
-
-          // 5. Cập nhật thành công (PUBLISHED)
-          await tx.outboxMessage.update({
-            where: { id: row.id },
-            data: {
-              status: 'PUBLISHED',
-              publishedAt: new Date(),
-            },
-          });
-
-          processedCount++;
-        } catch (error: any) {
-          // 6. Xử lý lỗi & Exponential Backoff
-          const nextAttemptCount = row.attemptCount + 1;
-          const isDeadLetter = nextAttemptCount >= row.maxAttempts;
-          const delayMs = Math.min(Math.pow(2, row.attemptCount) * 1000, 60000); // Tối đa 60s
-          const nextAttemptAt = new Date(Date.now() + delayMs);
-
-          this.logger.warn(
-            `[OutboxPoller] Thất bại khi phát event ${row.id} (${row.eventType}). Lần thử: ${nextAttemptCount}/${row.maxAttempts}. Lỗi: ${error?.message}`,
-          );
-
-          await tx.outboxMessage.update({
-            where: { id: row.id },
-            data: {
-              attemptCount: nextAttemptCount,
-              nextAttemptAt,
-              status: isDeadLetter ? 'DEAD_LETTER' : 'PENDING',
-              lastErrorCode: error?.name || 'EMIT_ERROR',
-              lastErrorMessage: error?.message || String(error),
-            },
-          });
-        }
+        validRows.push(row);
       }
 
-      return processedCount;
+      if (validRows.length > 0 && typeof tx.outboxMessage?.updateMany === 'function') {
+        await tx.outboxMessage.updateMany({
+          where: { id: { in: validRows.map((row) => row.id) } },
+          data: { nextAttemptAt: new Date(now.getTime() + CLAIM_LEASE_MS) },
+        });
+      }
+
+      return validRows;
     };
 
-    if (typeof prisma.$transaction === 'function') {
-      return prisma.$transaction(runInTx, { timeout: 15000 });
+    const validRows =
+      typeof prisma.$transaction === 'function'
+        ? await prisma.$transaction(claimPending, { timeout: 5000 })
+        : await claimPending(prisma);
+
+    if (validRows.length === 0) {
+      return 0;
     }
-    return runInTx(prisma);
+
+    const secret =
+      typeof (this.outboxService as any).getHmacSecret === 'function'
+        ? (this.outboxService as any).getHmacSecret()
+        : '';
+
+    let processedCount = 0;
+
+    for (let i = 0; i < validRows.length; i += PUBLISH_CONCURRENCY) {
+      const chunk = validRows.slice(i, i + PUBLISH_CONCURRENCY);
+      const results = await Promise.allSettled(
+        chunk.map(async (row) => {
+          const envelope: EventEnvelope = {
+            id: row.id,
+            specVersion: row.specVersion || '1.0',
+            eventType: row.eventType,
+            source: row.source,
+            subject: row.subject,
+            orderingKey: row.orderingKey,
+            aggregateType: row.aggregateType,
+            aggregateId: row.aggregateId,
+            aggregateRevision: row.aggregateRevision,
+            payload: row.payload,
+            correlationId: row.correlationId || undefined,
+            occurredAt: new Date(row.occurredAt).toISOString(),
+          };
+          if (secret) {
+            envelope.eventSignature = computeCloudEventSignature(envelope, secret);
+          }
+
+          try {
+            const emitResult = clientProxy.emit(row.eventType, envelope) as unknown;
+            if (isObservable(emitResult)) {
+              await lastValueFrom(emitResult);
+            } else if (emitResult && typeof (emitResult as Promise<unknown>).then === 'function') {
+              await emitResult;
+            }
+
+            await prisma.outboxMessage.update({
+              where: { id: row.id },
+              data: {
+                status: 'PUBLISHED',
+                publishedAt: new Date(),
+              },
+            });
+            return true;
+          } catch (error: any) {
+            const maxAttempts = row.maxAttempts ?? 5;
+            const nextAttemptCount = (row.attemptCount ?? 0) + 1;
+            const isDeadLetter = nextAttemptCount >= maxAttempts;
+            const delayMs = Math.min(Math.pow(2, row.attemptCount ?? 0) * 1000, 60000);
+            const nextAttemptAt = new Date(Date.now() + delayMs);
+
+            this.logger.warn(
+              `[OutboxPoller] Thất bại khi phát event ${row.id} (${row.eventType}). Lần thử: ${nextAttemptCount}/${maxAttempts}. Lỗi: ${error?.message}`,
+            );
+
+            await prisma.outboxMessage.update({
+              where: { id: row.id },
+              data: {
+                attemptCount: nextAttemptCount,
+                nextAttemptAt,
+                status: isDeadLetter ? 'DEAD_LETTER' : 'PENDING',
+                lastErrorCode: error?.name || 'EMIT_ERROR',
+                lastErrorMessage: error?.message || String(error),
+              },
+            });
+            return false;
+          }
+        }),
+      );
+
+      processedCount += results.filter(
+        (res) => res.status === 'fulfilled' && res.value === true,
+      ).length;
+    }
+
+    return processedCount;
   }
 }

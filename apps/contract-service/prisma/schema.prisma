@@ -39,6 +39,11 @@ model Contract {
   @@index([roomId])
   @@index([status])
   @@index([providerId, status, customerId])
+  @@index([status, endDate])
+  @@index([status, startDate])
+  @@index([status, updatedAt])
+  @@index([status, createdAt])
+  @@index([isExecutionPaused, status])
   @@map("contract")
 }
 
@@ -215,6 +220,7 @@ model Restriction {
   @@index([customerId])
   @@index([serviceId])
   @@index([scopeType])
+  @@index([isDeleted, endAt])
   @@map("restriction")
 }
 
@@ -233,6 +239,7 @@ model ViolationAppeal {
 
   @@index([violationCaseId])
   @@index([appellantId])
+  @@index([status, createdAt])
   @@map("violation_appeal")
 }
 
@@ -407,7 +414,7 @@ model OutboxMessage {
 
   @@index([status, nextAttemptAt, occurredAt], name: "idx_outbox_polling")
   @@index([aggregateType, aggregateId], name: "idx_outbox_aggregate")
-  @@unique([eventType, aggregateId, aggregateRevision], name: "uq_outbox_event_revision")
+  @@unique([eventType, aggregateId, aggregateRevision, subject], name: "uq_outbox_event_revision")
   @@map("outbox_message")
 }
 

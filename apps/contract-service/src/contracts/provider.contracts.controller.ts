@@ -1,13 +1,17 @@
-import { Controller } from '@nestjs/common';
+import { Controller, Optional } from '@nestjs/common';
 import { MessagePattern, EventPattern, Payload } from '@nestjs/microservices';
 import { ProviderContractsService, CreateContractPayload, UpdateContractPayload } from './provider.contracts.service';
 import { ProviderContractPatterns } from '@app/common/constants/provider.patterns';
 import { ProviderBillingPatterns } from '@app/common/constants/provider.billing.patterns';
 import { BillingEventPatterns, EventEnvelope } from '@app/common';
+import { TriggerEventsService } from '../triggers/consumers/trigger-events.service';
 
 @Controller()
 export class ProviderContractsController {
-  constructor(private readonly providerContractsService: ProviderContractsService) { }
+  constructor(
+    private readonly providerContractsService: ProviderContractsService,
+    @Optional() private readonly triggerEventsService?: TriggerEventsService,
+  ) { }
 
   @MessagePattern({ cmd: ProviderContractPatterns.CREATE })
   async createContract(@Payload() payload: { providerId: string; dto: CreateContractPayload }) {
@@ -138,5 +142,8 @@ export class ProviderContractsController {
   @EventPattern(BillingEventPatterns.INVOICE_PAID)
   async handleInvoicePaid(@Payload() envelope: EventEnvelope<any>) {
     await this.providerContractsService.handleInvoicePaidEvent(envelope);
+    if (this.triggerEventsService) {
+      await this.triggerEventsService.handleInvoicePaid(envelope as any);
+    }
   }
 }

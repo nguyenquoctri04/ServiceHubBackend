@@ -6,7 +6,7 @@ import { IdentitiesModule } from "./identities/identities.module";
 import { RolesModule } from "./roles/roles.module";
 import { EkycModule } from "./ekyc/ekyc.module";
 import { ProvidersModule } from "./providers/providers.module";
-import { CommonModule } from "@app/common";
+import { CommonModule, ReliabilityModule } from "@app/common";
 
 @Module({
   imports: [
@@ -18,6 +18,7 @@ import { CommonModule } from "@app/common";
       serviceName: "IDENTITY_SERVICE_NAME",
       secretEnv: "IDENTITY_SERVICE_SECRET",
     }),
+    ReliabilityModule,
     PrismaModule,
     AuthModule,
     IdentitiesModule,
@@ -28,4 +29,4 @@ import { CommonModule } from "@app/common";
   controllers: [],
   providers: [],
 })
-export class IdentityServiceModule {}
+export class IdentityServiceModule { }

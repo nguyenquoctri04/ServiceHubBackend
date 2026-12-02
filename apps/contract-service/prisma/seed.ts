@@ -1091,7 +1091,8 @@ async function main() {
                 endDate = new Date(now.getFullYear() + 1, now.getMonth(), 1);
             } else if (cIdx === 4) {
                 status = "PENDING_PAYMENT";
-                signedAt = new Date(now.getTime() - 12 * 3600000);
+                // Đặt signedAt = null cho hợp đồng thuê phòng chờ cọc để cron prepayment 2h không tự hủy sạch mẫu PENDING_PAYMENT gốc
+                signedAt = null;
                 startDate = new Date(now.getTime() - 12 * 3600000);
                 endDate = new Date(now.getFullYear() + 1, now.getMonth(), 1);
             } else if (cIdx === 5) {
@@ -1149,7 +1150,7 @@ async function main() {
                     curePeriodDays: 10,
                 },
                 createdAt: startDate,
-                updatedAt: signedAt || startDate,
+                updatedAt: (status === "EXPIRED" || status === "TERMINATED") ? now : (signedAt || startDate),
             });
 
             // Để trống contractFile để findSigningFile tự động biên dịch PDF thật bằng PDFKit khi xem/tải
@@ -1634,16 +1635,302 @@ async function main() {
     await prisma.restriction.createMany({ data: restrictionInserts, skipDuplicates: true });
     await prisma.violationAppeal.createMany({ data: appealInserts, skipDuplicates: true });
 
+    // =========================================================================
+    // 5. BỔ SUNG ĐẦY ĐỦ KỊCH BẢN 29 TRIGGERS, PHƯƠNG ÁN A, LEGAL HOLD, SAGA & OUTBOX/INBOX
+    // =========================================================================
+    console.log("    -> Đang bổ sung kịch bản Triggers, LegalHold, Phương án A, Saga & Outbox/Inbox...");
+
+    const daysMs = 86400000;
+    const hoursMs = 3600000;
+    const minsMs = 60000;
+    const monthsAgo = (m: number) => {
+        const d = new Date(now);
+        d.setMonth(d.getMonth() - m);
+        return d;
+    };
+
+    const scenarioContracts = [
+        // 169: TRIG_PREPAYMENT_EXPIRY (PENDING_PAYMENT ngoài > 2h5m)
+        { num: 169, code: "HD-TRIG-PREPAY-169", providerNum: 11, custNum: 101, roomNum: null, status: "PENDING_PAYMENT" as const, requireSig: true, start: new Date(now.getTime() - 3 * hoursMs), end: new Date(now.getTime() + 30 * daysMs), signedAt: new Date(now.getTime() - 3 * hoursMs), paused: false, deposit: 0, updatedAt: new Date(now.getTime() - 3 * hoursMs), fileNum: null },
+        // 170: TRIG_SIGN_EXPIRY 48h reminder
+        { num: 170, code: "HD-TRIG-SIGN48H-170", providerNum: 1, custNum: 102, roomNum: 34, status: "PENDING_SIGNATURE" as const, requireSig: true, start: new Date(now.getTime() - 52 * hoursMs), end: new Date(now.getTime() + 365 * daysMs), signedAt: null, paused: false, deposit: 4000000, updatedAt: new Date(now.getTime() - 52 * hoursMs), fileNum: 170 },
+        // 171: TRIG_SIGN_EXPIRY >7d auto-cancel
+        { num: 171, code: "HD-TRIG-SIGN7D-171", providerNum: 1, custNum: 103, roomNum: 35, status: "PENDING_SIGNATURE" as const, requireSig: true, start: new Date(now.getTime() - 8 * daysMs), end: new Date(now.getTime() + 365 * daysMs), signedAt: null, paused: false, deposit: 4000000, updatedAt: new Date(now.getTime() - 8 * daysMs), fileNum: 171 },
+        // 172: TRIG_APPOINTMENT_REMIND 2h
+        { num: 172, code: "HD-TRIG-APPT2H-172", providerNum: 12, custNum: 104, roomNum: null, status: "ACTIVE" as const, requireSig: true, start: new Date(now.getTime() + 90 * minsMs), end: new Date(now.getTime() + 30 * daysMs), signedAt: new Date(now.getTime() - 1 * daysMs), paused: false, deposit: 0, updatedAt: now, fileNum: null },
+        // 173: TRIG_APPOINTMENT_REMIND 24h
+        { num: 173, code: "HD-TRIG-APPT24H-173", providerNum: 12, custNum: 105, roomNum: null, status: "ACTIVE" as const, requireSig: true, start: new Date(now.getTime() + 18 * hoursMs), end: new Date(now.getTime() + 30 * daysMs), signedAt: new Date(now.getTime() - 2 * daysMs), paused: false, deposit: 0, updatedAt: now, fileNum: null },
+        // 174: TRIG_EXPIRY_NOTICE_30D
+        { num: 174, code: "HD-TRIG-EXP30D-174", providerNum: 1, custNum: 104, roomNum: 36, status: "ACTIVE" as const, requireSig: true, start: monthsAgo(11), end: new Date(now.getTime() + 30 * daysMs), signedAt: monthsAgo(11), paused: false, deposit: 5000000, updatedAt: now, fileNum: 174 },
+        // 175: TRIG_EXPIRY_NOTICE_7D
+        { num: 175, code: "HD-TRIG-EXP7D-175", providerNum: 1, custNum: 105, roomNum: 37, status: "ACTIVE" as const, requireSig: true, start: monthsAgo(12), end: new Date(now.getTime() + 7 * daysMs), signedAt: monthsAgo(12), paused: false, deposit: 5000000, updatedAt: now, fileNum: 175 },
+        // 176: TRIG_CONTRACT_EXPIRE (vừa quá endDate hôm qua nhưng status vẫn ACTIVE chờ quét)
+        { num: 176, code: "HD-TRIG-EXPDUE-176", providerNum: 2, custNum: 106, roomNum: 74, status: "ACTIVE" as const, requireSig: true, start: monthsAgo(12), end: new Date(now.getTime() - 1 * daysMs), signedAt: monthsAgo(12), paused: false, deposit: 3000000, updatedAt: now, fileNum: 176 },
+        // 177: TRIG_DEPOSIT_REFUND_DUE (EXPIRED 16 ngày + có cọc)
+        { num: 177, code: "HD-TRIG-DEPREF-177", providerNum: 2, custNum: 107, roomNum: 75, status: "EXPIRED" as const, requireSig: true, start: monthsAgo(13), end: new Date(now.getTime() - 16 * daysMs), signedAt: monthsAgo(13), paused: false, deposit: 5000000, updatedAt: new Date(now.getTime() - 16 * daysMs), fileNum: 177 },
+        // 178: TRIG_POST_EXPIRY_GRACE (EXPIRED 35 ngày)
+        { num: 178, code: "HD-TRIG-GRACE30-178", providerNum: 3, custNum: 108, roomNum: 114, status: "EXPIRED" as const, requireSig: true, start: monthsAgo(14), end: new Date(now.getTime() - 35 * daysMs), signedAt: monthsAgo(14), paused: false, deposit: 5000000, updatedAt: new Date(now.getTime() - 35 * daysMs), fileNum: 178 },
+        // 179: TRIG_PII_RETENTION_PURGE CLEAN TARGET (> 12 tháng, 0 LegalHold, customerId = userId(161) đã ẩn danh mẫu)
+        { num: 179, code: "HD-TRIG-PIICLEAN-179", providerNum: 3, custNum: 161, roomNum: 115, status: "TERMINATED" as const, requireSig: true, start: monthsAgo(20), end: monthsAgo(13), signedAt: monthsAgo(20), paused: false, deposit: 0, updatedAt: monthsAgo(13), fileNum: 179 },
+        // 180: TRIG_PII_RETENTION_PURGE BLOCKED BY LEGAL HOLD (> 12 tháng nhưng có LegalHold ACTIVE)
+        { num: 180, code: "HD-TRIG-PIIHOLD-180", providerNum: 4, custNum: 109, roomNum: 154, status: "TERMINATED" as const, requireSig: true, start: monthsAgo(20), end: monthsAgo(13), signedAt: monthsAgo(20), paused: false, deposit: 4000000, updatedAt: monthsAgo(13), fileNum: 180 },
+        // 181: Phương án A TRIG_INTEGRITY_TAMPER (Đã đóng băng + chờ ADMIN_SECURITY_UNLOCK)
+        { num: 181, code: "HD-TAMPER-FROZEN-181", providerNum: 1, custNum: 110, roomNum: 38, status: "ACTIVE" as const, requireSig: true, start: monthsAgo(2), end: new Date(now.getTime() + 300 * daysMs), signedAt: monthsAgo(2), paused: true, deposit: 6000000, updatedAt: now, fileNum: 181, tamperFile: true },
+        // 182: Phương án A TRIG_INTEGRITY_TAMPER (Hash file lệch Revision hash để daily scanner phát hiện live)
+        { num: 182, code: "HD-TAMPER-LIVE-182", providerNum: 1, custNum: 111, roomNum: 39, status: "ACTIVE" as const, requireSig: true, start: monthsAgo(2), end: new Date(now.getTime() + 300 * daysMs), signedAt: monthsAgo(2), paused: false, deposit: 6000000, updatedAt: now, fileNum: 182, tamperFile: true },
+        // Saga kịch bản từ tooling/seed-saga.ts (991, 992, 995) — signedAt = null trên PENDING_PAYMENT để cron 2h không tự hủy trước khi test tay
+        { num: 991, code: "HD-SAGA-ACTIVATE-001", providerNum: 1, custNum: 101, roomNum: 31, status: "PENDING_PAYMENT" as const, requireSig: false, start: new Date("2026-02-01"), end: new Date("2027-01-31"), signedAt: null, paused: false, deposit: 0, updatedAt: now, fileNum: null },
+        { num: 992, code: "HD-SAGA-CANCEL-002", providerNum: 1, custNum: 102, roomNum: 32, status: "PENDING_SIGNATURE" as const, requireSig: false, start: new Date("2026-03-01"), end: new Date("2027-02-28"), signedAt: null, paused: false, deposit: 0, updatedAt: now, fileNum: null },
+        { num: 995, code: "HD-SAGA-FAIL-SIGN-005", providerNum: 1, custNum: 103, roomNum: 33, status: "PENDING_PAYMENT" as const, requireSig: true, start: new Date("2026-03-01"), end: new Date("2027-02-28"), signedAt: null, paused: false, deposit: 0, updatedAt: now, fileNum: null },
+    ];
+
+    for (const sc of scenarioContracts) {
+        const cId = contract(sc.num);
+        await prisma.contract.upsert({
+            where: { id: cId },
+            update: {},
+            create: {
+                id: cId,
+                contractNumber: sc.code,
+                providerId: providerId(sc.providerNum),
+                roomId: sc.roomNum ? roomId(sc.roomNum) : null,
+                customerId: userId(sc.custNum),
+                startDate: sc.start,
+                endDate: sc.end,
+                status: sc.status,
+                requireSignature: sc.requireSig,
+                signedAt: sc.signedAt,
+                isExecutionPaused: sc.paused,
+                depositAmount: sc.deposit as any,
+                termsParameters: {
+                    depositRefundDays: 15,
+                    meterBillingDay: 25,
+                    paymentDueDays: 5,
+                    curePeriodDays: 10,
+                    silentAcceptanceHours: 48,
+                },
+                revision: 1,
+                createdAt: sc.start,
+                updatedAt: sc.updatedAt,
+            },
+        });
+
+        await prisma.contractService.upsert({
+            where: { id: contractService(sc.num * 10) },
+            update: {},
+            create: {
+                id: contractService(sc.num * 10),
+                contractId: cId,
+                servicePriceId: sc.roomNum ? priceId(((sc.providerNum - 1) * 3) + 1) : priceId(31),
+                quantity: "1.00" as any,
+                createdAt: sc.start,
+            },
+        });
+
+        if (sc.fileNum) {
+            const expectedHash = sha256(`HASH-${cId}`);
+            const actualHash = (sc as any).tamperFile ? sha256(`TAMPERED-FILE-${cId}`) : expectedHash;
+            await prisma.contractFile.upsert({
+                where: { id: fileId(sc.fileNum) },
+                update: {},
+                create: {
+                    id: fileId(sc.fileNum),
+                    contractId: cId,
+                    // Dùng domain .local để reconcileBrokenContractFiles() lúc startup không tự động render đè làm mất mẫu tamper
+                    pdfUrl: `https://cdn.servicehub.local/seed-contracts/${sc.code}.pdf`,
+                    hashContract: actualHash,
+                },
+            });
+
+            if (sc.status === "ACTIVE" || sc.status === "EXPIRED" || sc.status === "TERMINATED") {
+                await prisma.contractRevision.upsert({
+                    where: { id: contractRevisionId(sc.fileNum) },
+                    update: {},
+                    create: {
+                        id: contractRevisionId(sc.fileNum),
+                        contractId: cId,
+                        revisionNumber: 1,
+                        renderedPdfHash: expectedHash,
+                        signedPdfUrl: `https://storage.servicehub.vn/contracts/${sc.code}-signed.pdf`,
+                        termsSnapshot: { depositAmount: sc.deposit, terms: activeTerms },
+                        triggersSnapshot: { triggers: ["TRIG_CONTRACT_ACTIVATE", "TRIG_INTEGRITY_TAMPER", "TRIG_PII_RETENTION_PURGE"] },
+                        signedAt: sc.signedAt || sc.start,
+                        createdAt: sc.start,
+                    },
+                });
+            }
+        }
+    }
+
+    // LegalHold: 1 ACTIVE (chặn TRIG_PII_RETENTION_PURGE trên Contract 180) + 1 RELEASED (Contract 12)
+    await prisma.legalHold.createMany({
+        data: [
+            {
+                id: legalHoldId(1),
+                contractId: contract(180),
+                violationCaseId: violationCaseId(1),
+                reason: "Bảo lưu chứng cứ phục vụ khiếu nại tiền cọc & tranh chấp bồi thường thiệt hại tại Tòa án.",
+                issuedBy: userId(1),
+                status: "ACTIVE",
+                createdAt: monthsAgo(2),
+            },
+            {
+                id: legalHoldId(2),
+                contractId: contract(12),
+                violationCaseId: violationCaseId(2),
+                reason: "Vụ việc đã hòa giải xong và các bên xác nhận giải tỏa bảo lưu chứng cứ.",
+                issuedBy: userId(1),
+                status: "RELEASED",
+                createdAt: monthsAgo(4),
+                releasedAt: monthsAgo(1),
+            },
+        ],
+        skipDuplicates: true,
+    });
+
+    // Restriction đã hết hạn endAt để TRIG_RESTRICTION_AUTO_LIFT quét gỡ tự động
+    await prisma.restriction.createMany({
+        data: [
+            {
+                id: restrictionId(900),
+                violationActionId: actionId(1),
+                providerId: providerId(1),
+                customerId: userId(102),
+                scopeType: "PLATFORM",
+                reason: "Lệnh hạn chế 14 ngày đã hết hiệu lực - chờ TRIG_RESTRICTION_AUTO_LIFT gỡ bỏ.",
+                startAt: new Date(now.getTime() - 16 * daysMs),
+                endAt: new Date(now.getTime() - 2 * daysMs),
+                createdBy: userId(1),
+                isDeleted: false,
+                createdAt: new Date(now.getTime() - 16 * daysMs),
+                updatedAt: now,
+            },
+        ],
+        skipDuplicates: true,
+    });
+
+    // TriggerExecution đa trạng thái (SCHEDULED, AWAITING_APPROVAL, PAUSED_DISPUTE, FAILED_RETRYABLE, FAILED_FINAL)
+    await prisma.triggerExecution.createMany({
+        data: [
+            {
+                id: triggerExecutionId(901),
+                triggerVersionId: triggerVersionId(29), // TRIG_INTEGRITY_TAMPER
+                contractId: contract(181),
+                contractRevisionId: contractRevisionId(181),
+                executionKey: `TRIG_INTEGRITY_TAMPER_${contract(181)}_SEED`,
+                idempotencyKey: `IDEMP_TAMPER_${contract(181)}`,
+                status: "AWAITING_APPROVAL",
+                inputSnapshot: { revisionNumber: 1, expectedPdfHash: sha256(`HASH-${contract(181)}`), actualPdfHash: sha256(`TAMPERED-FILE-${contract(181)}`) },
+                resultPayload: { matched: true, matches: false, isExecutionPaused: true, requiresApproval: true, humanGateType: "ADMIN_SECURITY_UNLOCK" },
+                attemptCount: 1,
+                executedAt: new Date(now.getTime() - 3600000),
+                createdAt: new Date(now.getTime() - 3600000),
+                updatedAt: new Date(now.getTime() - 3600000),
+            },
+            {
+                id: triggerExecutionId(902),
+                triggerVersionId: triggerVersionId(17), // TRIG_PAYMENT_CRITICAL
+                contractId: contract(5),
+                executionKey: `TRIG_PAYMENT_CRITICAL_${contract(5)}_SEED`,
+                idempotencyKey: `IDEMP_PAY_CRIT_${contract(5)}`,
+                status: "AWAITING_APPROVAL",
+                inputSnapshot: { daysOverdue: 16, debtAmount: 16000000 },
+                resultPayload: { matched: true, requiresApproval: true, reason: "Khách hàng nợ quá hạn >= 15 ngày." },
+                attemptCount: 1,
+                executedAt: new Date(now.getTime() - 7200000),
+                createdAt: new Date(now.getTime() - 7200000),
+                updatedAt: new Date(now.getTime() - 7200000),
+            },
+            {
+                id: triggerExecutionId(903),
+                triggerVersionId: triggerVersionId(14), // TRIG_PAYMENT_REMIND
+                contractId: contract(174),
+                executionKey: `TRIG_PAYMENT_REMIND_${contract(174)}_SEED`,
+                idempotencyKey: `IDEMP_PAY_REM_${contract(174)}`,
+                status: "SCHEDULED",
+                inputSnapshot: { daysUntilDue: 3 },
+                nextAttemptAt: new Date(now.getTime() + 3600000),
+                attemptCount: 0,
+                createdAt: now,
+                updatedAt: now,
+            },
+            {
+                id: triggerExecutionId(904),
+                triggerVersionId: triggerVersionId(20), // TRIG_CONTRACT_EXPIRE
+                contractId: contract(176),
+                executionKey: `TRIG_CONTRACT_EXPIRE_${contract(176)}_PAUSED`,
+                idempotencyKey: `IDEMP_EXPIRE_${contract(176)}_PAUSED`,
+                status: "PAUSED_DISPUTE",
+                inputSnapshot: { reason: "Đang tạm hoãn do có phản ánh vi phạm" },
+                attemptCount: 0,
+                createdAt: new Date(now.getTime() - 86400000),
+                updatedAt: now,
+            },
+            {
+                id: triggerExecutionId(905),
+                triggerVersionId: triggerVersionId(12), // TRIG_METER_SPIKE_ALERT
+                contractId: contract(6),
+                executionKey: `TRIG_METER_SPIKE_ALERT_${contract(6)}_RETRY`,
+                idempotencyKey: `IDEMP_SPIKE_${contract(6)}_RETRY`,
+                status: "FAILED_RETRYABLE",
+                inputSnapshot: { ratioPercent: 250 },
+                resultPayload: { errorMessage: "Transient broker timeout" },
+                attemptCount: 1,
+                nextAttemptAt: new Date(now.getTime() + 60000),
+                createdAt: new Date(now.getTime() - 120000),
+                updatedAt: now,
+            },
+        ],
+        skipDuplicates: true,
+    });
+
+    // Outbox & Inbox mẫu trong contract-service (tích hợp từ seed-saga.ts)
+    const hmacSecret = process.env.OUTBOX_HMAC_SECRET || process.env.HMAC_SECRET || "servicehub-outbox-internal-key-change-in-prod";
+    const contractOutboxPayload = { contractId: contract(181), contractNumber: "HD-TAMPER-FROZEN-181", severity: "CRITICAL" };
+    const cPayloadHash = sha256(JSON.stringify(contractOutboxPayload));
+    await prisma.outboxMessage.create({
+        data: {
+            id: "90000000-0000-4000-8000-000000000501",
+            specVersion: "1.0",
+            eventType: "security.integrity_tamper_detected.v1",
+            source: "servicehub.contract",
+            subject: triggerExecutionId(901),
+            orderingKey: contract(181),
+            aggregateType: "Contract",
+            aggregateId: contract(181),
+            aggregateRevision: 1,
+            payload: contractOutboxPayload,
+            rowSignature: crypto.createHmac("sha256", hmacSecret).update(`security.integrity_tamper_detected.v1:${contract(181)}:1:${cPayloadHash}:${now.toISOString()}`).digest("hex"),
+            status: "PUBLISHED",
+            attemptCount: 1,
+            maxAttempts: 5,
+            occurredAt: now,
+            publishedAt: now,
+        },
+    });
+
+    await prisma.inboxMessage.create({
+        data: {
+            consumerName: "contract-invoice-paid-consumer",
+            eventId: "90000000-0000-4000-8000-000000000010",
+            eventType: "billing.invoice_paid.v1",
+            producer: "servicehub.billing",
+            orderingKey: contract(991),
+            payloadHash: sha256(JSON.stringify({ invoiceId: "83000000-0000-4000-8000-000000000991", contractId: contract(991) })),
+            status: "PROCESSED",
+            receivedAt: new Date(now.getTime() - 3600000),
+            processedAt: new Date(now.getTime() - 3599000),
+        },
+    });
+
     console.log(`✅ Seed Contract Service thành công:`);
-    console.log(`   - ${contractInserts.length} Hợp đồng (120 BĐS & 40 Dịch vụ ngoài, đủ mọi trạng thái vòng đời).`);
-    console.log(`   - ${contractFileInserts.length} File PDF ký kết kèm mã hash SHA-256 thực tế.`);
+    console.log(`   - ${contractInserts.length + scenarioContracts.length} Hợp đồng (120 BĐS, 48 Dịch vụ ngoài, 14 kịch bản Triggers/Phương án A & 3 Saga).`);
+    console.log(`   - ${contractFileInserts.length} + ${scenarioContracts.filter((s) => s.fileNum).length} File PDF ký kết kèm SHA-256 hash (gồm 2 file cố tình sai hash để test Tamper).`);
     console.log(`   - ${billingPeriodInserts.length} Kỳ thanh toán định kỳ.`);
     console.log(`   - ${contractTermInserts.length} Điều khoản pháp lý gắn hợp đồng.`);
-    console.log(`   - ${caseInserts.length} Vụ vi phạm (Đủ 4 trạng thái, có bằng chứng, chế tài, khóa quyền & khiếu nại).`);
-    console.log(`   - ${triggerDefinitionsData.length} Trigger Definitions & ${triggerDefinitionsData.length} Trigger Versions v1 (8 lớp nghiệp vụ).`);
-    console.log(`   - ${clauseDefinitionsData.length} Thư viện điều khoản đa tầng (Clause Definitions & Versions Tier 1).`);
-    console.log(`   - ${revisionInserts.length} Bản lưu bất biến sau ký (Contract Revisions).`);
-    console.log(`   - ${triggerExecutionInserts.length} Sổ cái thực thi tất định (Trigger Executions).`);
+    console.log(`   - ${caseInserts.length} Vụ vi phạm (Đủ 4 trạng thái, có bằng chứng, chế tài, khóa quyền hết hạn để test auto-lift & khiếu nại).`);
+    console.log(`   - ${triggerDefinitionsData.length} Trigger Definitions & Trigger Versions v1 (29 Triggers đủ 8 lớp).`);
+    console.log(`   - 2 LegalHolds (1 ACTIVE chặn PII Purge, 1 RELEASED) & TriggerExecutions đa trạng thái (AWAITING_APPROVAL, SCHEDULED, PAUSED_DISPUTE, FAILED_RETRYABLE, SUCCEEDED).`);
 }
 
 main()

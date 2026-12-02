@@ -1,4 +1,5 @@
 import { PrismaClient, InvoiceStatus, PaymentMethod, PaymentStatus, ReadingSource, ReadingStatus, MeterStatus, LedgerType, LedgerStatus, PayoutBatchStatus } from "@prisma/client-billing";
+import * as crypto from "crypto";
 
 const prisma = new PrismaClient();
 const now = new Date();
@@ -766,19 +767,16 @@ async function main() {
         });
     }
 
-    // B. Đợt chi trả (PAYOUT BATCH) và bút toán PAYOUT cho các tháng quá khứ
-    // - Các tháng trước: 100% chi trả thành công (SUCCEEDED / COMPLETED), không để batch PROCESSING để tránh lỗi reconcile PayOS
-    // - Tháng hiện tại: Tiền vừa thu tháng này nằm ở availableBalance ("Còn chờ chuyển")
+    // B. Đợt chi trả (PAYOUT BATCH) và bút toán PAYOUT cho toàn bộ hóa đơn PAID (bao gồm tháng hiện tại)
+    // Đóng sổ hoàn toàn dữ liệu seed để PayoutsService.findEligibleInvoices() trả về [] và KHÔNG tự động gọi PayOS chuyển tiền cho STK mẫu.
     const providersList = [...new Set(paidInvoicesList.map((inv) => inv.providerId))];
-    const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
 
     for (const pid of providersList) {
         const providerInvoices = paidInvoicesList.filter((inv) => inv.providerId === pid);
-        const historicalInvoices = providerInvoices.filter((inv) => new Date(inv.createdAt) < currentMonthStart);
 
-        // Nhóm hóa đơn lịch sử theo từng tháng
-        const byMonth = new Map<string, typeof historicalInvoices>();
-        for (const inv of historicalInvoices) {
+        // Nhóm hóa đơn đã thanh toán theo từng tháng
+        const byMonth = new Map<string, typeof providerInvoices>();
+        for (const inv of providerInvoices) {
             const d = new Date(inv.createdAt);
             const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
             if (!byMonth.has(key)) byMonth.set(key, []);
@@ -790,10 +788,11 @@ async function main() {
             const monthKey = sortedMonths[i];
             const monthInvs = byMonth.get(monthKey)!;
             const [year, month] = monthKey.split("-").map(Number);
-            const payoutDate = new Date(year, month, 5, 10, 0, 0); // Ngày 5 tháng kế tiếp
+            const scheduledDate = new Date(year, month, 5, 10, 0, 0);
+            const payoutDate = new Date(Math.min(now.getTime(), scheduledDate.getTime()));
 
             const bId = payoutBatchId(batchCounter++);
-            const bCode = `BATCH-${year}${String(month).padStart(2, "0")}-01`;
+            const bCode = `BATCH-${year}${String(month).padStart(2, "0")}-${pid.substring(pid.length - 4)}`;
             batchInserts.push({
                 id: bId,
                 batchId: bCode,
@@ -829,15 +828,225 @@ async function main() {
         await prisma.ledger.createMany({ data: ledgerInserts.slice(i, i + 500), skipDuplicates: true });
     }
 
+    // =========================================================================
+    // 5. BỔ SUNG DỮ LIỆU SAGA, OUTBOX (4 TRẠNG THÁI HMAC), INBOX, SPIKE & PENALTY INVOICE
+    // =========================================================================
+    const hmacSecret = process.env.OUTBOX_HMAC_SECRET || process.env.HMAC_SECRET || "servicehub-outbox-internal-key-change-in-prod";
+    const canonicalize = (obj: any): string => {
+        if (obj === null || typeof obj !== "object") return JSON.stringify(obj);
+        if (Array.isArray(obj)) return "[" + obj.map(canonicalize).join(",") + "]";
+        return "{" + Object.keys(obj).sort().map((k) => JSON.stringify(k) + ":" + canonicalize(obj[k])).join(",") + "}";
+    };
+    const signOutbox = (eventType: string, aggregateId: string, rev: number, payload: any, occurredAt: Date) => {
+        const pJson = typeof payload === "string" ? payload : canonicalize(payload);
+        const pHash = crypto.createHash("sha256").update(pJson).digest("hex");
+        return crypto.createHmac("sha256", hmacSecret).update(`${eventType}:${aggregateId}:${rev}:${pHash}:${occurredAt.toISOString()}`).digest("hex");
+    };
+
+    // 5.1 Kịch bản Saga & Phạt vi phạm (tổng hợp từ tooling/seed-saga.ts)
+    const sagaInvoices = [
+        { id: "83000000-0000-4000-8000-000000000991", num: "INV-SAGA-ACTIVATE-001", cId: "70000000-0000-4000-8000-000000000991", custId: userId(101), total: 16000000, status: "UNPAID" as InvoiceStatus },
+        { id: "83000000-0000-4000-8000-000000000992", num: "INV-SAGA-CANCEL-002", cId: "70000000-0000-4000-8000-000000000992", custId: userId(102), total: 16000000, status: "UNPAID" as InvoiceStatus },
+        { id: "83000000-0000-4000-8000-000000000995", num: "INV-SAGA-FAIL-SIGN-005", cId: "70000000-0000-4000-8000-000000000995", custId: userId(103), total: 16000000, status: "UNPAID" as InvoiceStatus },
+        { id: "83000000-0000-4000-8000-000000000996", num: "INV-PEN-DEMO001", cId: contractId(6), custId: userId(106), total: 400000, status: "UNPAID" as InvoiceStatus },
+    ];
+    for (let i = 0; i < sagaInvoices.length; i++) {
+        const si = sagaInvoices[i];
+        await prisma.invoice.create({
+            data: {
+                id: si.id,
+                invoiceNumber: si.num,
+                contractId: si.cId,
+                customerId: si.custId,
+                providerId: providerId(1),
+                total: si.total,
+                status: si.status,
+                revision: 1,
+                createdAt: now,
+                updatedAt: now,
+            },
+        });
+        await prisma.invoiceItem.create({
+            data: {
+                id: invoiceItemId(invoiceItemCounter++),
+                invoiceId: si.id,
+                quantity: 1,
+                unit: si.num.startsWith("INV-PEN") ? "lần" : "tháng",
+                unitPrice: si.total,
+                amount: si.total,
+                createdAt: now,
+            },
+        });
+    }
+
+    await prisma.payment.createMany({
+        data: [
+            {
+                id: paymentId(paymentCounter++),
+                invoiceId: "83000000-0000-4000-8000-000000000991",
+                paymentMethod: "TRANSFER",
+                paymentLinkId: "PAYLINK-SAGA-ACTIVATE-001",
+                status: "PENDING",
+                createdAt: now,
+            },
+            {
+                id: paymentId(paymentCounter++),
+                invoiceId: "83000000-0000-4000-8000-000000000996",
+                paymentMethod: "TRANSFER",
+                paymentLinkId: "PAYLINK-FAILED-DEMO-001",
+                status: "FAILED",
+                createdAt: new Date(now.getTime() - 3600000),
+            },
+        ],
+        skipDuplicates: true,
+    });
+
+    // 5.2 Kịch bản TRIG_METER_SPIKE_ALERT (>= 200% trung bình 3 kỳ gần nhất trên contract(5))
+    const spikeContract = contractId(5);
+    const spikeRoom = roomId(5);
+    const spikeMeter = meterId(1);
+    const spikeSeries = [
+        { idx: 9901, val: 5000, daysAgo: 90 },
+        { idx: 9902, val: 5020, daysAgo: 60 },
+        { idx: 9903, val: 5040, daysAgo: 30 },
+        { idx: 9904, val: 5060, daysAgo: 2 },
+        { idx: 9905, val: 5155, daysAgo: 0 }, // Delta +95 vs avg +20 (475%)
+    ];
+    await prisma.meterReading.createMany({
+        data: spikeSeries.map((s) => ({
+            id: readingId(s.idx),
+            roomId: spikeRoom,
+            contractId: spikeContract,
+            meterId: spikeMeter,
+            recordedBy: userId(201),
+            value: s.val,
+            source: "MANUAL" as ReadingSource,
+            status: "VALID" as ReadingStatus,
+            createdAt: new Date(now.getTime() - s.daysAgo * 86400000),
+            updatedAt: new Date(now.getTime() - s.daysAgo * 86400000),
+        })),
+        skipDuplicates: true,
+    });
+
+    // 5.3 OutboxMessage (mẫu PUBLISHED hợp lệ, DEAD_LETTER tampered guard, DEAD_LETTER retry exhausted) + Inbox + IdempotencyRecord
+    // Lưu ý: Đặt status = PUBLISHED / DEAD_LETTER để OutboxPoller không tự động phát event thanh toán khống cho hóa đơn đang UNPAID khi vừa bật server.
+    const validOutboxAt = new Date(now.getTime() - 120000);
+    const validSagaPayload = { invoiceId: "83000000-0000-4000-8000-000000000991", contractId: "70000000-0000-4000-8000-000000000991", amount: 16000000, paymentMethod: "TRANSFER" };
+    await prisma.outboxMessage.createMany({
+        data: [
+            {
+                id: "90000000-0000-4000-8000-000000000001",
+                specVersion: "1.0",
+                eventType: "billing.invoice_paid.v1",
+                source: "servicehub.billing",
+                subject: "83000000-0000-4000-8000-000000000991",
+                orderingKey: "70000000-0000-4000-8000-000000000991",
+                aggregateType: "INVOICE",
+                aggregateId: "83000000-0000-4000-8000-000000000991",
+                aggregateRevision: 1,
+                payload: validSagaPayload,
+                rowSignature: signOutbox("billing.invoice_paid.v1", "83000000-0000-4000-8000-000000000991", 1, validSagaPayload, validOutboxAt),
+                status: "PUBLISHED",
+                attemptCount: 1,
+                maxAttempts: 5,
+                occurredAt: validOutboxAt,
+                publishedAt: validOutboxAt,
+            },
+            {
+                id: "90000000-0000-4000-8000-000000000002",
+                specVersion: "1.0",
+                eventType: "billing.invoice_paid.v1",
+                source: "servicehub.billing",
+                subject: "83000000-0000-4000-8000-000000000992",
+                orderingKey: "70000000-0000-4000-8000-000000000992",
+                aggregateType: "INVOICE",
+                aggregateId: "83000000-0000-4000-8000-000000000992",
+                aggregateRevision: 1,
+                payload: { invoiceId: "83000000-0000-4000-8000-000000000992", amount: 999999999, hackerNote: "Tampered test row" },
+                rowSignature: "tampered_fake_signature_hash_for_security_test",
+                status: "DEAD_LETTER",
+                attemptCount: 5,
+                maxAttempts: 5,
+                lastErrorCode: "SIGNATURE_TAMPERED",
+                lastErrorMessage: "Row signature mismatch detected in seed tamper sample",
+                occurredAt: now,
+            },
+            {
+                id: "90000000-0000-4000-8000-000000000003",
+                specVersion: "1.0",
+                eventType: "billing.invoice_paid.v1",
+                source: "servicehub.billing",
+                subject: "83000000-0000-4000-8000-000000000995",
+                orderingKey: "70000000-0000-4000-8000-000000000995",
+                aggregateType: "INVOICE",
+                aggregateId: "83000000-0000-4000-8000-000000000995",
+                aggregateRevision: 1,
+                payload: { invoiceId: "83000000-0000-4000-8000-000000000995" },
+                rowSignature: "dead_letter_signature",
+                status: "DEAD_LETTER",
+                attemptCount: 5,
+                maxAttempts: 5,
+                lastErrorCode: "BROKER_UNAVAILABLE",
+                lastErrorMessage: "Simulated DLQ poison-pill guard record",
+                occurredAt: new Date(now.getTime() - 3600000),
+            },
+            {
+                id: "90000000-0000-4000-8000-000000000004",
+                specVersion: "1.0",
+                eventType: "metering.spike_detected.v1",
+                source: "servicehub.billing",
+                subject: readingId(9905),
+                orderingKey: spikeContract,
+                aggregateType: "MeterReading",
+                aggregateId: readingId(9905),
+                aggregateRevision: 1,
+                payload: { contractId: spikeContract, ratioPercent: 475, currentConsumption: 95, averageConsumption: 20 },
+                rowSignature: "published_signature",
+                status: "PUBLISHED",
+                attemptCount: 1,
+                maxAttempts: 5,
+                occurredAt: new Date(now.getTime() - 1800000),
+                publishedAt: new Date(now.getTime() - 1799000),
+            },
+        ],
+        skipDuplicates: true,
+    });
+
+    await prisma.inboxMessage.create({
+        data: {
+            consumerName: "billing-penalty-imposed-consumer",
+            eventId: "90000000-0000-4000-8000-000000000601",
+            eventType: "billing.penalty_imposed.v1",
+            producer: "contract-service",
+            orderingKey: contractId(6),
+            status: "PROCESSED",
+            receivedAt: new Date(now.getTime() - 3600000),
+            processedAt: now,
+        },
+    });
+
+    await prisma.idempotencyRecord.create({
+        data: {
+            scope: "PAYOS_WEBHOOK",
+            key: "PAYLINK-SAGA-PROCESSED-999",
+            actorId: userId(101),
+            requestHash: crypto.createHash("sha256").update(JSON.stringify({ orderCode: 999999, amount: 16000000 })).digest("hex"),
+            status: "COMPLETED",
+            responseSnapshot: { code: "00", desc: "success" },
+            createdAt: new Date(now.getTime() - 600000),
+            expiresAt: new Date(now.getTime() + 86400000),
+        },
+    });
+
     console.log(`✅ Seed Billing Service thành công:`);
     console.log(`   - ${meterInserts.length} Đồng hồ đo điện và nước.`);
-    console.log(`   - ${readingInserts.length} Lần ghi chỉ số tiêu thụ.`);
+    console.log(`   - ${readingInserts.length + spikeSeries.length} Lần ghi chỉ số tiêu thụ (gồm chuỗi Spike 475%).`);
     console.log(`   - ${usageInserts.length} Bản ghi ServiceUsage chu kỳ.`);
-    console.log(`   - ${invoiceInserts.length} Hóa đơn (Đầy đủ PAID, UNPAID, OVERDUE).`);
-    console.log(`   - ${invoiceItemInserts.length} Chi tiết mục hóa đơn.`);
-    console.log(`   - ${paymentInserts.length} Giao dịch thanh toán (TRANSFER, CASH - SUCCESS/FAILED/PENDING).`);
+    console.log(`   - ${invoiceInserts.length + sagaInvoices.length} Hóa đơn (PAID, UNPAID, OVERDUE, PENALTY INV-PEN & 3 Saga).`);
+    console.log(`   - ${invoiceItemInserts.length + sagaInvoices.length} Chi tiết mục hóa đơn.`);
+    console.log(`   - ${paymentInserts.length + 2} Giao dịch thanh toán (TRANSFER, CASH, CARD - SUCCESS/FAILED/PENDING).`);
     console.log(`   - ${batchInserts.length} Đợt chi trả PayoutBatch.`);
-    console.log(`   - ${ledgerInserts.length} Bút toán sổ cái Ledger (INCOME & PAYOUT - Đồng bộ 100% với Dashboard & Trang Doanh thu).`);
+    console.log(`   - ${ledgerInserts.length} Bút toán sổ cái Ledger + 4 OutboxMessage + Inbox + IdempotencyRecord.`);
 }
 
 main()

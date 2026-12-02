@@ -1,4 +1,5 @@
 import { PrismaClient } from "@prisma/client-catalog";
+import * as crypto from "crypto";
 
 const prisma = new PrismaClient();
 
@@ -1026,8 +1027,10 @@ async function main() {
     const serviceInserts = [];
     const scheduleInserts = [];
     const priceInserts = [];
+    const priceTierInserts: any[] = [];
     const imageInserts = [];
     const requirementInserts = [];
+    let tierCounter = 1;
 
     let serviceCounter = 1;
     let ruleCounter = 1;
@@ -1166,6 +1169,14 @@ async function main() {
             createdAt: now,
         });
 
+        // Bậc thang giá điện lũy tiến (kWh) cho tính năng định giá bậc thang
+        priceTierInserts.push(
+            { id: tierId(tierCounter++), servicePriceId: elecPriceId, fromValue: "0", toValue: "50", price: "1806" },
+            { id: tierId(tierCounter++), servicePriceId: elecPriceId, fromValue: "51", toValue: "100", price: "1866" },
+            { id: tierId(tierCounter++), servicePriceId: elecPriceId, fromValue: "101", toValue: "200", price: "2167" },
+            { id: tierId(tierCounter++), servicePriceId: elecPriceId, fromValue: "201", toValue: null, price: "2729" },
+        );
+
         // Tiện ích 2 kèm theo: Nước sinh hoạt
         serviceCounter++;
         ruleCounter++;
@@ -1225,6 +1236,13 @@ async function main() {
             effectiveTo: null,
             createdAt: now,
         });
+
+        // Bậc thang giá nước sinh hoạt lũy tiến (m3)
+        priceTierInserts.push(
+            { id: tierId(tierCounter++), servicePriceId: waterPriceId, fromValue: "0", toValue: "4", price: "6700" },
+            { id: tierId(tierCounter++), servicePriceId: waterPriceId, fromValue: "4.01", toValue: "6", price: "12900" },
+            { id: tierId(tierCounter++), servicePriceId: waterPriceId, fromValue: "6.01", toValue: null, price: "14400" },
+        );
 
         // Ràng buộc dịch vụ: Khi thuê phòng tại prop, gắn kèm Điện và Nước
         requirementInserts.push({
@@ -1321,15 +1339,53 @@ async function main() {
     await prisma.service.createMany({ data: serviceInserts, skipDuplicates: true });
     await prisma.billingSchedule.createMany({ data: scheduleInserts, skipDuplicates: true });
     await prisma.servicePrice.createMany({ data: priceInserts, skipDuplicates: true });
+    await prisma.servicePriceTier.createMany({ data: priceTierInserts, skipDuplicates: true });
     await prisma.serviceImage.createMany({ data: imageInserts, skipDuplicates: true });
     await prisma.serviceRequirement.createMany({ data: requirementInserts, skipDuplicates: true });
+
+    // Mẫu Outbox / Inbox cho Catalog Service (đồng bộ trạng thái phòng qua Saga)
+    await prisma.inboxMessage.create({
+        data: {
+            consumerName: "catalog-contract-activated-consumer",
+            eventId: "90000000-0000-4000-8000-000000000301",
+            eventType: "contract.activated.v1",
+            producer: "contract-service",
+            orderingKey: roomId(5),
+            status: "PROCESSED",
+            receivedAt: new Date(now.getTime() - 3600000),
+            processedAt: new Date(now.getTime() - 3599000),
+        },
+    });
+    const outboxPayload = { roomId: roomId(5), status: "ACTIVE", contractId: "70000000-0000-4000-8000-000000000005" };
+    const hmacSecret = process.env.OUTBOX_HMAC_SECRET || process.env.HMAC_SECRET || "servicehub-outbox-internal-key-change-in-prod";
+    const pHash = crypto.createHash("sha256").update(JSON.stringify(outboxPayload)).digest("hex");
+    await prisma.outboxMessage.create({
+        data: {
+            id: "90000000-0000-4000-8000-000000000302",
+            specVersion: "1.0",
+            eventType: "catalog.booking.completed.v1",
+            source: "servicehub.catalog",
+            subject: roomId(5),
+            orderingKey: roomId(5),
+            aggregateType: "Room",
+            aggregateId: roomId(5),
+            aggregateRevision: 1,
+            payload: outboxPayload,
+            rowSignature: crypto.createHmac("sha256", hmacSecret).update(`catalog.booking.completed.v1:${roomId(5)}:1:${pHash}:${now.toISOString()}`).digest("hex"),
+            status: "PUBLISHED",
+            attemptCount: 1,
+            maxAttempts: 5,
+            occurredAt: now,
+            publishedAt: now,
+        },
+    });
 
     console.log(`✅ Seed Catalog Service thành công:`);
     console.log(`   - ${propertiesData.length} Bất động sản lớn có thật.`);
     console.log(`   - ${roomTypeInserts.length} Loại phòng & ${blockInserts.length} Tòa & ${floorInserts.length} Tầng.`);
     console.log(`   - ${roomInserts.length} Phòng thực tế (Status: ACTIVE, MAINTENANCE, INACTIVE).`);
-    console.log(`   - ${serviceInserts.length} Dịch vụ (Bao gồm thuê nhà, điện, nước & 25 dịch vụ ngoài).`);
-    console.log(`   - ${priceInserts.length} Bảng giá & ${imageInserts.length} Hình ảnh chất lượng cao.`);
+    console.log(`   - ${serviceInserts.length} Dịch vụ (Bao gồm thuê nhà, điện, nước & 25+ dịch vụ ngoài).`);
+    console.log(`   - ${priceInserts.length} Bảng giá, ${priceTierInserts.length} Mức bậc thang điện/nước & ${imageInserts.length} Hình ảnh chất lượng cao.`);
 }
 
 main()

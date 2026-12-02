@@ -201,6 +201,7 @@ async function main() {
     const adminPasswordHash = await bcrypt.hash("88888888", 10);
 
     // 1. CLEAR DỮ LIỆU CŨ THEO ĐÚNG THỨ TỰ PHỤ THUỘC
+    await prisma.inboxMessage.deleteMany();
     await prisma.providerLegalDocument.deleteMany();
     await prisma.provider.deleteMany();
     await prisma.identityDocument.deleteMany();
@@ -279,6 +280,19 @@ async function main() {
         updatedAt: now,
     }));
 
+    // Customer 161 đã ẩn danh dữ liệu định danh (PII) sau 12 tháng thanh lý theo NĐ 13/2023/NĐ-CP
+    const archivedCustomerIdentity = {
+        id: userId(161),
+        email: "archived.nd13@servicehub.vn",
+        phone: "0900000161",
+        passwordHash,
+        roleId: roleIds.CUSTOMER,
+        status: "INACTIVE" as const,
+        isEkycVerified: false,
+        createdAt: new Date(now.getFullYear() - 2, now.getMonth(), 1),
+        updatedAt: now,
+    };
+
     // Providers (25 identities cho 26 nhà cung cấp, do Provider 1 và 26 cùng thuộc userId(201))
     const providerIdentities = realProviders
         .filter((p) => !(p as any).linkedIdentityId)
@@ -295,7 +309,7 @@ async function main() {
         }));
 
     await prisma.identity.createMany({
-        data: [...adminIdentities, ...customerIdentities, ...providerIdentities],
+        data: [...adminIdentities, ...customerIdentities, archivedCustomerIdentity, ...providerIdentities],
         skipDuplicates: true,
     });
 
@@ -417,6 +431,62 @@ async function main() {
         });
     }
 
+    // Bản ghi eKYC mẫu REJECTED (Customer 160 lần nộp lỗi) & đã ẩn danh NĐ 13/2023 (Customer 161)
+    verifications.push(
+        {
+            id: verificationId(901),
+            identityId: userId(160),
+            provider: "Hệ thống định danh điện tử VNeID / BCA",
+            referenceId: "REF-REJECTED-160",
+            verificationLevel: "MỨC ĐỘ 2",
+            status: "REJECTED" as any,
+            faceSimilarity: 42.10,
+            livenessScore: 60.00,
+            failureReason: "Ảnh chụp mặt trước CCCD bị chói lóa, không đọc được vùng MRZ.",
+            verifiedAt: null,
+            expiredAt: null,
+            createdAt: new Date(now.getTime() - 10 * 86400000),
+        },
+        {
+            id: verificationId(902),
+            identityId: userId(161),
+            provider: "Hệ thống định danh điện tử VNeID / BCA",
+            referenceId: "REF-REDACTED-161",
+            verificationLevel: "MỨC ĐỘ 2",
+            status: "VERIFIED" as any,
+            faceSimilarity: null,
+            livenessScore: null,
+            providerResponse: { redacted: true, purgedAt: now.toISOString(), legalBasis: "ND13/2023/ND-CP" },
+            failureReason: null,
+            verifiedAt: new Date(now.getFullYear() - 2, now.getMonth(), 1),
+            expiredAt: null,
+            createdAt: new Date(now.getFullYear() - 2, now.getMonth(), 1),
+        },
+    );
+
+    idDocs.push({
+        id: identityDocumentId(902),
+        verificationId: verificationId(902),
+        documentType: "Thẻ Căn cước công dân gắn chíp",
+        documentNumber: "***REDACTED_ND13***",
+        fullName: "REDACTED",
+        dateOfBirth: null,
+        gender: null,
+        nationality: null,
+        placeOfOrigin: null,
+        placeOfResidence: null,
+        issueDate: null,
+        expiryDate: null,
+        issuingAuthority: null,
+        frontImageUrl: null,
+        backImageUrl: null,
+        selfieImageUrl: null,
+        frontImageHash: null,
+        backImageHash: null,
+        ocrRawData: { redacted: true, purgedAt: now.toISOString(), contractId: "70000000-0000-4000-8000-000000000179" },
+        createdAt: new Date(now.getFullYear() - 2, now.getMonth(), 1),
+    });
+
     await prisma.identityVerification.createMany({ data: verifications, skipDuplicates: true });
     await prisma.identityDocument.createMany({ data: idDocs, skipDuplicates: true });
 
@@ -433,11 +503,12 @@ async function main() {
             documentNumber: p.license,
             fileUrl: `https://res.cloudinary.com/servicehub/raw/upload/legal/license_${p.id}.pdf`,
             issueDate: new Date("2020-01-15"),
-            expiryDate: new Date("2035-01-15"),
+            // Provider 18 cố tình để quá hạn 3 ngày để kích hoạt TRIG_COMPLIANCE_LOCK
+            expiryDate: p.id === 18 ? new Date(now.getTime() - 3 * 86400000) : new Date("2035-01-15"),
             verificationStatus: (p.id === 25 ? "PENDING" : "VERIFIED") as any,
             verifiedBy: p.id === 25 ? null : userId(1),
             verifiedAt: p.id === 25 ? null : now,
-            note: "Hồ sơ ĐKKD hợp lệ được kiểm tra qua cổng thông tin quốc gia.",
+            note: p.id === 18 ? "Hồ sơ ĐKKD quá hạn 3 ngày - cần gia hạn để không bị khóa quyền tạo hợp đồng mới." : "Hồ sơ ĐKKD hợp lệ được kiểm tra qua cổng thông tin quốc gia.",
             createdAt: now,
         });
 
@@ -467,11 +538,12 @@ async function main() {
             documentNumber: `PCCC-2020-${String(p.id).padStart(4, "0")}`,
             fileUrl: `https://res.cloudinary.com/servicehub/raw/upload/legal/pccc_${p.id}.pdf`,
             issueDate: new Date("2020-02-10"),
-            expiryDate: new Date("2030-02-10"),
+            // Provider 11 cố tình để sắp hết hạn trong 15 ngày để kích hoạt TRIG_COMPLIANCE_WARN
+            expiryDate: p.id === 11 ? new Date(now.getTime() + 15 * 86400000) : new Date("2030-02-10"),
             verificationStatus: (p.id === 25 ? "PENDING" : "VERIFIED") as any,
             verifiedBy: p.id === 25 ? null : userId(1),
             verifiedAt: p.id === 25 ? null : now,
-            note: "Đạt tiêu chuẩn an toàn PCCC theo Nghị định 136/2020/NĐ-CP.",
+            note: p.id === 11 ? "Giấy phép an toàn vệ sinh sắp hết hạn trong 15 ngày." : "Đạt tiêu chuẩn an toàn PCCC theo Nghị định 136/2020/NĐ-CP.",
             createdAt: now,
         });
     }
@@ -480,7 +552,21 @@ async function main() {
 
     await prisma.bank.createMany({data: banks})
 
-    console.log(`✅ Seed identity-service thành công: 2 Admins, ${realCustomers.length} Customers, ${realProviders.length} Providers, ${legalDocs.length} Giấy tờ pháp lý.`);
+    // 8. SAMPLE INBOX MESSAGE (Minh họa dedupe cho IdentityComplianceConsumer)
+    await prisma.inboxMessage.create({
+        data: {
+            consumerName: "identity-pii-purge-consumer",
+            eventId: "90000000-0000-4000-8000-000000000101",
+            eventType: "compliance.pii_purged.v1",
+            producer: "contract-service",
+            orderingKey: "70000000-0000-4000-8000-000000000179",
+            status: "PROCESSED",
+            receivedAt: new Date(now.getTime() - 3600000),
+            processedAt: now,
+        },
+    });
+
+    console.log(`✅ Seed identity-service thành công: 2 Admins, ${realCustomers.length + 1} Customers, ${realProviders.length} Providers, ${legalDocs.length} Giấy tờ pháp lý (bao gồm sắp hết hạn 15d & quá hạn 3d).`);
 }
 
 main()

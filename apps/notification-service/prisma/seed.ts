@@ -93,12 +93,62 @@ const templatesData = [
         content: "ServiceHub sẽ tiến hành bảo trì hạ tầng từ 01:00 đến 03:00 sáng mai nhằm nâng cao chất lượng dịch vụ.",
         channel: "IN_APP" as NotificationChannel,
     },
+    {
+        id: 13,
+        code: "TPL_COMPLIANCE_WARN",
+        title: "Cảnh báo giấy tờ pháp lý sắp hết hạn",
+        content: "Giấy tờ tuân thủ pháp lý của nhà cung cấp sắp hết hạn trong vòng 30 ngày tới. Vui lòng cập nhật để tránh gián đoạn.",
+        channel: "IN_APP" as NotificationChannel,
+    },
+    {
+        id: 14,
+        code: "TPL_COMPLIANCE_LOCK",
+        title: "Đề xuất khóa quyền do giấy tờ hết hạn",
+        content: "Giấy tờ pháp lý bắt buộc đã hết hiệu lực. Vui lòng bổ sung hồ sơ và chờ Admin xét duyệt.",
+        channel: "EMAIL" as NotificationChannel,
+    },
+    {
+        id: 15,
+        code: "TPL_INTEGRITY_TAMPER",
+        title: "CẢNH BÁO AN NINH: Sai lệch chữ ký PDF hợp đồng",
+        content: "Phát hiện sai lệch mã băm SHA-256 trên hợp đồng. Hợp đồng đã bị đóng băng khẩn cấp để Admin kiểm tra.",
+        channel: "IN_APP" as NotificationChannel,
+    },
+    {
+        id: 16,
+        code: "TPL_METER_SPIKE_ALERT",
+        title: "Cảnh báo tiêu thụ điện/nước đột biến (>= 200%)",
+        content: "Chỉ số công tơ kỳ này tăng đột biến so với trung bình 3 kỳ trước. Vui lòng kiểm tra rò rỉ hoặc xác nhận chỉ số.",
+        channel: "PUSH" as NotificationChannel,
+    },
+    {
+        id: 17,
+        code: "TPL_PII_PURGED",
+        title: "Hoàn tất ẩn danh hóa dữ liệu định danh sau 12 tháng",
+        content: "Hệ thống đã ẩn danh dữ liệu định danh cá nhân (CCCD/eKYC) sau 12 tháng thanh lý theo Nghị định 13/2023/NĐ-CP.",
+        channel: "IN_APP" as NotificationChannel,
+    },
+    {
+        id: 18,
+        code: "TPL_APPEAL_RESOLVED",
+        title: "Khiếu nại vi phạm đã được giải quyết",
+        content: "Đơn khiếu nại vi phạm của bạn đã có quyết định xét duyệt chính thức từ Ban quản trị.",
+        channel: "IN_APP" as NotificationChannel,
+    },
+    {
+        id: 19,
+        code: "TPL_DEPOSIT_REFUND_DUE",
+        title: "Mở khóa hoàn trả tiền cọc hợp đồng",
+        content: "Hợp đồng đã hoàn tất kỳ hậu kiểm sau thanh lý và đủ điều kiện hoàn trả tiền cọc.",
+        channel: "IN_APP" as NotificationChannel,
+    },
 ];
 
 async function main() {
     console.log("--> Đang seed Notification Service...");
 
     // 1. CLEAR DỮ LIỆU CŨ THEO ĐÚNG THỨ TỰ PHỤ THUỘC
+    await prisma.inboxMessage.deleteMany();
     await prisma.notification.deleteMany();
     await prisma.notificationTemplate.deleteMany();
 
@@ -195,6 +245,77 @@ async function main() {
         });
     }
 
+    // Bổ sung thông báo mẫu từ hệ thống tự động hóa (Trigger / Compliance / Security / Metering)
+    const automationSamples = [
+        {
+            id: notificationId(9001),
+            userId: userId(211), // Provider 11 (giấy tờ sắp hết hạn)
+            templateId: templateId(13),
+            kind: "EVENT" as NotificationKind,
+            eventType: "compliance.document_expiring.v1",
+            targetType: "USER" as NotificationTargetType,
+            actorId: userId(1),
+            createdBy: userId(1),
+            entityType: "COMPLIANCE",
+            entityId: "40000000-0000-4000-8000-000000000011",
+            payload: { providerId: "40000000-0000-4000-8000-000000000011", daysRemaining: 15 },
+            title: "Cảnh báo giấy phép an toàn sắp hết hạn (15 ngày)",
+            content: "Giấy chứng nhận an toàn dịch vụ sẽ hết hạn sau 15 ngày. Vui lòng cập nhật để tránh gián đoạn.",
+            channel: "IN_APP" as NotificationChannel,
+            status: "SENT" as NotificationStatus,
+            sendAt: new Date(now.getTime() - 3600000),
+            deliveredAt: new Date(now.getTime() - 3590000),
+            readAt: null,
+            createdAt: new Date(now.getTime() - 3600000),
+            updatedAt: new Date(now.getTime() - 3590000),
+        },
+        {
+            id: notificationId(9002),
+            userId: userId(201), // Provider 1 / Vinhomes
+            templateId: templateId(15),
+            kind: "EVENT" as NotificationKind,
+            eventType: "security.integrity_tamper_detected.v1",
+            targetType: "USER" as NotificationTargetType,
+            actorId: userId(1),
+            createdBy: userId(1),
+            entityType: "SECURITY",
+            entityId: "70000000-0000-4000-8000-000000000181",
+            payload: { contractId: "70000000-0000-4000-8000-000000000181", severity: "CRITICAL" },
+            title: "CẢNH BÁO AN NINH: Sai lệch chữ ký PDF hợp đồng HD-TAMPER-181",
+            content: "Hợp đồng đã bị đóng băng khẩn cấp (ADMIN_SECURITY_UNLOCK) do sai lệch mã băm PDF SHA-256.",
+            channel: "IN_APP" as NotificationChannel,
+            status: "SENT" as NotificationStatus,
+            sendAt: new Date(now.getTime() - 7200000),
+            deliveredAt: new Date(now.getTime() - 7190000),
+            readAt: null,
+            createdAt: new Date(now.getTime() - 7200000),
+            updatedAt: new Date(now.getTime() - 7190000),
+        },
+        {
+            id: notificationId(9003),
+            userId: userId(105), // Customer dùng chỉ số tăng đột biến
+            templateId: templateId(16),
+            kind: "EVENT" as NotificationKind,
+            eventType: "metering.spike_alert.v1",
+            targetType: "USER" as NotificationTargetType,
+            actorId: userId(1),
+            createdBy: userId(1),
+            entityType: "METERING",
+            entityId: "70000000-0000-4000-8000-000000000005",
+            payload: { contractId: "70000000-0000-4000-8000-000000000005", ratioPercent: 250 },
+            title: "Cảnh báo tiêu thụ điện tăng đột biến (250%)",
+            content: "Chỉ số công tơ kỳ mới nhất cao gấp 2.5 lần trung bình 3 kỳ trước. Vui lòng kiểm tra thiết bị điện.",
+            channel: "PUSH" as NotificationChannel,
+            status: "READ" as NotificationStatus,
+            sendAt: new Date(now.getTime() - 10800000),
+            deliveredAt: new Date(now.getTime() - 10790000),
+            readAt: new Date(now.getTime() - 9000000),
+            createdAt: new Date(now.getTime() - 10800000),
+            updatedAt: new Date(now.getTime() - 9000000),
+        },
+    ];
+    notificationInserts.push(...automationSamples);
+
     // Insert theo chunks
     for (let i = 0; i < notificationInserts.length; i += 300) {
         await prisma.notification.createMany({
@@ -203,9 +324,22 @@ async function main() {
         });
     }
 
+    await prisma.inboxMessage.create({
+        data: {
+            consumerName: "notification-domain-event-consumer",
+            eventId: "90000000-0000-4000-8000-000000000201",
+            eventType: "security.integrity_tamper_detected.v1",
+            producer: "contract-service",
+            orderingKey: "70000000-0000-4000-8000-000000000181",
+            status: "PROCESSED",
+            receivedAt: new Date(now.getTime() - 7200000),
+            processedAt: new Date(now.getTime() - 7190000),
+        },
+    });
+
     console.log(`✅ Seed Notification Service thành công:`);
     console.log(`   - ${templatesData.length} Mẫu thông báo hệ thống.`);
-    console.log(`   - ${notificationInserts.length} Thông báo thực tế (Đầy đủ IN_APP, EMAIL, SMS, PUSH với status READ, SENT, PENDING, FAILED).`);
+    console.log(`   - ${notificationInserts.length} Thông báo thực tế (bao gồm Compliance, Integrity Tamper, Metering Spike & Broadcast).`);
 }
 
 main()

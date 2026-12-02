@@ -161,6 +161,38 @@ const auditEvents = [
         oldData: null,
         newData: { channel: "PUSH", deliveryStatus: "DELIVERED" },
     },
+    {
+        action: "UPDATE_CONTRACT" as AuditAction,
+        service: "contract-service",
+        entityType: "Contract",
+        desc: "[security.integrity_tamper_detected.v1] Phát hiện sai lệch SHA-256 PDF và đóng băng hợp đồng khẩn cấp (ADMIN_SECURITY_UNLOCK).",
+        oldData: { isExecutionPaused: false },
+        newData: { isExecutionPaused: true, triggerCode: "TRIG_INTEGRITY_TAMPER", humanGateType: "ADMIN_SECURITY_UNLOCK" },
+    },
+    {
+        action: "OTHER" as AuditAction,
+        service: "contract-service",
+        entityType: "Contract",
+        desc: "[compliance.pii_purged.v1] Hoàn tất ẩn danh hóa CCCD/eKYC sau 12 tháng thanh lý theo NĐ 13/2023/NĐ-CP (đã che PII).",
+        oldData: null,
+        newData: { triggerCode: "TRIG_PII_RETENTION_PURGE", documentNumber: "[REDACTED]", frontImageUrl: "[REDACTED]", purged: true },
+    },
+    {
+        action: "OTHER" as AuditAction,
+        service: "contract-service",
+        entityType: "Contract",
+        desc: "[compliance.pii_purge_blocked.v1] Chặn tác vụ xóa PII tự động do hợp đồng đang chịu LegalHold ACTIVE.",
+        oldData: null,
+        newData: { triggerCode: "TRIG_PII_RETENTION_PURGE", blocked: true, reason: "ACTIVE_LEGAL_HOLD" },
+    },
+    {
+        action: "CREATE_INVOICE" as AuditAction,
+        service: "billing-service",
+        entityType: "Invoice",
+        desc: "[billing.penalty_imposed.v1] Ghi nhận hóa đơn phạt vi phạm hợp đồng B2B tuân thủ trần tối đa 8% theo Đ301 Luật Thương mại.",
+        oldData: null,
+        newData: { invoiceNumber: "INV-PEN-DEMO001", amount: 400000, capPercent: 8 },
+    },
 ];
 
 // Danh sách IP thực tế tại các nhà mạng Việt Nam (Viettel, VNPT, FPT)
@@ -182,6 +214,7 @@ async function main() {
     console.log("--> Đang seed Audit Service...");
 
     // 1. CLEAR DỮ LIỆU CŨ
+    await prisma.inboxMessage.deleteMany();
     await prisma.auditLog.deleteMany();
 
     // 2. TẠO 1,000 NHẬT KÝ KIỂM TOÁN HỆ THỐNG
@@ -251,8 +284,21 @@ async function main() {
         });
     }
 
+    await prisma.inboxMessage.create({
+        data: {
+            consumerName: "audit-event-consumer:security.integrity_tamper_detected.v1",
+            eventId: "90000000-0000-4000-8000-000000000401",
+            eventType: "security.integrity_tamper_detected.v1",
+            producer: "contract-service",
+            orderingKey: "70000000-0000-4000-8000-000000000181",
+            status: "PROCESSED",
+            receivedAt: new Date(now.getTime() - 7200000),
+            processedAt: new Date(now.getTime() - 7190000),
+        },
+    });
+
     console.log(`✅ Seed Audit Service thành công:`);
-    console.log(`   - ${logInserts.length} Bản ghi nhật ký kiểm toán (Đầy đủ hành động: Đăng nhập, Duyệt hồ sơ, Ký số GPG, Hóa đơn, Vi phạm, Khiếu nại, Khóa quyền).`);
+    console.log(`   - ${logInserts.length} Bản ghi nhật ký kiểm toán (đầy đủ luồng nghiệp vụ, bảo mật tamper, NĐ 13/2023 & cảnh báo trần phạt).`);
 }
 
 main()

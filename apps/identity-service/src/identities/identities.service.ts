@@ -441,10 +441,10 @@ export class IdentitiesService {
     this.notificationClient.emit(
       { cmd: NotificationPatterns.CREATE_IN_APP },
       {
-        recipientId: id,
+        userId: id,
         title: status === 'SUSPENDED' ? 'Tài khoản bị khóa' : 'Tài khoản được mở khóa',
-        message,
-        type: 'SYSTEM_EVENT',
+        content: message,
+        type: status === 'SUSPENDED' ? 'ACCOUNT_LOCKED' : 'ACCOUNT_UNLOCKED',
       },
     );
 

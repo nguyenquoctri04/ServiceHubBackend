@@ -55,6 +55,7 @@ export class NotificationPatterns {
     "notifications.markRead";
   public static readonly PAYMENT_COMPLETED =
     "notifications.payment.completed";
+  public static readonly SESSION_DISPLACED = 'notification.session_displaced';
 }
 
 export class IdentityNotificationPatterns {

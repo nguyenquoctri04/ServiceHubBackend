@@ -139,10 +139,20 @@ export class NotificationsService implements OnModuleInit {
   async listForUser(dto: ListNotificationsDto) {
     const page = dto.page || 1;
     const limit = dto.limit || 20;
-    const where: Prisma.NotificationWhereInput = {
-      ...(dto.adminView ? {} : { userId: dto.userId }),
-      ...(dto.unreadOnly ? { status: { not: NotificationStatus.READ } } : {}),
-    };
+
+    // adminView=true (admin xem toàn hệ thống) → không filter theo userId
+    // User thường → bắt buộc filter theo userId, nếu không có userId thì trả rỗng
+    const where: Prisma.NotificationWhereInput = dto.adminView
+      ? {}
+      : dto.userId
+        ? { userId: dto.userId }
+        : { userId: '00000000-0000-0000-0000-000000000000' }; // UUID hợp lệ nhưng không tồn tại → trả rỗng
+
+    if (!dto.adminView) {
+      Object.assign(where, dto.unreadOnly ? { status: { not: NotificationStatus.READ } } : {});
+    } else if (dto.unreadOnly) {
+      Object.assign(where, { status: { not: NotificationStatus.READ } });
+    }
 
     const [items, total, unreadCount] = await this.prisma.$transaction([
       this.prisma.notification.findMany({

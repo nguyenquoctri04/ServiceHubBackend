@@ -306,10 +306,14 @@ export class ProvidersService {
     return provider;
   }
 
-  // ─── Admin: lấy danh sách provider có tài liệu pháp lý chờ duyệt ─────────
-  async adminGetPendingDocs() {
+  // ─── Admin: lấy danh sách tài liệu pháp lý theo trạng thái ────────────────
+  async adminGetLegalDocs(status?: string) {
+    const where: any = {};
+    if (status && status !== 'ALL') {
+      where.verificationStatus = status;
+    }
     const docs = await this.prisma.providerLegalDocument.findMany({
-      where: { verificationStatus: 'PENDING' },
+      where,
       include: {
         provider: {
           select: {
@@ -322,7 +326,7 @@ export class ProvidersService {
           },
         },
       },
-      orderBy: { createdAt: 'asc' },
+      orderBy: { createdAt: 'desc' },
     });
     return docs;
   }

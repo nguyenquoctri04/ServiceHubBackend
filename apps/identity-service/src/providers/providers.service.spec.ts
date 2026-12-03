@@ -178,11 +178,27 @@ describe('ProvidersService', () => {
 
   describe('getMyProviders', () => {
     it('should return list of providers', async () => {
-      const providers = [{ id: 'prov-1' }];
+      const providers = [{
+        id: 'prov-1',
+        providerName: 'Test Provider',
+        logoUrl: null,
+        providerType: 'PROPERTY_MANAGER',
+        status: 'ACTIVE',
+        address: '123 Main St',
+        identity: { verifications: [{ documents: [{ fullName: 'Nguyen Van A' }] }] },
+      }];
       prisma.provider.findMany.mockResolvedValue(providers);
-      
+
       const result = await service.getMyProviders('ident-1');
-      expect(result).toEqual(providers);
+      expect(result).toEqual([{
+        id: 'prov-1',
+        providerName: 'Test Provider',
+        logoUrl: null,
+        providerType: 'PROPERTY_MANAGER',
+        status: 'ACTIVE',
+        address: '123 Main St',
+        ownerName: 'Nguyen Van A',
+      }]);
       expect(prisma.provider.findMany).toHaveBeenCalledWith({
         where: { identityId: 'ident-1' },
         select: expect.any(Object),

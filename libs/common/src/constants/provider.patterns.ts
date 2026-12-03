@@ -53,6 +53,7 @@ export class ProviderIdentityPatterns {
 
   // Admin Legal Document Review
   public static readonly ADMIN_PENDING_DOCS = 'admin.providers.pendingDocs';
+  public static readonly ADMIN_GET_LEGAL_DOCS = 'admin.providers.getLegalDocs';
   public static readonly ADMIN_VERIFY_PROVIDER = 'admin.providers.verifyProvider';
   public static readonly ADMIN_REVIEW_LEGAL_DOC = 'admin.providers.reviewLegalDoc';
 }

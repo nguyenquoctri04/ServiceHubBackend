@@ -18,6 +18,12 @@ export class AuditLogsController {
     this.service.createLog(data).catch(() => {});
   }
 
+  /** RPC — 5 audit log mới nhất cho admin dashboard */
+  @MessagePattern({ cmd: 'audit.getRecentLogs' })
+  async handleGetRecentLogs() {
+    return this.service.getRecentLogs();
+  }
+
   /** RPC query — called by admin gateway via secureRpc.send(), HMAC-protected */
   @MessagePattern({ cmd: 'audit.getLogs' })
   async handleGetLogs(@Payload() dto: QueryAuditLogDto) {

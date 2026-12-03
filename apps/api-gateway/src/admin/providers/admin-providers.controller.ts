@@ -5,6 +5,7 @@ import {
   Inject,
   Param,
   Patch,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
@@ -24,7 +25,17 @@ export class AdminProvidersController {
     private readonly auditEmitter: AuditEmitterService,
   ) {}
 
-  /** GET /api/admin/providers/pending-documents */
+  /** GET /api/admin/providers/legal-documents?status=PENDING|VERIFIED|REJECTED|ALL */
+  @Get('legal-documents')
+  getLegalDocuments(@Query('status') status?: string) {
+    return this.proxy.send(
+      this.identityClient,
+      { cmd: ProviderIdentityPatterns.ADMIN_GET_LEGAL_DOCS },
+      { status },
+    );
+  }
+
+  /** GET /api/admin/providers/pending-documents (kept for backward compat) */
   @Get('pending-documents')
   getPendingDocuments() {
     return this.proxy.send(

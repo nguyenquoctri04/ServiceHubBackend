@@ -56,4 +56,9 @@ export class InvoicesController {
   ) {
     return this.service.adminFindInvoices(payload);
   }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.ADMIN_INVOICES_STATS })
+  async adminGetStats() {
+    return this.service.adminGetStats();
+  }
 }

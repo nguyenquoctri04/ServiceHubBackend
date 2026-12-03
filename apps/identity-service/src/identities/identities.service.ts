@@ -1,14 +1,24 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { ClientProxy } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { IdentityStatus } from '@prisma/client-identity';
-import { NotificationTargetTypeValue } from '@app/common';
+import { NotificationPatterns, NotificationTargetTypeValue } from '@app/common';
 
 @Injectable()
 export class IdentitiesService {
   private readonly logger = new Logger(IdentitiesService.name);
 
-  constructor(private readonly prisma: PrismaService) { }
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject('NOTIFICATION_SERVICE') private readonly notificationClient: ClientProxy,
+  ) { }
 
   async getProfile(id: string) {
     this.logger.log(`Fetching profile for identity: ${id}`);
@@ -222,6 +232,227 @@ export class IdentitiesService {
         nationality: doc?.nationality || 'Việt Nam',
       };
     });
+  }
+
+  /**
+   * Map DB IdentityStatus (ACTIVE/INACTIVE) sang admin contract (ACTIVE/SUSPENDED).
+   * DB chỉ có ACTIVE/INACTIVE, trong khi admin UI dùng SUSPENDED cho trạng thái khóa.
+   */
+  private toAdminStatus(dbStatus: string): string {
+    return dbStatus === 'INACTIVE' ? 'SUSPENDED' : dbStatus;
+  }
+
+  /** Map admin contract (ACTIVE/SUSPENDED) sang DB IdentityStatus. */
+  private toDbStatus(adminStatus: string): IdentityStatus {
+    return adminStatus === 'SUSPENDED' ? 'INACTIVE' : 'ACTIVE';
+  }
+
+  /** Admin — danh sách Identity với filter + pagination (chỉ dùng DB identity). */
+  async adminFindAll(payload: {
+    role?: string;
+    status?: string;
+    isEkycVerified?: string;
+    search?: string;
+    page?: number;
+    limit?: number;
+  }) {
+    const page = Math.max(1, Number(payload?.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(payload?.limit) || 20));
+
+    const where: any = {};
+    if (payload?.role) {
+      where.role = {
+        name: { in: [payload.role, payload.role.toUpperCase()] },
+      };
+    }
+    if (payload?.status === 'ACTIVE' || payload?.status === 'SUSPENDED') {
+      where.status = this.toDbStatus(payload.status);
+    }
+    if (
+      payload?.isEkycVerified !== undefined &&
+      payload?.isEkycVerified !== null &&
+      payload.isEkycVerified !== ''
+    ) {
+      where.isEkycVerified = payload.isEkycVerified === 'true';
+    }
+    if (payload?.search) {
+      where.email = { contains: payload.search, mode: 'insensitive' };
+    }
+
+    const [total, identities] = await Promise.all([
+      this.prisma.identity.count({ where }),
+      this.prisma.identity.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+        select: {
+          id: true,
+          email: true,
+          phone: true,
+          status: true,
+          isEkycVerified: true,
+          createdAt: true,
+          role: { select: { name: true } },
+          verifications: {
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: {
+              status: true,
+              verifiedAt: true,
+              documents: {
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+                select: { fullName: true, documentNumber: true },
+              },
+            },
+          },
+          providers: {
+            select: {
+              id: true,
+              providerName: true,
+              status: true,
+              businessType: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    const items = identities.map((identity) => ({
+      id: identity.id,
+      email: identity.email,
+      phone: identity.phone,
+      status: this.toAdminStatus(identity.status),
+      isEkycVerified: identity.isEkycVerified,
+      role: identity.role?.name ?? null,
+      fullName: identity.verifications[0]?.documents[0]?.fullName ?? null,
+      documentNumber:
+        identity.verifications[0]?.documents[0]?.documentNumber ?? null,
+      verificationStatus: identity.verifications[0]?.status ?? null,
+      verifiedAt: identity.verifications[0]?.verifiedAt ?? null,
+      createdAt: identity.createdAt,
+      providers: identity.providers,
+    }));
+
+    return {
+      items,
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
+  }
+
+  /** Admin — chi tiết 1 Identity + IdentityDocument + IdentityVerification. */
+  async adminFindOne(id: string) {
+    const identity = await this.prisma.identity.findUnique({
+      where: { id },
+      include: {
+        role: { select: { name: true } },
+        verifications: {
+          orderBy: { createdAt: 'desc' },
+          include: {
+            documents: { orderBy: { createdAt: 'desc' } },
+          },
+        },
+        providers: true,
+      },
+    });
+
+    if (!identity) {
+      throw new NotFoundException('Identity not found');
+    }
+
+    const { passwordHash, role: roleRel, ...safe } = identity;
+    return {
+      ...safe,
+      status: this.toAdminStatus(safe.status),
+      role: roleRel?.name ?? null,
+    };
+  }
+
+  /**
+   * Admin — thống kê Identity cho dashboard: đếm theo role (CUSTOMER/PROVIDER),
+   * đếm user ACTIVE chưa eKYC (pendingEkyc).
+   */
+  async adminGetStats() {
+    const [totalCustomers, totalProviders, pendingEkyc] = await Promise.all([
+      this.prisma.identity.count({
+        where: { role: { name: 'CUSTOMER' } },
+      }),
+      this.prisma.identity.count({
+        where: { role: { name: 'PROVIDER' } },
+      }),
+      this.prisma.identity.count({
+        where: {
+          status: 'ACTIVE',
+          isEkycVerified: false,
+          // eKYC chỉ áp dụng cho CUSTOMER/PROVIDER — loại ADMIN
+          // (admin seed mặc định isEkycVerified = false) khỏi KPI.
+          role: { name: { in: ['CUSTOMER', 'PROVIDER'] } },
+        },
+      }),
+    ]);
+
+    return { totalCustomers, totalProviders, pendingEkyc };
+  }
+
+  /**
+   * Admin — khóa/mở tài khoản (ACTIVE/SUSPENDED).
+   * Chặn target là ADMIN hoặc chính admin đang thao tác để tránh khóa nhầm/khóa toàn bộ admin.
+   */
+  async adminUpdateStatus(
+    id: string,
+    status: 'ACTIVE' | 'SUSPENDED',
+    actingAdminId?: string,
+  ) {
+    const identity = await this.prisma.identity.findUnique({
+      where: { id },
+      select: { id: true, status: true, role: { select: { name: true } } },
+    });
+    if (!identity) {
+      throw new NotFoundException('Identity not found');
+    }
+
+    const roleName = identity.role?.name?.toUpperCase() ?? '';
+    if (roleName === 'ADMIN') {
+      throw new ForbiddenException('Không thể thay đổi trạng thái tài khoản ADMIN');
+    }
+    if (actingAdminId && id === actingAdminId) {
+      throw new ForbiddenException('Không thể khóa/mở chính tài khoản của bạn');
+    }
+
+    const previousStatus = this.toAdminStatus(identity.status);
+
+    const updated = await this.prisma.identity.update({
+      where: { id },
+      data: { status: this.toDbStatus(status) },
+    });
+
+    const { passwordHash, ...safe } = updated;
+
+    // Emit in-app notification to the affected user
+    const message =
+      status === 'SUSPENDED'
+        ? 'Tài khoản của bạn đã bị tạm khóa do vi phạm chính sách. Vui lòng liên hệ hỗ trợ để biết thêm chi tiết.'
+        : 'Tài khoản của bạn đã được mở khóa. Bạn có thể đăng nhập lại bình thường.';
+
+    this.notificationClient.emit(
+      { cmd: NotificationPatterns.CREATE_IN_APP },
+      {
+        recipientId: id,
+        title: status === 'SUSPENDED' ? 'Tài khoản bị khóa' : 'Tài khoản được mở khóa',
+        message,
+        type: 'SYSTEM_EVENT',
+      },
+    );
+
+    return {
+      ...safe,
+      status: this.toAdminStatus(safe.status),
+      previousStatus,
+    };
   }
 }
 

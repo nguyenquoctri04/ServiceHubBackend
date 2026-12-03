@@ -13,7 +13,7 @@ describe('ProviderContractsService.findContracts', () => {
       },
     };
     const secureRpc = {
-      send: jest.fn().mockResolvedValue(null),
+      send: jest.fn().mockResolvedValue([]),
     };
     const service = new ProviderContractsService(prisma as any, {} as any, {} as any, {} as any, secureRpc as any, {} as any, { renderContractPdf: jest.fn() } as any);
 
@@ -35,7 +35,7 @@ describe('ProviderContractsService.findContracts', () => {
 
     await expect(service.hasRoomReferences('provider-1', 'room-1')).resolves.toEqual({ hasReferences: true });
     expect(prisma.contract.count).toHaveBeenCalledWith({
-      where: { providerId: 'provider-1', roomId: 'room-1', status: { in: ['DRAFT', 'PENDING_SIGNATURE', 'ACTIVE'] } },
+      where: { providerId: 'provider-1', roomId: 'room-1', status: { in: ['DRAFT', 'PENDING_SIGNATURE', 'PENDING_PAYMENT', 'ACTIVE'] } },
     });
   });
 

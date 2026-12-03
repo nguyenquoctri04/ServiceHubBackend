@@ -115,7 +115,12 @@ export class ProvidersController {
 
   @MessagePattern({ cmd: ProviderIdentityPatterns.ADMIN_PENDING_DOCS })
   async adminGetPendingDocs() {
-    return this.providersService.adminGetPendingDocs();
+    return this.providersService.adminGetLegalDocs('PENDING');
+  }
+
+  @MessagePattern({ cmd: ProviderIdentityPatterns.ADMIN_GET_LEGAL_DOCS })
+  async adminGetLegalDocs(@Payload() payload: { status?: string }) {
+    return this.providersService.adminGetLegalDocs(payload?.status);
   }
 
   @MessagePattern({ cmd: ProviderIdentityPatterns.ADMIN_VERIFY_PROVIDER })

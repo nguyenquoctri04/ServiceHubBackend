@@ -12,7 +12,9 @@ describe('CustomerContractsService', () => {
   beforeEach(async () => {
     prisma = {
       $transaction: jest.fn((callback) => callback(prisma)),
-      contract: { create: jest.fn().mockResolvedValue({ id: 'contract-1', contractNumber: 'YCDV-TEST', services: [] }) },
+      contract: { create: jest.fn().mockResolvedValue({ id: 'contract-1', contractNumber: 'CTR-TEST', status: 'DRAFT' }) },
+      contractService: { create: jest.fn().mockResolvedValue({ id: 'contract-service-1' }) },
+      restriction: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     secureRpc = { send: jest.fn() };
     const module = await Test.createTestingModule({
@@ -23,37 +25,50 @@ describe('CustomerContractsService', () => {
         { provide: 'IDENTITY_SERVICE', useValue: {} },
         { provide: 'CATALOG_SERVICE', useValue: {} },
         { provide: 'NOTIFICATION_SERVICE', useValue: {} },
+        { provide: 'SIGNATURE_SERVICE', useValue: {} },
+        { provide: 'BILLING_SERVICE', useValue: {} },
       ],
     }).compile();
     service = module.get(CustomerContractsService);
   });
 
-  it('rejects a request when any price is outside the requested provider', async () => {
-    secureRpc.send
-      .mockResolvedValueOnce({ id: 'provider-1', identityId: 'identity-1' })
-      .mockResolvedValueOnce([{ id: 'price-1' }]);
+  it('rejects a booking when the customer has not completed eKYC', async () => {
+    secureRpc.send.mockResolvedValueOnce({ identity: { isEkycVerified: false } });
 
-    await expect(service.createServiceRequest('customer-1', {
-      providerId: 'provider-1', servicePriceIds: ['price-1', 'price-2'],
-    })).rejects.toMatchObject({ error: { message: 'Dịch vụ đã chọn không thuộc nhà cung cấp.' } });
-    expect(prisma.contract.create).not.toHaveBeenCalled();
+    await expect(service.createServiceBooking({
+      customerId: 'customer-1',
+      providerId: 'provider-1',
+      servicePriceId: 'price-1',
+      quantity: 1,
+    })).rejects.toThrow();
+
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it('creates a draft using a server-generated YCDV code then notifies the provider', async () => {
+  it('creates a draft contract with a CTR number when all checks pass', async () => {
     secureRpc.send
-      .mockResolvedValueOnce({ id: 'provider-1', identityId: 'identity-1' })
-      .mockResolvedValueOnce([{ id: 'price-1' }])
-      .mockResolvedValueOnce({ id: 'notification-1' });
+      .mockResolvedValueOnce({ identity: { isEkycVerified: true } })
+      .mockResolvedValueOnce({ providerId: 'provider-1', serviceId: 'service-1', serviceName: 'Dọn phòng' })
+      .mockResolvedValueOnce([{ identityId: 'identity-1' }]);
 
-    await service.createServiceRequest('customer-1', {
-      providerId: 'provider-1', servicePriceIds: ['price-1'], requireSignature: true,
-    });
+    await expect(service.createServiceBooking({
+      customerId: 'customer-1',
+      providerId: 'provider-1',
+      servicePriceId: 'price-1',
+      quantity: 2,
+      requireSignature: true,
+    })).resolves.toBe(true);
 
     expect(prisma.contract.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ customerId: 'customer-1', providerId: 'provider-1', status: 'DRAFT', requireSignature: true }),
+      data: expect.objectContaining({
+        customerId: 'customer-1',
+        providerId: 'provider-1',
+        status: 'DRAFT',
+        requireSignature: true,
+      }),
     }));
-    expect(secureRpc.send).toHaveBeenLastCalledWith(expect.anything(), { cmd: 'notifications.createInApp' }, expect.objectContaining({
-      userId: 'identity-1', content: expect.stringContaining('Mã yêu cầu: YCDV-'),
+    expect(prisma.contractService.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ servicePriceId: 'price-1', quantity: 2 }),
     }));
   });
 });

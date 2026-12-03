@@ -3,7 +3,7 @@ import { RpcException } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
 import { InvoiceQueryDto } from '@app/common/dto/billing/invoice-query.dto';
 import { PayInvoiceDto, PaymentMethodDto } from '@app/common/dto/billing/pay-invoice.dto';
-import { Prisma } from '@prisma/client-billing';
+import { Prisma, InvoiceStatus } from '@prisma/client-billing';
 import { PaymentsService } from '../payments/payments.service';
 
 @Injectable()
@@ -281,6 +281,41 @@ export class InvoicesService {
     ]);
 
     return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
+  }
+
+  // ─── Admin: thống kê hóa đơn toàn sàn (dashboard) ────────────────────────
+  async adminGetStats() {
+    const [total, unpaid, overdue, recent] = await Promise.all([
+      this.prisma.invoice.count(),
+      this.prisma.invoice.count({ where: { status: InvoiceStatus.UNPAID } }),
+      this.prisma.invoice.count({ where: { status: InvoiceStatus.OVERDUE } }),
+      this.prisma.invoice.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+        select: {
+          id: true,
+          invoiceNumber: true,
+          total: true,
+          status: true,
+          createdAt: true,
+          customerId: true,
+          providerId: true,
+        },
+      }),
+    ]);
+
+    return {
+      invoiceStats: { total, unpaid, overdue },
+      recentInvoices: recent.map((invoice) => ({
+        id: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        total: Number(invoice.total),
+        status: invoice.status,
+        createdAt: invoice.createdAt,
+        customerId: invoice.customerId,
+        providerId: invoice.providerId,
+      })),
+    };
   }
 
   // ─── Provider: lịch sử 5 thanh toán gần nhất ──────────────────────────────

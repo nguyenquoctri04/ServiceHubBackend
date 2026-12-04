@@ -5,6 +5,7 @@ import {
   NotificationTargetTypeValue,
   ProviderIdentityPatterns,
 } from '@app/common';
+import { AdminIdentityPatterns } from '@app/common/constants/admin.identity.patterns';
 import { IdentitiesService } from './identities.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 
@@ -48,6 +49,47 @@ export class IdentitiesController {
   async getCustomerById(@Payload() payload: { customerId: string }) {
     const list = await this.identitiesService.getIdentitiesBatch([payload?.customerId]);
     return list[0] || null;
+  }
+
+  @MessagePattern({ cmd: AdminIdentityPatterns.ADMIN_USERS_FIND_ALL })
+  async adminFindAll(
+    @Payload()
+    payload: {
+      role?: string;
+      status?: string;
+      isEkycVerified?: string;
+      search?: string;
+      page?: number;
+      limit?: number;
+    },
+  ) {
+    return this.identitiesService.adminFindAll(payload || {});
+  }
+
+  @MessagePattern({ cmd: AdminIdentityPatterns.ADMIN_USERS_STATS })
+  async adminGetStats() {
+    return this.identitiesService.adminGetStats();
+  }
+
+  @MessagePattern({ cmd: AdminIdentityPatterns.ADMIN_USERS_FIND_ONE })
+  async adminFindOne(@Payload() payload: { id: string }) {
+    return this.identitiesService.adminFindOne(payload?.id);
+  }
+
+  @MessagePattern({ cmd: AdminIdentityPatterns.ADMIN_USERS_UPDATE_STATUS })
+  async adminUpdateStatus(
+    @Payload() payload: {
+      id: string;
+      status: 'ACTIVE' | 'SUSPENDED';
+      adminUserId?: string;
+      currentUser?: { id?: string };
+    },
+  ) {
+    return this.identitiesService.adminUpdateStatus(
+      payload?.id,
+      payload?.status,
+      payload?.adminUserId ?? payload?.currentUser?.id,
+    );
   }
 }
 

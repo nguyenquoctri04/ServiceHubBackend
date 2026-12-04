@@ -28,6 +28,12 @@ export class NotificationsController {
     return { success: true };
   }
 
+  @MessagePattern({ cmd: NotificationPatterns.SESSION_DISPLACED })
+  emitSessionDisplaced(@Payload() payload: { userId: string; ip?: string }) {
+    this.gateway.emitSessionDisplaced(payload.userId, { ip: payload.ip });
+    return { success: true };
+  }
+
   // // ── Provider / In-app patterns (HEAD) ───────────────────────────────────
 
   // /**
@@ -70,39 +76,60 @@ export class NotificationsController {
   //   return this.service.markReadInApp(data.notificationId, data.userId);
   // }
 
-  // // ── Admin & Event & User Broadcast patterns (ef66d5b) ───────────────────
+  // ── Admin & Event & User Broadcast patterns ─────────────────────────────
 
-  // @MessagePattern({ cmd: NotificationPatterns.ADMIN_CREATE })
-  // createAdminNotification(@Payload() payload: any) {
-  //   this.logger.log(`[RPC] createAdminNotification payload: ${JSON.stringify(payload)}`);
-  //   return this.service.createAdminNotification(
-  //     payload,
-  //     payload?.currentUser?.id,
-  //   );
-  // }
+  @MessagePattern({ cmd: NotificationPatterns.ADMIN_CREATE })
+  createAdminNotification(@Payload() payload: any) {
+    this.logger.log(`[RPC] createAdminNotification payload: ${JSON.stringify(payload)}`);
+    return this.service.createAdminNotification(
+      payload,
+      payload?.currentUser?.id,
+    );
+  }
 
-  // @MessagePattern({ cmd: NotificationPatterns.EVENT_CREATE })
-  // createEventNotification(@Payload() payload: CreateEventNotificationDto) {
-  //   return this.service.createEventNotification(payload);
-  // }
+  @MessagePattern({ cmd: NotificationPatterns.EVENT_CREATE })
+  createEventNotification(@Payload() payload: CreateEventNotificationDto) {
+    return this.service.createEventNotification(payload);
+  }
 
-  // @MessagePattern({ cmd: NotificationPatterns.USER_LIST })
-  // listForUser(@Payload() payload: ListNotificationsDto) {
-  //   return this.service.listForUser(payload);
-  // }
+  /**
+   * Tạo thông báo in-app trực tiếp cho 1 user (dùng bởi identity-service khi khóa/mở tài khoản).
+   * Payload: { userId, title, content, type }
+   */
+  @MessagePattern({ cmd: NotificationPatterns.CREATE_IN_APP })
+  createInAppNotification(@Payload() payload: {
+    userId: string;
+    title: string;
+    content: string;
+    type?: string;
+  }) {
+    this.logger.log(`[RPC] createInAppNotification userId=${payload.userId} type=${payload.type}`);
+    return this.service.createEventNotification({
+      recipientIds: [payload.userId],
+      eventType: 'SYSTEM_EVENT' as any,
+      title: payload.title,
+      content: payload.content,
+      payload: { type: payload.type },
+    });
+  }
 
-  // @MessagePattern({ cmd: NotificationPatterns.USER_MARK_READ })
-  // markRead(@Payload() payload: MarkNotificationReadDto) {
-  //   return this.service.markRead(payload);
-  // }
+  @MessagePattern({ cmd: NotificationPatterns.USER_LIST })
+  listForUser(@Payload() payload: ListNotificationsDto) {
+    return this.service.listForUser(payload);
+  }
 
-  // @MessagePattern({ cmd: NotificationPatterns.USER_MARK_ALL_READ })
-  // markAllRead(@Payload() payload: { userId: string }) {
-  //   return this.service.markAllRead(payload.userId);
-  // }
+  @MessagePattern({ cmd: NotificationPatterns.USER_MARK_READ })
+  markRead(@Payload() payload: MarkNotificationReadDto) {
+    return this.service.markRead(payload);
+  }
 
-  // @MessagePattern({ cmd: NotificationPatterns.USER_UNREAD_COUNT })
-  // unreadCount(@Payload() payload: { userId: string }) {
-  //   return this.service.unreadCount(payload.userId);
-  // }
+  @MessagePattern({ cmd: NotificationPatterns.USER_MARK_ALL_READ })
+  markAllRead(@Payload() payload: { userId: string }) {
+    return this.service.markAllRead(payload.userId);
+  }
+
+  @MessagePattern({ cmd: NotificationPatterns.USER_UNREAD_COUNT })
+  unreadCount(@Payload() payload: { userId: string }) {
+    return this.service.unreadCount(payload.userId);
+  }
 }

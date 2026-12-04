@@ -150,6 +150,7 @@ export class CustomerPatterns {
     public static readonly EKYC = "customer.ekyc.";
     public static readonly EKYC_OCR = this.EKYC + "ocr";
     public static readonly EKYC_VERIFY_FACE = this.EKYC + "verify-face";
+    public static readonly EKYC_RESET = this.EKYC + "reset";
     public static readonly IDENTITIES = "customer.identities.";
 
     public static readonly SUBMIT_EKYC = CustomerPatterns.EKYC + "submit";
@@ -157,6 +158,8 @@ export class CustomerPatterns {
     public static readonly OCR = CustomerPatterns.EKYC + "ocr";
 
     public static readonly VERIFY_FACE = CustomerPatterns.EKYC + "verify-face";
+
+    public static readonly RESET_EKYC = CustomerPatterns.EKYC + "reset";
 
     public static readonly GET_PROVIDER_IN_POPULAR =
         this.IDENTITIES + "get-provider-in-popular";

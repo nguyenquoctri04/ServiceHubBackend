@@ -108,6 +108,10 @@ export class NotificationsGateway
       .emit("payment:completed", payload);
   }
 
+  emitSessionDisplaced(userId: string, payload: { ip?: string }) {
+    this.server.to(this.getUserRoom(userId)).emit('session:displaced', payload);
+  }
+
   private extractToken(client: Socket): string {
     let token =
       client.handshake.auth?.token ||

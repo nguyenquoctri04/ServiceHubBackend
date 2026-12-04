@@ -68,5 +68,37 @@ export class ViolationsController {
   async getViolationRules(@Payload() data?: { targetType?: 'CUSTOMER' | 'PROVIDER' }) {
     return this.service.getViolationRules(data?.targetType);
   }
+
+  // ── Admin patterns ─────────────────────────────────────────────────────────
+
+  @MessagePattern({ cmd: ProviderContractPatterns.ADMIN_VIOLATIONS_FIND })
+  async adminFindAll(
+    @Payload() data: {
+      status?: string;
+      targetType?: string;
+      contractId?: string;
+      page?: number;
+      limit?: number;
+    },
+  ) {
+    return this.service.adminFindAll(data);
+  }
+
+  @MessagePattern({ cmd: ProviderContractPatterns.ADMIN_VIOLATIONS_FIND_ONE })
+  async adminFindOne(@Payload() data: { id: string }) {
+    return this.service.adminFindOne(data.id);
+  }
+
+  @MessagePattern({ cmd: ProviderContractPatterns.ADMIN_VIOLATIONS_HANDLE_ACTION })
+  async adminHandleViolationAction(
+    @Payload() data: {
+      violationCaseId: string;
+      action: 'FINE' | 'RESTRICT' | 'DISMISS';
+      reason: string;
+      adminUserId: string;
+    },
+  ) {
+    return this.service.adminHandleViolationAction(data);
+  }
 }
 

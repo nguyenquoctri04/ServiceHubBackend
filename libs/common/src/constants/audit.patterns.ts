@@ -4,4 +4,7 @@ export class AuditPatterns {
 
   /** MessagePattern — RPC query, HMAC-protected via secureRpc.send() */
   public static readonly GET_LOGS = 'audit.getLogs';
+
+  /** MessagePattern — RPC query, 5 log mới nhất cho admin dashboard */
+  public static readonly GET_RECENT_LOGS = 'audit.getRecentLogs';
 }

@@ -42,4 +42,9 @@ export class EkycController {
 
         return this.ekycService.verifyFace(dto);
     }
+
+    @MessagePattern({ cmd: CustomerPatterns.EKYC_RESET })
+    async resetEkyc(@Payload() payload: { identityId: string }) {
+        return this.ekycService.resetEkyc(payload.identityId);
+    }
 }

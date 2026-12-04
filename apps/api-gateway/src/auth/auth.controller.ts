@@ -1,10 +1,20 @@
 import { Controller, Post, Body, Res, Req, UnauthorizedException, Get, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
+import { IsString, MinLength } from 'class-validator';
 import { Response, Request } from 'express';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 import { JwtService } from '@nestjs/jwt';
 import { JwtAuthGuard, CurrentUser, AuthThrottleGuard } from '@app/common';
+
+class ChangePasswordDto {
+  @IsString()
+  currentPassword!: string;
+
+  @IsString()
+  @MinLength(8, { message: 'Mật khẩu mới phải có ít nhất 8 ký tự' })
+  newPassword!: string;
+}
 
 @Controller('api/auth')
 export class AuthController {
@@ -74,6 +84,19 @@ export class AuthController {
       accessToken: tokens.accessToken,
       user: tokens.user
     };
+  }
+
+  @UseGuards(JwtAuthGuard, AuthThrottleGuard)
+  @Post('change-password')
+  @HttpCode(HttpStatus.OK)
+  async changePassword(@Body() body: ChangePasswordDto, @CurrentUser() user: any, @Req() req: Request) {
+    const result = await this.authService.changePassword(user.id, body.currentPassword, body.newPassword, req.ip);
+
+    // Thu hồi phiên hiện tại sau khi đổi mật khẩu — refresh token bị xóa
+    // nên client buộc phải đăng nhập lại.
+    await this.authService.logout(user.id);
+
+    return result;
   }
 
   @Post('logout')

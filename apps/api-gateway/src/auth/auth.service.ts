@@ -4,7 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
-import { RedisService, SecureRpcService } from "@app/common";
+import { RedisService, SecureRpcService, NotificationPatterns } from "@app/common";
 import { Patterns } from "@app/common/constants/patterns";
 import { AuthenticatedUser, JwtPayload } from "@app/common/types/authenticated-user.type";
 import { AuditEmitterService } from "../shared/audit-emitter.service";
@@ -13,6 +13,7 @@ import { AuditEmitterService } from "../shared/audit-emitter.service";
 export class AuthService {
   constructor(
     @Inject("IDENTITY_SERVICE") private readonly identityClient: ClientProxy,
+    @Inject('NOTIFICATION_SERVICE') private readonly notificationClient: ClientProxy,
     private readonly secureRpc: SecureRpcService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
@@ -71,7 +72,7 @@ export class AuthService {
     }
 
     const userPayload = response.user || response;
-    const tokens = await this.generateTokens(userPayload);
+    const tokens = await this.generateTokens(userPayload, true);
 
     this.auditEmitter.emit({
       userId:      userPayload.id,
@@ -84,6 +85,42 @@ export class AuthService {
     });
 
     return tokens;
+  }
+
+  async changePassword(userId: string, currentPassword: string, newPassword: string, ipAddress?: string) {
+    let result: any;
+    try {
+      result = await this.secureRpc.send(
+        this.identityClient,
+        { cmd: 'auth.changePassword' },
+        { userId, currentPassword, newPassword },
+      );
+    } catch (err: any) {
+      const message = err?.message || err?.response?.message || 'Không thể đổi mật khẩu';
+      const status = err?.statusCode || err?.status || 400;
+      this.auditEmitter.emit({
+        userId,
+        serviceName: 'identity-service',
+        action:      'OTHER',
+        entityType:  'Identity',
+        entityId:    userId,
+        ipAddress,
+        description: `Đổi mật khẩu thất bại — ${message}`,
+      });
+      throw new HttpException(message, status);
+    }
+
+    this.auditEmitter.emit({
+      userId,
+      serviceName: 'identity-service',
+      action:      'UPDATE',
+      entityType:  'Identity',
+      entityId:    userId,
+      ipAddress,
+      description: 'Đổi mật khẩu thành công',
+    });
+
+    return { ...result, message: 'Đổi mật khẩu thành công. Vui lòng đăng nhập lại.' };
   }
 
   async refreshToken(refreshToken: string) {
@@ -159,7 +196,7 @@ export class AuthService {
     }
   }
 
-  private async generateTokens(user: AuthenticatedUser) {
+  private async generateTokens(user: AuthenticatedUser, isNewLogin = false) {
     const normalizedUser: AuthenticatedUser = {
       ...user,
       isEkycVerified: user.isEkycVerified ?? false,
@@ -175,6 +212,17 @@ export class AuthService {
 
     const accessToken = this.jwtService.sign(payload, { expiresIn: "15m" });
     const refreshToken = this.jwtService.sign(payload, { expiresIn: "7d" });
+
+    // Emit SESSION_DISPLACED if this is a new login and an existing session exists
+    if (isNewLogin) {
+      const oldToken = await this.redisService.get(`refresh_token:${normalizedUser.id}`);
+      if (oldToken) {
+        this.notificationClient.emit(
+          { cmd: NotificationPatterns.SESSION_DISPLACED },
+          { userId: normalizedUser.id },
+        );
+      }
+    }
 
     // Save Access Token in Redis (15m TTL)
     await this.redisService.set(

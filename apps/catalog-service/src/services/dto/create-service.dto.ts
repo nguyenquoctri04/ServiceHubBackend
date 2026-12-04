@@ -1,5 +1,5 @@
 import { IsBoolean, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, ValidateNested, IsArray, IsEnum, Min } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 
 export enum ServiceType {
   NORMAL = 'NORMAL',
@@ -33,6 +33,7 @@ export class ServiceBillingRuleDto {
   @IsNotEmpty()
   billingFrequency: BillingFrequency;
 
+  @Type(() => Number)
   @IsNumber()
   @Min(1)
   @IsOptional()
@@ -43,8 +44,28 @@ export class ServiceBillingRuleDto {
   billingIntervalUnit: BillingIntervalUnit;
 }
 
-export class ServicePriceDto {
+export class ServicePriceTierDto {
+  @Type(() => Number)
   @IsNumber()
+  @Min(0)
+  fromValue: number;
+
+  @Transform(({ value }) => (value === null || value === '' || value === undefined ? undefined : Number(value)))
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  toValue?: number;
+
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  price: number;
+}
+
+export class ServicePriceDto {
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
   @IsNotEmpty()
   price: number;
 
@@ -59,27 +80,12 @@ export class ServicePriceDto {
   tiers?: ServicePriceTierDto[];
 }
 
-export class ServicePriceTierDto {
-  @IsNumber()
-  @Min(0)
-  fromValue: number;
-
-  @IsNumber()
-  @Min(0)
-  @IsOptional()
-  toValue?: number;
-
-  @IsNumber()
-  @Min(0)
-  price: number;
-}
-
 export class CreateServiceDto {
   @IsString()
   @IsNotEmpty()
   name: string;
 
-  @IsUUID()
+  @IsUUID('loose')
   @IsNotEmpty()
   categoryId: string;
 
@@ -104,7 +110,7 @@ export class CreateServiceDto {
   @IsOptional()
   confirmDistanceWarning?: boolean;
 
-  @IsUUID()
+  @IsUUID('loose')
   @IsOptional()
   roomTypeId?: string;
 
@@ -116,7 +122,7 @@ export class CreateServiceDto {
   @IsOptional()
   requiresContract?: boolean;
 
-  @IsUUID()
+  @IsUUID('loose')
   @IsNotEmpty({ message: 'Vui lòng chọn mẫu hợp đồng cho dịch vụ' })
   contractTemplateId: string;
 
@@ -131,7 +137,7 @@ export class CreateServiceDto {
   images?: string[];
 
   @IsArray()
-  @IsUUID('4', { each: true })
+  @IsUUID('loose', { each: true })
   @IsOptional()
   requiredServiceIds?: string[];
 }

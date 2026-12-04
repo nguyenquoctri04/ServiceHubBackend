@@ -47,18 +47,41 @@ export class ProviderNotificationsService {
     });
   }
 
+  /**
+   * Đếm nhanh số thông báo IN_APP chưa đọc của user/provider để hiển thị badge chuông.
+   */
+  async getUnreadCount(userIdInput: string | string[]): Promise<{ unreadCount: number }> {
+    const userIds = Array.isArray(userIdInput) ? userIdInput.filter(Boolean) : [userIdInput].filter(Boolean);
+    if (userIds.length === 0) {
+      return { unreadCount: 0 };
+    }
+    const unreadCount = await this.prisma.notification.count({
+      where: {
+        userId: userIds.length === 1 ? userIds[0] : { in: userIds },
+        channel: NotificationChannel.IN_APP,
+        status: { not: NotificationStatus.READ },
+      },
+    });
+    return { unreadCount };
+  }
+
   async createInAppNotification(data: {
     userId: string;
     title: string;
     content: string;
     createdBy?: string | null;
   }) {
+    if (!data?.userId) {
+      this.logger.warn('Skipping createInAppNotification: userId is missing or empty');
+      return null;
+    }
+
     const notification = await this.prisma.notification.create({
       data: {
         userId: data.userId,
         createdBy: data.createdBy ?? null,
-        title: data.title,
-        content: data.content,
+        title: data.title || 'Thông báo mới',
+        content: data.content || '',
         channel: NotificationChannel.IN_APP,
         status: NotificationStatus.SENT,
         sendAt: new Date(),
@@ -146,5 +169,32 @@ export class ProviderNotificationsService {
       count: result.count,
       updated: result.count,
     };
+  }
+
+  async emitContractStatusChanged(data: {
+    contractId: string;
+    status: string;
+    recipientUserIds: string[];
+    occurredAt?: string;
+    eventId?: string;
+  }) {
+    const payload = {
+      eventId: data.eventId || (await import('crypto')).randomUUID(),
+      contractId: data.contractId,
+      status: data.status,
+      occurredAt: data.occurredAt || new Date().toISOString(),
+    };
+
+    for (const userId of data.recipientUserIds) {
+      if (userId) {
+        try {
+          this.gateway.emitContractStatusChanged(userId, payload);
+          this.logger.log(`Emitted contract.signature-status.changed.v1 to user=${userId} contract=${data.contractId} status=${data.status}`);
+        } catch (err: any) {
+          this.logger.warn(`Failed to emit contract socket to user ${userId}: ${err?.message || err}`);
+        }
+      }
+    }
+    return { success: true };
   }
 }

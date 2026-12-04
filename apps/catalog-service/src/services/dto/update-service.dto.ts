@@ -20,7 +20,7 @@ export class UpdateServiceDto {
   name?: string;
 
   @IsOptional()
-  @IsUUID()
+  @IsUUID('loose')
   categoryId?: string;
 
   @IsOptional()
@@ -41,7 +41,7 @@ export class UpdateServiceDto {
   address?: string;
 
   @IsOptional()
-  @IsUUID()
+  @IsUUID('loose')
   roomTypeId?: string;
 
   @IsOptional()
@@ -53,7 +53,7 @@ export class UpdateServiceDto {
   requiresContract?: boolean;
 
   @IsOptional()
-  @IsUUID()
+  @IsUUID('loose')
   contractTemplateId?: string;
 
   @IsOptional()
@@ -68,6 +68,6 @@ export class UpdateServiceDto {
 
   @IsOptional()
   @IsArray()
-  @IsUUID('4', { each: true })
+  @IsUUID('loose', { each: true })
   requiredServiceIds?: string[];
 }

@@ -56,6 +56,9 @@ export const CUSTOMER_VIOLATIONS =
 export const CUSTOMER_VIOLATION_REPORTS_ROUTE = "reports";
 export const CUSTOMER_VIOLATION_REPORTS =
     CUSTOMER_VIOLATIONS + "/" + CUSTOMER_VIOLATION_REPORTS_ROUTE;
+export const CUSTOMER_VIOLATION_REPORT_DETAIL_ROUTE = "reports/:id";
+export const CUSTOMER_VIOLATION_REPORT_CANCEL_ROUTE = "reports/:id/cancel";
+export const CUSTOMER_VIOLATION_REPORT_APPEAL_ROUTE = "reports/:id/appeals";
 
 export const CUSTOMER_CONTRACT_ENDPOINT = {
     CREATE_SERVICE_BOOKING: "booking",
@@ -95,6 +98,7 @@ export const CUSTOMER_IDENTITY_ENDPOINT = {
   ===============================
 */
 export const CUSTOMER_NOTIFICATION_SERVICE_PREFIX = "api/customer/notification";
+export const CONVERSATION_PREFIX = "api/conversations";
 
 export const CUSTOMER_NOTIFICATION_ENDPOINT = {};
 

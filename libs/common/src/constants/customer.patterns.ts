@@ -104,12 +104,32 @@ export class CustomerPatterns {
         this.VIOLATIONS + "get-violation-rules";
     public static readonly CREATE_VIOLATION_REPORT =
         this.VIOLATIONS + "create-violation-report";
+    public static readonly GET_VIOLATION_REPORTS =
+        this.VIOLATIONS + "get-violation-reports";
+    public static readonly GET_VIOLATION_REPORT =
+        this.VIOLATIONS + "get-violation-report";
+    public static readonly CANCEL_VIOLATION_REPORT =
+        this.VIOLATIONS + "cancel-violation-report";
+    public static readonly CREATE_VIOLATION_APPEAL =
+        this.VIOLATIONS + "create-violation-appeal";
+    public static readonly ADMIN_LIST_VIOLATION_APPEALS =
+        this.VIOLATIONS + "admin-list-appeals";
+    public static readonly ADMIN_REVIEW_VIOLATION_APPEAL =
+        this.VIOLATIONS + "admin-review-appeal";
+    public static readonly ADMIN_GET_VIOLATION_DISPUTE_RESOLUTION =
+        this.VIOLATIONS + "admin-get-dispute-resolution";
+    public static readonly ADMIN_RESOLVE_VIOLATION_DISPUTE =
+        this.VIOLATIONS + "admin-resolve-dispute";
 
     public static readonly GET_CONTRACT_FILE_FOR_VIEWING =
         this.CONTRACTS + "get-contract-file-for-viewing";
 
     public static readonly ACTIVATE_CONTRACT_AFTER_CUSTOMER_SIGN =
         this.CONTRACTS + "activate-contract-after-customer-sign";
+    public static readonly NOTIFY_CONTRACT_PROVIDER_SIGNED =
+        this.CONTRACTS + "notify-contract-provider-signed";
+    public static readonly ACTIVATE_CONTRACT_AFTER_PREPAYMENT =
+        this.CONTRACTS + "activate-contract-after-prepayment";
 
     public static readonly CONFIRM_CONTRACT_TERMS =
         this.CONTRACTS + "confirm-contract-terms";
@@ -152,6 +172,12 @@ export class CustomerPatterns {
 
     public static readonly GET_PROVIDER_DETAIL_FOR_CUSTOMER =
         this.IDENTITIES + "get-provider-detail-for-customer";
+
+    public static readonly GET_PROVIDER_IDENTITY_ID_FOR_CHAT =
+        this.IDENTITIES + "get-provider-identity-id-for-chat";
+
+    public static readonly GET_CONVERSATION_MEMBER_NAMES =
+        this.IDENTITIES + "get-conversation-member-names";
 
     public static readonly GET_CUSTOMER_INFORMATION =
         this.IDENTITIES + "get-customer-information";

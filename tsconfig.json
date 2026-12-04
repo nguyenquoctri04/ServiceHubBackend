@@ -11,7 +11,7 @@
 
     "outDir": "./dist",
 
-    "baseUrl": "./",
+
     "incremental": true,
 
     "skipLibCheck": true,
@@ -20,13 +20,20 @@
     "strictBindCallApply": false,
     "forceConsistentCasingInFileNames": false,
     "noFallthroughCasesInSwitch": false,
+    "esModuleInterop": true,
 
     "paths": {
       "@app/common": [
-        "libs/common/src"
+        "./libs/common/src"
       ],
       "@app/common/*": [
-        "libs/common/src/*"
+        "./libs/common/src/*"
+      ],
+      "apps/*": [
+        "./apps/*"
+      ],
+      "libs/*": [
+        "./libs/*"
       ]
     },
 

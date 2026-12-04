@@ -2,7 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { PrismaModule } from './prisma/prisma.module';
 import { NotificationsModule } from './notifications/notifications.module';
-import { CommonModule } from '@app/common';
+import { CommonModule, ReliabilityModule } from '@app/common';
 
 @Module({
   imports: [
@@ -11,10 +11,10 @@ import { CommonModule } from '@app/common';
       serviceName: "NOTIFICATION_SERVICE_NAME",
       secretEnv: "NOTIFICATION_SERVICE_SECRET",
     }),
+    ReliabilityModule,
     PrismaModule,
     NotificationsModule
   ],
   controllers: [],
-  providers: [],
 })
-export class NotificationServiceModule {}
+export class NotificationServiceModule { }

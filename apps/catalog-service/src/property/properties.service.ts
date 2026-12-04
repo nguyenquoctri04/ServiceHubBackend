@@ -1,13 +1,17 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { RpcException } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
 import { LocationService } from '../location/location.service';
+import { InboxService, EventEnvelope } from '@app/common';
 
 @Injectable()
 export class PropertiesService {
+  private readonly logger = new Logger(PropertiesService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly locationService: LocationService,
+    private readonly inboxService: InboxService,
   ) { }
 
   private async resolveCoordinates(address: string) {
@@ -421,8 +425,23 @@ export class PropertiesService {
 
       return {
         ...property,
-
+        blocks: blocks.map((b) => ({
+          id: b.id,
+          blockName: b.blockName,
+          status: b.status,
+          floors: b.floors.map((f) => ({
+            id: f.id,
+            floorName: f.floorName,
+            status: f.status,
+            roomCount: f.rooms.length,
+          })),
+        })),
         totalRooms: rooms.length,
+
+        rooms: rooms.map(room => ({
+          id: room.id,
+          status: room.status,
+        })),
 
         emptyRooms: rooms.filter(
           room => room.status === 'ACTIVE'
@@ -513,7 +532,163 @@ export class PropertiesService {
   async getRoomsForProvider(providerId: string) {
     return this.prisma.room.findMany({
       where: { floor: { block: { property: { providerId } } } },
-      include: { roomType: true },
+      include: {
+        roomType: true,
+        floor: {
+          select: {
+            id: true,
+            floorName: true,
+            block: {
+              select: {
+                id: true,
+                blockName: true,
+                property: {
+                  select: { id: true, propertyName: true },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+  }
+
+  /** Bounded provider-scoped room search across roomNumber, roomType, propertyName, and status. */
+  async searchRoomsForProvider(providerId: string, query: string, limit = 10, status?: string) {
+    const rawQuery = (query || '').trim();
+    const boundedLimit = Math.min(Math.max(Number(limit) || 10, 1), 50);
+
+    const isMaintenanceQuery = /(?:bảo trì|bao tri|sua chua|sửa chữa|maintenance)/i.test(rawQuery) || status === 'MAINTENANCE';
+    const isInactiveQuery = /(?:ngưng|ngung|inactive)/i.test(rawQuery) || status === 'INACTIVE';
+    const effectiveStatus = isMaintenanceQuery
+      ? ('MAINTENANCE' as const)
+      : isInactiveQuery
+        ? ('INACTIVE' as const)
+        : status && ['ACTIVE', 'MAINTENANCE', 'INACTIVE'].includes(status.toUpperCase())
+          ? (status.toUpperCase() as any)
+          : undefined;
+
+    const stripped = rawQuery.replace(/^(?:phòng|phong|p\.?)\s*/i, '').trim();
+    const candidateVariants = new Set<string>();
+    if (rawQuery && !isMaintenanceQuery && !isInactiveQuery) candidateVariants.add(rawQuery);
+    if (stripped && !isMaintenanceQuery && !isInactiveQuery) {
+      candidateVariants.add(stripped);
+      candidateVariants.add(`P.${stripped}`);
+      candidateVariants.add(`P${stripped}`);
+      candidateVariants.add(`Phòng ${stripped}`);
+    }
+
+    return this.prisma.room.findMany({
+      where: {
+        OR: [
+          { floor: { block: { property: { providerId } } } },
+          { roomType: { property: { providerId } } },
+        ],
+        ...(effectiveStatus ? { status: effectiveStatus } : {}),
+        ...(candidateVariants.size > 0
+          ? {
+              AND: [
+                {
+                  OR: [
+                    ...Array.from(candidateVariants).map((v) => ({
+                      roomNumber: { contains: v, mode: 'insensitive' as const },
+                    })),
+                    { roomType: { typeName: { contains: rawQuery, mode: 'insensitive' as const } } },
+                    { floor: { block: { property: { propertyName: { contains: rawQuery, mode: 'insensitive' as const } } } } },
+                    { roomType: { property: { propertyName: { contains: rawQuery, mode: 'insensitive' as const } } } },
+                  ],
+                },
+              ],
+            }
+          : {}),
+      },
+      orderBy: { roomNumber: 'asc' },
+      take: boundedLimit,
+      include: {
+        roomType: {
+          include: {
+            property: {
+              select: { id: true, propertyName: true, address: true, status: true },
+            },
+            services: {
+              select: {
+                id: true,
+                name: true,
+                prices: {
+                  select: { price: true, unit: true },
+                  take: 1,
+                },
+              },
+              take: 1,
+            },
+          },
+        },
+        floor: {
+          select: {
+            id: true,
+            floorName: true,
+            status: true,
+            block: {
+              select: {
+                id: true,
+                blockName: true,
+                status: true,
+                property: {
+                  select: { id: true, propertyName: true, address: true, status: true },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+  }
+
+  /** Bounded provider-scoped property search across propertyName and address. */
+  async searchPropertiesForProvider(providerId: string, query: string, limit = 10) {
+    const rawQuery = (query || '').trim();
+    const boundedLimit = Math.min(Math.max(Number(limit) || 10, 1), 20);
+
+    return this.prisma.property.findMany({
+      where: {
+        providerId,
+        ...(rawQuery
+          ? {
+              OR: [
+                { propertyName: { contains: rawQuery, mode: 'insensitive' } },
+                { address: { contains: rawQuery, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+      take: boundedLimit,
+      include: {
+        blocks: {
+          select: {
+            id: true,
+            blockName: true,
+            status: true,
+            floors: {
+              select: {
+                id: true,
+                floorName: true,
+                rooms: {
+                  select: { id: true, roomNumber: true, status: true },
+                },
+              },
+            },
+          },
+        },
+        roomTypes: {
+          select: {
+            id: true,
+            typeName: true,
+            area: true,
+            maxOccupancy: true,
+          },
+        },
+      },
     });
   }
 
@@ -566,5 +741,86 @@ export class PropertiesService {
         typeName: 'asc',
       },
     });
+  }
+
+  /**
+   * Consumer xử lý sự kiện contract.activated.v1 từ Contract Service
+   */
+  async handleContractActivatedEvent(envelope: EventEnvelope<any>) {
+    const consumerName = 'catalog-contract-consumer';
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId: envelope.id,
+      eventType: envelope.eventType,
+      producer: envelope.source,
+      orderingKey: envelope.orderingKey,
+    });
+    if (!claimed) {
+      this.logger.log(`[handleContractActivatedEvent] Event ${envelope.id} đã xử lý hoặc đang claim.`);
+      return;
+    }
+
+    const { roomId, contractId } = envelope.payload || {};
+    if (!roomId) {
+      this.logger.log(`[handleContractActivatedEvent] Hợp đồng ${contractId} không gắn với phòng nào.`);
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+      return;
+    }
+
+    try {
+      await this.prisma.room.updateMany({
+        where: { id: roomId },
+        data: {
+          updatedAt: new Date(),
+          revision: { increment: 1 },
+        },
+      });
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+      this.logger.log(`[handleContractActivatedEvent] Đã đồng bộ trạng thái phòng ${roomId} cho hợp đồng ${contractId}.`);
+    } catch (err: any) {
+      this.logger.error(`[handleContractActivatedEvent] Lỗi cập nhật phòng ${roomId}: ${err?.message || err}`);
+      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
+      throw err;
+    }
+  }
+
+  /**
+   * Consumer xử lý sự kiện contract.cancelled.v1 hoặc contract.terminated.v1
+   */
+  async handleContractCancelledOrTerminatedEvent(envelope: EventEnvelope<any>) {
+    const consumerName = 'catalog-contract-consumer';
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId: envelope.id,
+      eventType: envelope.eventType,
+      producer: envelope.source,
+      orderingKey: envelope.orderingKey,
+    });
+    if (!claimed) {
+      this.logger.log(`[handleContractCancelledOrTerminatedEvent] Event ${envelope.id} đã xử lý hoặc đang claim.`);
+      return;
+    }
+
+    const { roomId, contractId } = envelope.payload || {};
+    if (!roomId) {
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+      return;
+    }
+
+    try {
+      await this.prisma.room.updateMany({
+        where: { id: roomId },
+        data: {
+          updatedAt: new Date(),
+          revision: { increment: 1 },
+        },
+      });
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+      this.logger.log(`[handleContractCancelledOrTerminatedEvent] Đã giải phóng/cập nhật phòng ${roomId} cho hợp đồng ${contractId}.`);
+    } catch (err: any) {
+      this.logger.error(`[handleContractCancelledOrTerminatedEvent] Lỗi cập nhật phòng ${roomId}: ${err?.message || err}`);
+      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
+      throw err;
+    }
   }
 }

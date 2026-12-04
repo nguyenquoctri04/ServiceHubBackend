@@ -47,15 +47,37 @@ export class NotificationPatterns {
   // Provider / In-App patterns
   public static readonly GET_USER_NOTIFICATIONS =
     "notifications.getUserNotifications";
+  public static readonly GET_USER_UNREAD_COUNT =
+    "notifications.getUserUnreadCount";
   public static readonly CREATE_IN_APP =
     "notifications.createInApp";
   public static readonly MARK_ALL_READ =
     "notifications.markAllRead";
   public static readonly MARK_READ =
     "notifications.markRead";
+  public static readonly EMIT_CONTRACT_STATUS_CHANGED =
+    "notifications.emitContractStatusChanged";
   public static readonly PAYMENT_COMPLETED =
     "notifications.payment.completed";
   public static readonly SESSION_DISPLACED = 'notification.session_displaced';
+  public static readonly OPEN_DISPUTE_CONVERSATION =
+    "notifications.conversations.open-dispute";
+  public static readonly CLOSE_DISPUTE_CONVERSATION =
+    "notifications.conversations.close-dispute";
+  public static readonly GET_DISPUTE_CONVERSATION =
+    "notifications.conversations.get-dispute";
+  public static readonly GET_CONVERSATION_MESSAGES =
+    "notifications.conversations.get-messages";
+  public static readonly SEND_CONVERSATION_MESSAGE =
+    "notifications.conversations.send-message";
+  public static readonly SEND_DIRECT_MESSAGE =
+    "notifications.conversations.send-direct-message";
+  public static readonly GET_CONVERSATIONS =
+    "notifications.conversations.list";
+  public static readonly GET_UNREAD_CONVERSATION_COUNT =
+    "notifications.conversations.unread-count";
+  public static readonly DELETE_CONVERSATION =
+    "notifications.conversations.delete";
 }
 
 export class IdentityNotificationPatterns {

@@ -5,8 +5,10 @@ import { AdminViolationsModule } from './violations/admin-violations.module';
 import { AdminProvidersModule } from './providers/admin-providers.module';
 import { AdminUsersModule } from './users/admin-users.module';
 import { AdminDashboardModule } from './dashboard/admin-dashboard.module';
+import { AdminViolationAppealsModule } from './violations/violations.module';
+import { AdminContractsModule } from './contracts/admin-contracts.module';
 
 @Module({
-  imports: [AdminAuditModule, AdminBillingModule, AdminViolationsModule, AdminProvidersModule, AdminUsersModule, AdminDashboardModule],
+  imports: [AdminAuditModule, AdminBillingModule, AdminViolationsModule, AdminProvidersModule, AdminUsersModule, AdminDashboardModule, AdminContractsModule, AdminViolationAppealsModule],
 })
 export class AdminModule {}

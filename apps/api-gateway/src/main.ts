@@ -4,12 +4,14 @@ import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
 import { GlobalExceptionFilter, ResponseInterceptor } from '@app/common';
 import { TraceIdInterceptor } from '@app/common/observability/trace-id.interceptor';
-import * as cookieParser from 'cookie-parser';
 import * as express from 'express';
-import { createProxyMiddleware } from 'http-proxy-middleware';
+// import { createProxyMiddleware } from 'http-proxy-middleware';
+import { NotificationWsProxy } from './proxy/notification-ws.proxy';
+import cookieParser from 'cookie-parser';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const wsProxy = new NotificationWsProxy();
 
   // Trust reverse-proxy headers so ThrottlerGuard sees real client IP
   app.set('trust proxy', 1);
@@ -19,11 +21,14 @@ async function bootstrap() {
     credentials: true,
   });
 
+  // Forward Socket.IO polling before express.json/urlencoded consume the request stream
+  app.use('/socket.io', wsProxy.createHttpMiddleware());
+
   app.use(cookieParser());
 
-  // Increase payload limit for Base64 eKYC image uploads (~2 images × ~400KB)
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ limit: '50mb', extended: true }));
+  // Limit global JSON/URL-encoded body size to prevent heap DoS (file uploads use multipart/form-data)
+  app.use(express.json({ limit: '5mb' }));
+  app.use(express.urlencoded({ limit: '5mb', extended: true }));
 
   // Security headers — connectSrc cho phép WebSocket tới cùng origin
   const helmet = require('helmet');
@@ -41,39 +46,43 @@ async function bootstrap() {
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   app.useGlobalFilters(new GlobalExceptionFilter());
   app.useGlobalInterceptors(new ResponseInterceptor(), new TraceIdInterceptor());
+  app.enableShutdownHooks();
+
+  const httpServer = app.getHttpServer();
+  httpServer.on('upgrade', wsProxy.handleUpgrade);
 
   // ─── WebSocket proxy ──────────────────────────────────────────────────────
   // Browser kết nối ws://localhost:3000/socket.io/ → gateway forward sang
   // notification-service trong Docker network.
   // Khi chạy local (không Docker): NOTIFICATION_SERVICE_URL=http://localhost:3009
-  const notificationServiceUrl =
-    process.env.NOTIFICATION_SERVICE_URL || 'http://notification-service:3009';
+  // const notificationServiceUrl =
+  //   process.env.NOTIFICATION_SERVICE_URL || 'http://notification-service:3009';
 
-  const wsProxy = createProxyMiddleware({
-    target: notificationServiceUrl,
-    changeOrigin: true,
-    ws: true,
-    on: {
-      error: (err: Error, _req: any, _res: any) => {
-        console.error('[WS Proxy] Error:', err.message);
-      },
-    },
-  });
+  // const wsProxy = createProxyMiddleware({
+  //   target: notificationServiceUrl,
+  //   changeOrigin: true,
+  //   ws: true,
+  //   on: {
+  //     error: (err: Error, _req: any, _res: any) => {
+  //       console.error('[WS Proxy] Error:', err.message);
+  //     },
+  //   },
+  // });
 
-  // Forward HTTP polling requests (Socket.IO fallback)
-  app.use('/socket.io', wsProxy);
+  // // Forward HTTP polling requests (Socket.IO fallback)
+  // app.use('/socket.io', wsProxy);
 
-  // Forward WebSocket upgrade requests at HTTP server level
-  const server = app.getHttpServer();
-  server.on('upgrade', (req: any, socket: any, head: any) => {
-    if (req.url?.startsWith('/socket.io')) {
-      (wsProxy as any).upgrade(req, socket, head);
-    }
-  });
+  // // Forward WebSocket upgrade requests at HTTP server level
+  // const server = app.getHttpServer();
+  // server.on('upgrade', (req: any, socket: any, head: any) => {
+  //   if (req.url?.startsWith('/socket.io')) {
+  //     (wsProxy as any).upgrade(req, socket, head);
+  //   }
+  // });
   // ─────────────────────────────────────────────────────────────────────────
 
   await app.listen(process.env.PORT_API_GATEWAY || 3000);
-  console.log(`API Gateway is running on: ${await app.getUrl()}`);
+  console.log(`✅ API Gateway is running on: ${await app.getUrl()} (Ready, WS proxy -> ${wsProxy.getTargetOrigin()})`);
 }
 
 bootstrap();

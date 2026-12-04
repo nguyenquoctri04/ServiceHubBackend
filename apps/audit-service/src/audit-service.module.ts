@@ -2,7 +2,7 @@ import { Module } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { PrismaModule } from "./prisma/prisma.module";
 import { AuditLogsModule } from "./audit-logs/audit-logs.module";
-import { CommonModule } from "@app/common";
+import { CommonModule, ReliabilityModule } from "@app/common";
 
 @Module({
   imports: [
@@ -11,10 +11,11 @@ import { CommonModule } from "@app/common";
       serviceName: "AUDIT_SERVICE_NAME",
       secretEnv: "AUDIT_SERVICE_SECRET",
     }),
+    ReliabilityModule,
     PrismaModule,
     AuditLogsModule,
   ],
   controllers: [],
   providers: [],
 })
-export class AuditServiceModule {}
+export class AuditServiceModule { }

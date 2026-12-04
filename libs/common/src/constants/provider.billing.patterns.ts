@@ -2,6 +2,7 @@ export class ProviderBillingPatterns {
   // Invoices
   public static readonly INVOICES_FIND = 'billing.invoices.find';
   public static readonly INVOICES_PAY = 'billing.invoices.pay';
+  public static readonly INVOICES_REMIND = 'billing.invoices.remind';
   public static readonly INVOICES_OUTSTANDING_TOTALS = 'billing.invoices.outstandingTotals';
 
   // Meters
@@ -23,6 +24,8 @@ export class ProviderBillingPatterns {
   public static readonly INVOICES_REVENUE_GROWTH = 'billing.invoices.revenueGrowth';
   public static readonly INVOICES_AGING = 'billing.invoices.aging';
   public static readonly INVOICES_RECENT_PAYMENTS = 'billing.invoices.recentPayments';
+  public static readonly REVENUE_SUMMARY = 'billing.revenue.summary';
+  public static readonly REVENUE_TRANSACTIONS = 'billing.revenue.transactions';
   public static readonly METERS_DASHBOARD_STATS = 'billing.meters.dashboardStats';
 
   // Admin Read-only

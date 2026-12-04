@@ -4,7 +4,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtStrategy } from './jwt.strategy';
-import { RedisService, AuthThrottleGuard } from '@app/common';
+import { AuthThrottleGuard } from '@app/common';
 
 @Module({
   imports: [
@@ -17,7 +17,7 @@ import { RedisService, AuthThrottleGuard } from '@app/common';
     }),
   ],
   controllers: [AuthController],
-  // AuditEmitterService is provided globally via SharedModule
-  providers: [AuthService, JwtStrategy, RedisService, AuthThrottleGuard],
+  // AuditEmitterService và RedisService được cung cấp global qua SharedModule / CommonModule
+  providers: [AuthService, JwtStrategy, AuthThrottleGuard],
 })
 export class AuthModule {}

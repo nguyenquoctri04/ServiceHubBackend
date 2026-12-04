@@ -1,12 +1,32 @@
-import { PrismaClient, NotificationChannel, NotificationStatus, NotificationKind, NotificationTargetType, NotificationTemplateStatus } from "@prisma/client-notification";
+import {
+    PrismaClient,
+    NotificationChannel,
+    NotificationStatus,
+    NotificationKind,
+    NotificationTargetType,
+    NotificationTemplateStatus,
+    ConversationType,
+    ConversationStatus,
+    ConversationMemberRole,
+    ChatAttachmentType,
+} from "@prisma/client-notification";
+import { PrismaClient as ContractClient } from "@prisma/client-contract";
+import { PrismaClient as BillingClient } from "@prisma/client-billing";
+import { PrismaClient as IdentityClient } from "@prisma/client-identity";
 
 const prisma = new PrismaClient();
+const contractPrisma = new ContractClient();
+const billingPrisma = new BillingClient();
+const identityPrisma = new IdentityClient();
 const now = new Date();
 
 // Cross-service UUID generators (Đồng bộ chuẩn 100% với identity, catalog, contract, billing, audit)
 const userId = (n: number) => `30000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const templateId = (n: number) => `90000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const notificationId = (n: number) => `91000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const conversationId = (n: number) => `92000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const chatMessageId = (n: number) => `93000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const chatAttachmentId = (n: number) => `94000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 const templatesData = [
     {
@@ -93,12 +113,84 @@ const templatesData = [
         content: "ServiceHub sẽ tiến hành bảo trì hạ tầng từ 01:00 đến 03:00 sáng mai nhằm nâng cao chất lượng dịch vụ.",
         channel: "IN_APP" as NotificationChannel,
     },
+    {
+        id: 13,
+        code: "TPL_COMPLIANCE_WARN",
+        title: "Cảnh báo giấy tờ pháp lý sắp hết hạn",
+        content: "Giấy tờ tuân thủ pháp lý của nhà cung cấp sắp hết hạn trong vòng 30 ngày tới. Vui lòng cập nhật để tránh gián đoạn.",
+        channel: "IN_APP" as NotificationChannel,
+    },
+    {
+        id: 14,
+        code: "TPL_COMPLIANCE_LOCK",
+        title: "Đề xuất khóa quyền do giấy tờ hết hạn",
+        content: "Giấy tờ pháp lý bắt buộc đã hết hiệu lực. Vui lòng bổ sung hồ sơ và chờ Admin xét duyệt.",
+        channel: "EMAIL" as NotificationChannel,
+    },
+    {
+        id: 15,
+        code: "TPL_INTEGRITY_TAMPER",
+        title: "CẢNH BÁO AN NINH: Sai lệch chữ ký PDF hợp đồng",
+        content: "Phát hiện sai lệch mã băm SHA-256 trên hợp đồng. Hợp đồng đã bị đóng băng khẩn cấp để Admin kiểm tra.",
+        channel: "IN_APP" as NotificationChannel,
+    },
+    {
+        id: 16,
+        code: "TPL_METER_SPIKE_ALERT",
+        title: "Cảnh báo tiêu thụ điện/nước đột biến (>= 200%)",
+        content: "Chỉ số công tơ kỳ này tăng đột biến so với trung bình 3 kỳ trước. Vui lòng kiểm tra rò rỉ hoặc xác nhận chỉ số.",
+        channel: "PUSH" as NotificationChannel,
+    },
+    {
+        id: 17,
+        code: "TPL_PII_PURGED",
+        title: "Hoàn tất ẩn danh hóa dữ liệu định danh sau 12 tháng",
+        content: "Hệ thống đã ẩn danh dữ liệu định danh cá nhân (CCCD/eKYC) sau 12 tháng thanh lý theo Nghị định 13/2023/NĐ-CP.",
+        channel: "IN_APP" as NotificationChannel,
+    },
+    {
+        id: 18,
+        code: "TPL_APPEAL_RESOLVED",
+        title: "Khiếu nại vi phạm đã được giải quyết",
+        content: "Đơn khiếu nại vi phạm của bạn đã có quyết định xét duyệt chính thức từ Ban quản trị.",
+        channel: "IN_APP" as NotificationChannel,
+    },
+    {
+        id: 19,
+        code: "TPL_DEPOSIT_REFUND_DUE",
+        title: "Mở khóa hoàn trả tiền cọc hợp đồng",
+        content: "Hợp đồng đã hoàn tất kỳ hậu kiểm sau thanh lý và đủ điều kiện hoàn trả tiền cọc.",
+        channel: "IN_APP" as NotificationChannel,
+    },
 ];
 
 async function main() {
     console.log("--> Đang seed Notification Service...");
 
+    const [allContracts, allInvoices, allCases, allProviders] = await Promise.all([
+        contractPrisma.contract.findMany({ select: { id: true, customerId: true, providerId: true, roomId: true, status: true } }),
+        billingPrisma.invoice.findMany({ select: { id: true, customerId: true, providerId: true } }),
+        contractPrisma.violationCase.findMany({
+            select: {
+                id: true,
+                providerId: true,
+                status: true,
+                reportedBy: true,
+                contract: { select: { customerId: true } },
+                appeals: { where: { status: "APPROVED" }, select: { id: true, resolutionNote: true }, take: 1 },
+            },
+        }),
+        identityPrisma.provider.findMany({ select: { id: true, identityId: true } }),
+    ]);
+    const providerIdentityMap = new Map(allProviders.map((p) => [p.id, p.identityId]));
+    const activeHousingContracts = allContracts.filter((c) => c.status === "ACTIVE" && c.roomId);
+
     // 1. CLEAR DỮ LIỆU CŨ THEO ĐÚNG THỨ TỰ PHỤ THUỘC
+    await prisma.chatAttachment.deleteMany();
+    await prisma.chatMessage.deleteMany();
+    await prisma.conversationMember.deleteMany();
+    await prisma.conversation.deleteMany();
+    await prisma.inboxMessage.deleteMany();
     await prisma.notification.deleteMany();
     await prisma.notificationTemplate.deleteMany();
 
@@ -117,8 +209,7 @@ async function main() {
         skipDuplicates: true,
     });
 
-    // 3. TẠO 600 THÔNG BÁO THỰC TẾ
-    // Phân bổ: Khách hàng (101-160), Nhà cung cấp (201-225), Quản trị viên (1-2)
+    // 3. TẠO 600 THÔNG BÁO THỰC TẾ (ĐỒNG BỘ CHỦ THỂ VỚI CONTRACT / INVOICE / VIOLATION)
     const notificationInserts = [];
     let notifCounter = 1;
 
@@ -126,20 +217,6 @@ async function main() {
         const notifDbId = notificationId(notifCounter++);
         const tplIdx = ((i - 1) % templatesData.length);
         const tpl = templatesData[tplIdx];
-
-        // Phân loại người nhận
-        let targetUserId: string;
-        if (i % 10 === 0) {
-            targetUserId = userId(1); // Admin
-        } else if (i % 3 === 0) {
-            // Nhà cung cấp (Provider identity: 201 -> 225)
-            const provNum = 201 + ((i % 25));
-            targetUserId = userId(provNum);
-        } else {
-            // Khách hàng (Customer identity: 101 -> 160)
-            const custNum = 101 + ((i % 60));
-            targetUserId = userId(custNum);
-        }
 
         // Trạng thái thông báo thực tế: 60% READ, 30% SENT, 8% PENDING, 2% FAILED
         let status: NotificationStatus = "READ";
@@ -153,18 +230,56 @@ async function main() {
         const deliveredAt = status !== "PENDING" ? new Date(pastDate.getTime() + 5000) : null;
         const readAt = status === "READ" ? new Date(pastDate.getTime() + 1800000) : null;
 
-        // Xác định loại thực thể liên kết (entityType & entityId)
+        // Xác định thực thể liên kết và người nhận đồng bộ 100%
+        let targetUserId: string;
         let entityType: string | null = null;
         let entityId: string | null = null;
-        if (tpl.code.includes("CONTRACT")) {
+
+        if ((tpl.code.includes("CONTRACT") || tpl.code === "TPL_DEPOSIT_REFUND_DUE" || tpl.code === "TPL_SERVICE_BOOKED") && allContracts.length > 0) {
+            const c = allContracts[(i - 1) % allContracts.length];
             entityType = "CONTRACT";
-            entityId = `70000000-0000-4000-8000-${String((i % 160) + 1).padStart(12, "0")}`;
-        } else if (tpl.code.includes("INVOICE") || tpl.code.includes("PAYMENT")) {
+            entityId = c.id;
+            if (i % 10 === 0) targetUserId = userId(1);
+            else if (i % 3 === 0) targetUserId = providerIdentityMap.get(c.providerId) || userId(201);
+            else targetUserId = c.customerId;
+        } else if ((tpl.code.includes("INVOICE") || tpl.code.includes("PAYMENT")) && allInvoices.length > 0) {
+            const inv = allInvoices[(i - 1) % allInvoices.length];
             entityType = "INVOICE";
-            entityId = `83000000-0000-4000-8000-${String((i % 200) + 1).padStart(12, "0")}`;
-        } else if (tpl.code.includes("VIOLATION")) {
+            entityId = inv.id;
+            if (i % 10 === 0) targetUserId = userId(1);
+            else if (i % 3 === 0) targetUserId = providerIdentityMap.get(inv.providerId) || userId(201);
+            else targetUserId = inv.customerId || userId(101);
+        } else if ((tpl.code.includes("VIOLATION") || tpl.code.includes("APPEAL")) && allCases.length > 0) {
+            const vc = allCases[(i - 1) % allCases.length];
             entityType = "VIOLATION_CASE";
-            entityId = `77000000-0000-4000-8000-${String((i % 24) + 1).padStart(12, "0")}`;
+            entityId = vc.id;
+            if (i % 10 === 0) targetUserId = userId(1);
+            else if (i % 3 === 0) targetUserId = providerIdentityMap.get(vc.providerId) || userId(201);
+            else targetUserId = vc.contract.customerId;
+        } else if (tpl.code.includes("METER") && activeHousingContracts.length > 0) {
+            const c = activeHousingContracts[(i - 1) % activeHousingContracts.length];
+            entityType = "CONTRACT";
+            entityId = c.id;
+            targetUserId = (i % 3 === 0) ? (providerIdentityMap.get(c.providerId) || userId(201)) : c.customerId;
+        } else if (tpl.code.includes("COMPLIANCE")) {
+            const prov = allProviders[(i - 1) % Math.max(allProviders.length, 1)];
+            entityType = "COMPLIANCE";
+            entityId = prov?.id || null;
+            targetUserId = prov?.identityId || userId(201);
+        } else if (tpl.code === "TPL_INTEGRITY_TAMPER") {
+            entityType = "CONTRACT";
+            entityId = "70000000-0000-4000-8000-000000000181";
+            targetUserId = (i % 2 === 0) ? userId(1) : userId(201);
+        } else if (tpl.code === "TPL_PII_PURGED") {
+            entityType = "CONTRACT";
+            entityId = "70000000-0000-4000-8000-000000000179";
+            targetUserId = (i % 2 === 0) ? userId(1) : userId(203);
+        } else if (i % 10 === 0) {
+            targetUserId = userId(1);
+        } else if (i % 3 === 0) {
+            targetUserId = userId(201 + (i % 25));
+        } else {
+            targetUserId = userId(101 + (i % 60));
         }
 
         notificationInserts.push({
@@ -195,6 +310,77 @@ async function main() {
         });
     }
 
+    // Bổ sung thông báo mẫu từ hệ thống tự động hóa (Trigger / Compliance / Security / Metering)
+    const automationSamples = [
+        {
+            id: notificationId(9001),
+            userId: userId(211), // Provider 11 (giấy tờ sắp hết hạn)
+            templateId: templateId(13),
+            kind: "EVENT" as NotificationKind,
+            eventType: "compliance.document_expiring.v1",
+            targetType: "USER" as NotificationTargetType,
+            actorId: userId(1),
+            createdBy: userId(1),
+            entityType: "COMPLIANCE",
+            entityId: "40000000-0000-4000-8000-000000000011",
+            payload: { providerId: "40000000-0000-4000-8000-000000000011", daysRemaining: 15 },
+            title: "Cảnh báo giấy phép an toàn sắp hết hạn (15 ngày)",
+            content: "Giấy chứng nhận an toàn dịch vụ sẽ hết hạn sau 15 ngày. Vui lòng cập nhật để tránh gián đoạn.",
+            channel: "IN_APP" as NotificationChannel,
+            status: "SENT" as NotificationStatus,
+            sendAt: new Date(now.getTime() - 3600000),
+            deliveredAt: new Date(now.getTime() - 3590000),
+            readAt: null,
+            createdAt: new Date(now.getTime() - 3600000),
+            updatedAt: new Date(now.getTime() - 3590000),
+        },
+        {
+            id: notificationId(9002),
+            userId: userId(201), // Provider 1 / Vinhomes
+            templateId: templateId(15),
+            kind: "EVENT" as NotificationKind,
+            eventType: "security.integrity_tamper_detected.v1",
+            targetType: "USER" as NotificationTargetType,
+            actorId: userId(1),
+            createdBy: userId(1),
+            entityType: "SECURITY",
+            entityId: "70000000-0000-4000-8000-000000000181",
+            payload: { contractId: "70000000-0000-4000-8000-000000000181", severity: "CRITICAL" },
+            title: "CẢNH BÁO AN NINH: Sai lệch chữ ký PDF hợp đồng HD-TAMPER-181",
+            content: "Hợp đồng đã bị đóng băng khẩn cấp (ADMIN_SECURITY_UNLOCK) do sai lệch mã băm PDF SHA-256.",
+            channel: "IN_APP" as NotificationChannel,
+            status: "SENT" as NotificationStatus,
+            sendAt: new Date(now.getTime() - 7200000),
+            deliveredAt: new Date(now.getTime() - 7190000),
+            readAt: null,
+            createdAt: new Date(now.getTime() - 7200000),
+            updatedAt: new Date(now.getTime() - 7190000),
+        },
+        {
+            id: notificationId(9003),
+            userId: userId(105), // Customer dùng chỉ số tăng đột biến
+            templateId: templateId(16),
+            kind: "EVENT" as NotificationKind,
+            eventType: "metering.spike_alert.v1",
+            targetType: "USER" as NotificationTargetType,
+            actorId: userId(1),
+            createdBy: userId(1),
+            entityType: "METERING",
+            entityId: "70000000-0000-4000-8000-000000000005",
+            payload: { contractId: "70000000-0000-4000-8000-000000000005", ratioPercent: 250 },
+            title: "Cảnh báo tiêu thụ điện tăng đột biến (250%)",
+            content: "Chỉ số công tơ kỳ mới nhất cao gấp 2.5 lần trung bình 3 kỳ trước. Vui lòng kiểm tra thiết bị điện.",
+            channel: "PUSH" as NotificationChannel,
+            status: "READ" as NotificationStatus,
+            sendAt: new Date(now.getTime() - 10800000),
+            deliveredAt: new Date(now.getTime() - 10790000),
+            readAt: new Date(now.getTime() - 9000000),
+            createdAt: new Date(now.getTime() - 10800000),
+            updatedAt: new Date(now.getTime() - 9000000),
+        },
+    ];
+    notificationInserts.push(...automationSamples);
+
     // Insert theo chunks
     for (let i = 0; i < notificationInserts.length; i += 300) {
         await prisma.notification.createMany({
@@ -203,9 +389,247 @@ async function main() {
         });
     }
 
+    await prisma.inboxMessage.create({
+        data: {
+            consumerName: "notification-domain-event-consumer",
+            eventId: "90000000-0000-4000-8000-000000000201",
+            eventType: "security.integrity_tamper_detected.v1",
+            producer: "contract-service",
+            orderingKey: "70000000-0000-4000-8000-000000000181",
+            status: "PROCESSED",
+            receivedAt: new Date(now.getTime() - 7200000),
+            processedAt: new Date(now.getTime() - 7190000),
+        },
+    });
+
+    // 4. TẠO HỘI THOẠI MẪU (DIRECT + DISPUTE) — ĐỒNG BỘ CHỦ THỂ VỚI IDENTITY & CONTRACT
+    let convSeq = 1;
+    let msgSeq = 1;
+    let attSeq = 1;
+    let seededConversationsCount = 0;
+    let seededMessagesCount = 0;
+
+    const primaryProviderUser = allProviders[0]?.identityId || userId(201);
+    const secondaryProviderUser = allProviders[1]?.identityId || userId(202);
+    const adminUser = userId(1);
+
+    const directSamples = [
+        {
+            customerUserId: userId(101),
+            providerUserId: primaryProviderUser,
+            messages: [
+                {
+                    senderId: userId(101),
+                    body: "Chào anh/chị, mình muốn hỏi lịch xem phòng và quy trình đặt cọc hợp đồng mới ạ.",
+                    offsetMs: 3 * 3600000,
+                },
+                {
+                    senderId: primaryProviderUser,
+                    body: "Chào bạn, phòng hiện còn trống và có thể xem trực tiếp vào 14h chiều nay. Tiền cọc tương đương 1 tháng tiền phòng nhé.",
+                    offsetMs: 2 * 3600000,
+                    attachmentUrl: "https://images.unsplash.com/photo-1522708323590-d24dbb6b0267?w=800",
+                },
+                {
+                    senderId: userId(101),
+                    body: "Vâng ạ, chiều nay 14h mình qua xem phòng rồi ký hợp đồng điện tử luôn.",
+                    offsetMs: 30 * 60000,
+                },
+            ],
+            customerLastReadOffsetMs: 30 * 60000,
+            providerLastReadOffsetMs: 2 * 3600000, // Còn 1 tin chưa đọc phía provider
+        },
+        {
+            customerUserId: userId(102),
+            providerUserId: primaryProviderUser,
+            messages: [
+                {
+                    senderId: userId(102),
+                    body: "Nhờ nhà cung cấp kiểm tra giúp mình chỉ số đồng hồ nước kỳ tháng này trên hóa đơn mới nhé.",
+                    offsetMs: 26 * 3600000,
+                },
+                {
+                    senderId: primaryProviderUser,
+                    body: "Mình đã đối chiếu ảnh chốt số lúc 09:00 sáng nay, chỉ số khớp với thực tế tại đồng hồ hành lang tầng 3 bạn nhé.",
+                    offsetMs: 24 * 3600000,
+                },
+            ],
+            customerLastReadOffsetMs: 24 * 3600000,
+            providerLastReadOffsetMs: 24 * 3600000,
+        },
+        {
+            customerUserId: userId(103),
+            providerUserId: secondaryProviderUser,
+            messages: [
+                {
+                    senderId: userId(103),
+                    body: "Bên mình sắp hết hạn hợp đồng dịch vụ vệ sinh định kỳ, nhờ bạn gửi báo giá gia hạn 6 tháng.",
+                    offsetMs: 5 * 3600000,
+                },
+                {
+                    senderId: secondaryProviderUser,
+                    body: "Chào bạn, bên mình giữ nguyên đơn giá ưu đãi cũ và tặng thêm 1 buổi tổng vệ sinh đầu kỳ khi gia hạn 6 tháng.",
+                    offsetMs: 15 * 60000,
+                },
+            ],
+            customerLastReadOffsetMs: 5 * 3600000, // Còn 1 tin chưa đọc phía customer
+            providerLastReadOffsetMs: 15 * 60000,
+        },
+    ];
+
+    for (const sample of directSamples) {
+        if (sample.customerUserId === sample.providerUserId) continue;
+        const cId = conversationId(convSeq++);
+        const lastMessageAt = new Date(now.getTime() - sample.messages[sample.messages.length - 1].offsetMs);
+
+        await prisma.conversation.create({
+            data: {
+                id: cId,
+                type: ConversationType.DIRECT,
+                status: ConversationStatus.ACTIVE,
+                customerUserId: sample.customerUserId,
+                providerUserId: sample.providerUserId,
+                createdByUserId: sample.customerUserId,
+                createdAt: new Date(now.getTime() - sample.messages[0].offsetMs),
+                lastMessageAt,
+                members: {
+                    create: [
+                        {
+                            userId: sample.customerUserId,
+                            role: ConversationMemberRole.CUSTOMER,
+                            lastReadAt: new Date(now.getTime() - sample.customerLastReadOffsetMs),
+                        },
+                        {
+                            userId: sample.providerUserId,
+                            role: ConversationMemberRole.PROVIDER,
+                            lastReadAt: new Date(now.getTime() - sample.providerLastReadOffsetMs),
+                        },
+                    ],
+                },
+            },
+        });
+        seededConversationsCount++;
+
+        for (const msg of sample.messages) {
+            const mId = chatMessageId(msgSeq++);
+            const createdAt = new Date(now.getTime() - msg.offsetMs);
+            await prisma.chatMessage.create({
+                data: {
+                    id: mId,
+                    conversationId: cId,
+                    senderId: msg.senderId,
+                    body: msg.body,
+                    isSystem: false,
+                    createdAt,
+                    ...(msg.attachmentUrl
+                        ? {
+                              attachments: {
+                                  create: {
+                                      id: chatAttachmentId(attSeq++),
+                                      type: ChatAttachmentType.IMAGE,
+                                      url: msg.attachmentUrl,
+                                      createdAt,
+                                  },
+                              },
+                          }
+                        : {}),
+                },
+            });
+            seededMessagesCount++;
+        }
+    }
+
+    // Gắn thêm tối đa 2 hội thoại tranh chấp (DISPUTE) tương ứng ViolationCase có appeal APPROVED
+    const approvedCases = allCases.filter((vc) => vc.appeals.length > 0);
+    const activeDisputeCase = approvedCases.find((vc) => vc.status === "REPORTED");
+    const resolvedDisputeCase = approvedCases.find((vc) => vc.status === "RESOLVED");
+    const disputeTargets = [activeDisputeCase, resolvedDisputeCase].filter(
+        (vc): vc is NonNullable<typeof vc> => Boolean(vc),
+    );
+    if (disputeTargets.length === 0 && allCases.length > 0) {
+        disputeTargets.push(allCases[0]);
+    }
+
+    for (const vc of disputeTargets) {
+        const custUid = vc.contract.customerId;
+        const provUid = providerIdentityMap.get(vc.providerId) || primaryProviderUser;
+        if (custUid === provUid) continue;
+
+        const cId = conversationId(convSeq++);
+        const isClosed = vc.status === "RESOLVED" || vc.status === "CANCELLED";
+        const disputeStatus = isClosed ? ConversationStatus.RESOLVED : ConversationStatus.ACTIVE;
+        const tStart = new Date(now.getTime() - 4 * 3600000);
+        const tLast = new Date(now.getTime() - 45 * 60000);
+
+        const memberMap = new Map<string, ConversationMemberRole>([
+            [custUid, ConversationMemberRole.CUSTOMER],
+            [provUid, ConversationMemberRole.PROVIDER],
+            [adminUser, ConversationMemberRole.ADMIN],
+        ]);
+
+        await prisma.conversation.create({
+            data: {
+                id: cId,
+                type: ConversationType.DISPUTE,
+                status: disputeStatus,
+                title: "Nhóm xử lý tranh chấp vi phạm",
+                violationCaseId: vc.id,
+                createdByUserId: adminUser,
+                createdAt: tStart,
+                lastMessageAt: tLast,
+                resolvedAt: isClosed ? tLast : null,
+                members: {
+                    create: [...memberMap.entries()].map(([uid, role]) => ({
+                        userId: uid,
+                        role,
+                        lastReadAt: uid === adminUser ? tLast : new Date(now.getTime() - 2 * 3600000),
+                    })),
+                },
+            },
+        });
+        seededConversationsCount++;
+
+        const disputeMessages = [
+            {
+                senderId: adminUser,
+                body: "Khách hàng và Nhà cung cấp đã tham gia vào cuộc trò chuyện tranh chấp.",
+                isSystem: true,
+                createdAt: tStart,
+            },
+            {
+                senderId: vc.reportedBy === custUid ? custUid : provUid,
+                body: "Đề nghị Admin xem xét lại biên bản sự việc và chứng cứ đã đính kèm trong hồ sơ vi phạm.",
+                isSystem: false,
+                createdAt: new Date(now.getTime() - 2 * 3600000),
+            },
+            {
+                senderId: adminUser,
+                body: isClosed
+                    ? "Admin đã ghi nhận giải trình của hai bên và chốt phương án xử lý tranh chấp."
+                    : "Admin đã mở phiên đối chất. Hai bên vui lòng cung cấp thêm chứng cứ tại đây trước khi chốt quyết định.",
+                isSystem: false,
+                createdAt: tLast,
+            },
+        ];
+
+        for (const msg of disputeMessages) {
+            await prisma.chatMessage.create({
+                data: {
+                    id: chatMessageId(msgSeq++),
+                    conversationId: cId,
+                    senderId: msg.senderId,
+                    body: msg.body,
+                    isSystem: msg.isSystem,
+                    createdAt: msg.createdAt,
+                },
+            });
+            seededMessagesCount++;
+        }
+    }
+
     console.log(`✅ Seed Notification Service thành công:`);
     console.log(`   - ${templatesData.length} Mẫu thông báo hệ thống.`);
-    console.log(`   - ${notificationInserts.length} Thông báo thực tế (Đầy đủ IN_APP, EMAIL, SMS, PUSH với status READ, SENT, PENDING, FAILED).`);
+    console.log(`   - ${notificationInserts.length} Thông báo thực tế (bao gồm Compliance, Integrity Tamper, Metering Spike & Broadcast).`);
+    console.log(`   - ${seededConversationsCount} Hội thoại mẫu (DIRECT + DISPUTE) với ${seededMessagesCount} tin nhắn.`);
 }
 
 main()
@@ -213,4 +637,11 @@ main()
         console.error("❌ Lỗi seed Notification Service:", e);
         process.exit(1);
     })
-    .finally(() => prisma.$disconnect());
+    .finally(async () => {
+        await Promise.all([
+            prisma.$disconnect(),
+            contractPrisma.$disconnect(),
+            billingPrisma.$disconnect(),
+            identityPrisma.$disconnect(),
+        ]);
+    });

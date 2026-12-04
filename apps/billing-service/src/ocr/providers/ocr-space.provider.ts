@@ -27,7 +27,9 @@ export class OcrSpaceProvider implements OcrProvider {
         scale: 'true', // Upscale image to improve accuracy
       });
 
-      const response = await fetch(`https://api.ocr.space/parse/imageurl?${searchParams.toString()}`);
+      const response = await fetch(`https://api.ocr.space/parse/imageurl?${searchParams.toString()}`, {
+        signal: AbortSignal.timeout(15_000),
+      });
       
       if (!response.ok) {
         const errorText = await response.text();

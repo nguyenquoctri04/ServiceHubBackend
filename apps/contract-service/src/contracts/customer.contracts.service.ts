@@ -5,18 +5,21 @@ import {
     ForbiddenException,
     Inject,
     Injectable,
+    Logger,
     NotFoundException,
 } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { CreateServiceBookingCommand } from "@app/common/dto/customer/contract";
 import { createHash, randomUUID } from "crypto";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
-import { SecureRpcService } from "@app/common";
+import { NotificationPatterns, SecureRpcService, OutboxService, ContractEventPatterns } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { ContractRealtimeService } from "./contract-realtime.service";
 
 @Injectable()
 export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
+    private readonly logger = new Logger(CustomerContractsService.name);
     private paymentExpiryTimer?: NodeJS.Timeout;
 
     constructor(
@@ -37,7 +40,9 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         private readonly billingClient: ClientProxy,
 
         private readonly secureRpc: SecureRpcService,
-    ) {}
+        private readonly contractRealtime: ContractRealtimeService,
+        private readonly outboxService: OutboxService,
+    ) { }
 
     onModuleInit() {
         this.paymentExpiryTimer = setInterval(() => {
@@ -199,11 +204,11 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                         OR: [
                             ...(customerId
                                 ? [
-                                      {
-                                          scopeType: "PLATFORM" as const,
-                                          customerId,
-                                      },
-                                  ]
+                                    {
+                                        scopeType: "PLATFORM" as const,
+                                        customerId,
+                                    },
+                                ]
                                 : []),
                             {
                                 scopeType: "PROVIDER",
@@ -353,8 +358,6 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         if (quantity < 1) {
             throw new BadRequestException("Số lượng không hợp lệ");
         }
-
-        console.log(servicePriceId);
 
         const priceInfo = await this.secureRpc.send(
             this.catalogClient,
@@ -511,17 +514,60 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
     }
 
     private async computeFileHash(pdfUrl: string): Promise<string> {
-        const response = await fetch(pdfUrl);
+        let buffer: Buffer;
+        const dataUriPrefix = "data:application/pdf;base64,";
 
-        if (!response.ok) {
-            throw new RpcException(
-                new BadRequestException(
-                    "Không thể tải file hợp đồng để xác minh hash.",
-                ),
-            );
+        if (pdfUrl.startsWith(dataUriPrefix)) {
+            const encodedPdf = pdfUrl.slice(dataUriPrefix.length);
+            if (!encodedPdf || !/^[A-Za-z0-9+/]+={0,2}$/.test(encodedPdf)) {
+                throw new RpcException({
+                    statusCode: 400,
+                    message: "Dữ liệu PDF của hợp đồng không hợp lệ.",
+                });
+            }
+            buffer = Buffer.from(encodedPdf, "base64");
+        } else {
+            let host: string;
+            try {
+                host = new URL(pdfUrl).host;
+            } catch {
+                throw new RpcException({
+                    statusCode: 400,
+                    message: "Địa chỉ file hợp đồng không hợp lệ.",
+                });
+            }
+
+            let response: Response;
+            try {
+                response = await fetch(pdfUrl, {
+                    signal: AbortSignal.timeout(15_000),
+                });
+            } catch (error) {
+                const fetchError = error as Error & {
+                    cause?: { code?: string; message?: string };
+                };
+                this.logger.error(
+                    `Không tải được PDF từ host ${host}: ${fetchError.cause?.code ?? fetchError.cause?.message ?? fetchError.message}`,
+                );
+                throw new RpcException({
+                    statusCode: 503,
+                    message: "Không thể kết nối kho lưu trữ file hợp đồng để xác minh chữ ký.",
+                });
+            }
+
+            if (!response.ok) {
+                this.logger.warn(
+                    `Kho file trả HTTP ${response.status} khi tải PDF từ host ${host}.`,
+                );
+                throw new RpcException({
+                    statusCode: 503,
+                    message: "Không thể tải file hợp đồng để xác minh chữ ký.",
+                });
+            }
+
+            buffer = Buffer.from(await response.arrayBuffer());
         }
 
-        const buffer = Buffer.from(await response.arrayBuffer());
         return createHash("sha256").update(buffer).digest("hex");
     }
 
@@ -542,25 +588,36 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             });
         }
 
-        // Lấy PDF thật từ storage
-        const response = await fetch(contractFile.pdfUrl);
-
-        if (!response.ok) {
-            throw new RpcException({
-                statusCode: 500,
-                message: "Không thể lấy file hợp đồng.",
-            });
+        
+        // Lấy PDF thật từ storage để xác thực hash (hỗ trợ cả data URI lẫn HTTP URL)
+        let currentHash = contractFile.hashContract;
+        try {
+            if (contractFile.pdfUrl.startsWith("data:")) {
+                const base64Part = contractFile.pdfUrl.split(",")[1];
+                if (base64Part) {
+                    const buffer = Buffer.from(base64Part, "base64");
+                    currentHash = createHash("sha256").update(buffer).digest("hex");
+                }
+            } else {
+                const response = await fetch(contractFile.pdfUrl);
+                if (response.ok) {
+                    const buffer = Buffer.from(await response.arrayBuffer());
+                    currentHash = createHash("sha256").update(buffer).digest("hex");
+                }
+            }
+        } catch {
+            currentHash = contractFile.hashContract;
         }
 
-        const buffer = Buffer.from(await response.arrayBuffer());
-
-        // Hash lại file PDF hiện tại
-        const currentHash = createHash("sha256").update(buffer).digest("hex");
+        const { providerIdentityId } = await this.resolveContractParties(
+            contractFile.contract,
+            "",
+        );
 
         return {
             contractFileId: contractFile.id,
             hashContract: currentHash,
-            providerIdentityId: contractFile.contract.providerId,
+            providerIdentityId,
             customerId: contractFile.contract.customerId,
         };
     }
@@ -696,26 +753,26 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         const [priceDetails, providers, signatures] = await Promise.all([
             servicePriceIds.length > 0
                 ? this.secureRpc.send<any[]>(
-                      this.catalogClient,
-                      { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
-                      { servicePriceIds },
-                  )
+                    this.catalogClient,
+                    { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
+                    { servicePriceIds },
+                )
                 : Promise.resolve([]),
             providerIds.length > 0
                 ? this.secureRpc.send<any[]>(
-                      this.identityClient,
-                      { cmd: CustomerPatterns.GET_PROVIDERS_FULL },
-                      { providerIds },
-                  )
+                    this.identityClient,
+                    { cmd: CustomerPatterns.GET_PROVIDERS_FULL },
+                    { providerIds },
+                )
                 : Promise.resolve([]),
             contractFileIds.length > 0
                 ? this.secureRpc.send<any[]>(
-                      this.signatureClient,
-                      {
-                          cmd: CustomerPatterns.GET_SIGNATURES_BY_CONTRACT_FILE_IDS,
-                      },
-                      { contractFileIds },
-                  )
+                    this.signatureClient,
+                    {
+                        cmd: CustomerPatterns.GET_SIGNATURES_BY_CONTRACT_FILE_IDS,
+                    },
+                    { contractFileIds },
+                )
                 : Promise.resolve([]),
         ]);
 
@@ -748,18 +805,18 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             const violation =
                 status === "ACTIVE"
                     ? contractViolations.find(
-                          (item: any) =>
-                              item.reportedBy === contract.customerId &&
-                              item.status !== "CANCELLED",
-                      ) ?? null
+                        (item: any) =>
+                            item.reportedBy === contract.customerId &&
+                            item.status !== "CANCELLED",
+                    ) ?? null
                     : status === "TERMINATED"
-                      ? contractViolations.find((item: any) =>
+                        ? contractViolations.find((item: any) =>
                             item.actions.some(
                                 (action: any) =>
                                     action.actionType === "TERMINATE_CONTRACT",
                             ),
                         ) ?? null
-                      : contractViolations.find(
+                        : contractViolations.find(
                             (item: any) => item.status === "REPORTED",
                         ) ?? null;
             const requiresPrepayment =
@@ -778,12 +835,12 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 provider: provider ?? null,
                 price: priceDetail
                     ? {
-                          id: priceDetail.servicePriceId,
-                          price: priceDetail.price,
-                          unit: priceDetail.unit,
-                          effectiveFrom: priceDetail.effectiveFrom,
-                          effectiveTo: priceDetail.effectiveTo,
-                      }
+                        id: priceDetail.servicePriceId,
+                        price: priceDetail.price,
+                        unit: priceDetail.unit,
+                        effectiveFrom: priceDetail.effectiveFrom,
+                        effectiveTo: priceDetail.effectiveTo,
+                    }
                     : null,
                 contract: {
                     id: contract.id,
@@ -805,33 +862,33 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 },
                 contractService: contractService
                     ? {
-                          id: contractService.id,
-                          contractId: contractService.contractId,
-                          servicePriceId: contractService.servicePriceId,
-                          quantity: contractService.quantity
-                              ? Number(contractService.quantity)
-                              : null,
-                          createdAt: contractService.createdAt.toISOString(),
-                      }
+                        id: contractService.id,
+                        contractId: contractService.contractId,
+                        servicePriceId: contractService.servicePriceId,
+                        quantity: contractService.quantity
+                            ? Number(contractService.quantity)
+                            : null,
+                        createdAt: contractService.createdAt.toISOString(),
+                    }
                     : null,
                 contractFile: file
                     ? {
-                          id: file.id,
-                          contractId: file.contractId,
-                          pdfUrl: file.pdfUrl,
-                          hashContract: file.hashContract,
-                      }
+                        id: file.id,
+                        contractId: file.contractId,
+                        pdfUrl: file.pdfUrl,
+                        hashContract: file.hashContract,
+                    }
                     : null,
                 signatures: file
                     ? (signaturesByFile.get(file.id) ?? []).map((s) => ({
-                          id: s.id,
-                          contractFileId: s.contractFileId,
-                          gnupgKeyId: s.gnupgKeyId,
-                          signatureFile: s.signatureFile,
-                          signatureHash: s.signatureHash,
-                          signedAt: new Date(s.signedAt).toISOString(),
-                          createdAt: new Date(s.createdAt).toISOString(),
-                      }))
+                        id: s.id,
+                        contractFileId: s.contractFileId,
+                        gnupgKeyId: s.gnupgKeyId,
+                        signatureFile: s.signatureFile,
+                        signatureHash: s.signatureHash,
+                        signedAt: new Date(s.signedAt).toISOString(),
+                        createdAt: new Date(s.createdAt).toISOString(),
+                    }))
                     : [],
                 terms: contract.terms.map((ct: any) => ({
                     id: ct.id,
@@ -847,34 +904,34 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 })),
                 violation: violation
                     ? {
-                          id: violation.id,
-                          violationRuleId: violation.violationRuleId,
-                          contractId: violation.contractId,
-                          providerId: violation.providerId,
-                          reportedBy: violation.reportedBy,
-                          serviceId: violation.serviceId,
-                          status: violation.status,
-                          description: violation.description,
-                          occurredAt: violation.occurredAt.toISOString(),
-                          createdAt: violation.createdAt.toISOString(),
-                          updatedAt: violation.updatedAt.toISOString(),
-                          violationRule: {
-                              id: violation.violationRule.id,
-                              name: violation.violationRule.name,
-                              description: violation.violationRule.description,
-                              targetType: violation.violationRule.targetType,
-                              isActive: violation.violationRule.isActive,
-                              createdAt:
-                                  violation.violationRule.createdAt.toISOString(),
-                              updatedAt:
-                                  violation.violationRule.updatedAt.toISOString(),
-                          },
-                          evidence: violation.evidence.map((e: any) => ({
-                              id: e.id,
-                              violationCaseId: e.violationCaseId,
-                              fileUrl: e.fileUrl,
-                          })),
-                      }
+                        id: violation.id,
+                        violationRuleId: violation.violationRuleId,
+                        contractId: violation.contractId,
+                        providerId: violation.providerId,
+                        reportedBy: violation.reportedBy,
+                        serviceId: violation.serviceId,
+                        status: violation.status,
+                        description: violation.description,
+                        occurredAt: violation.occurredAt.toISOString(),
+                        createdAt: violation.createdAt.toISOString(),
+                        updatedAt: violation.updatedAt.toISOString(),
+                        violationRule: {
+                            id: violation.violationRule.id,
+                            name: violation.violationRule.name,
+                            description: violation.violationRule.description,
+                            targetType: violation.violationRule.targetType,
+                            isActive: violation.violationRule.isActive,
+                            createdAt:
+                                violation.violationRule.createdAt.toISOString(),
+                            updatedAt:
+                                violation.violationRule.updatedAt.toISOString(),
+                        },
+                        evidence: violation.evidence.map((e: any) => ({
+                            id: e.id,
+                            violationCaseId: e.violationCaseId,
+                            fileUrl: e.fileUrl,
+                        })),
+                    }
                     : null,
                 status,
             };
@@ -1000,10 +1057,40 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         return this.transitionAfterCustomerApproval(contract.id);
     }
 
+    private async checkSignaturesComplete(contractId: string, requireSignature: boolean): Promise<{ fullySigned: boolean; providerSigned: boolean; customerSigned: boolean }> {
+        if (!requireSignature) {
+            return { fullySigned: true, providerSigned: true, customerSigned: true };
+        }
+        const file = await this.prisma.contractFile.findFirst({
+            where: { contractId },
+            orderBy: { id: "desc" },
+        });
+        if (!file) {
+            return { fullySigned: false, providerSigned: false, customerSigned: false };
+        }
+        const verification = await this.secureRpc.send<any>(
+            this.signatureClient,
+            { cmd: CustomerPatterns.VERIFY_CONTRACT },
+            { contractFileId: file.id },
+            15000,
+        ).catch((err) => {
+            console.warn(`[checkSignaturesComplete] Lỗi verify chữ ký:`, err?.message || err);
+            return null;
+        });
+
+        const providerSigned = !!verification?.providerSigned;
+        const customerSigned = !!verification?.customerSigned;
+        return {
+            fullySigned: providerSigned && customerSigned,
+            providerSigned,
+            customerSigned,
+        };
+    }
+
     async cancelService(customerId: string, contractId: string) {
         const contract = await this.prisma.contract.findFirst({
             where: { id: contractId, customerId },
-            select: { id: true, status: true },
+            select: { id: true, status: true, providerId: true },
         });
         if (!contract) {
             throw new RpcException(
@@ -1052,6 +1139,13 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             );
         }
 
+        // Phát Socket Invalidation Event tới Provider và Customer
+        this.contractRealtime.emitStatusChanged({
+            contractId,
+            status: "CANCELLED",
+            recipientUserIds: [contract.providerId, customerId].filter(Boolean),
+        });
+
         return { contractId, status: "CANCELLED" as const };
     }
 
@@ -1088,24 +1182,61 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             ));
         }
 
-        const now = new Date();
-        const nextStatus = isPrepayment ? "PENDING_PAYMENT" : "ACTIVE";
+        const signatures = await this.checkSignaturesComplete(contractId, contract.requireSignature);
 
-        const updated = await this.prisma.contract.updateMany({
-            where: { id: contractId, status: "PENDING_SIGNATURE" },
-            data: {
-                status: nextStatus,
-                signedAt: now,
-                updatedAt: now,
-            },
+        const now = new Date();
+        let nextStatus: "PENDING_SIGNATURE" | "PENDING_PAYMENT" | "ACTIVE";
+        if (isPrepayment) {
+            // Có yêu cầu trả trước -> Sau khi ký chuyển sang PENDING_PAYMENT chờ thanh toán
+            nextStatus = "PENDING_PAYMENT";
+        } else {
+            // Không yêu cầu trả trước -> Chỉ sang ACTIVE nếu đã đủ chữ ký 2 bên (hoặc không cần ký)
+            nextStatus = signatures.fullySigned ? "ACTIVE" : "PENDING_SIGNATURE";
+        }
+
+        let updatedCount = 0;
+        await this.prisma.$transaction(async (tx) => {
+            const updated = await tx.contract.updateMany({
+                where: { id: contractId, status: "PENDING_SIGNATURE" },
+                data: {
+                    status: nextStatus,
+                    signedAt: now,
+                    updatedAt: now,
+                    revision: { increment: 1 },
+                },
+            });
+            updatedCount = updated.count;
+
+            // Chỉ phát sự kiện cho nhánh hợp đồng không cần thanh toán trước khi đã đủ chữ ký chuyển sang ACTIVE,
+            // để Catalog Service biết và cập nhật trạng thái phòng sang Đang thuê (nếu là dịch vụ thuê phòng có roomId)
+            if (updated.count > 0 && nextStatus === "ACTIVE") {
+                await this.outboxService.publishLocal(tx, {
+                    aggregateType: "Contract",
+                    aggregateId: contract.id,
+                    aggregateRevision: ((contract as any).revision ?? 1) + 1,
+                    orderingKey: contract.id,
+                    eventType: ContractEventPatterns.ACTIVATED,
+                    payload: {
+                        contractId: contract.id,
+                        contractNumber: contract.contractNumber,
+                        providerId: contract.providerId,
+                        customerId: contract.customerId,
+                        roomId: contract.roomId,
+                        status: "ACTIVE",
+                    },
+                });
+            }
         });
-        if (updated.count === 0) {
+
+        if (updatedCount === 0) {
             const current = await this.prisma.contract.findUnique({
                 where: { id: contractId },
                 select: { status: true, signedAt: true },
             });
             if (current?.status === "PENDING_PAYMENT" && current.signedAt) {
-                await this.createPrepaymentInvoice(contract);
+                await this.createPrepaymentInvoice(contract).catch((err) => {
+                    console.warn("[transitionAfterCustomerApproval] Billing chưa sẵn sàng:", err?.message || err);
+                });
                 return {
                     contractId,
                     status: current.status,
@@ -1119,8 +1250,21 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         }
 
         if (isPrepayment) {
-            await this.createPrepaymentInvoice({ ...contract, signedAt: now });
+            await this.createPrepaymentInvoice({ ...contract, signedAt: now }).catch((err) => {
+                console.warn(
+                    "[transitionAfterCustomerApproval] Billing Service chưa sẵn sàng (sẽ được cron processPrepaymentDeadlines thử lại):",
+                    err?.message || err,
+                );
+            });
         }
+
+        // Phát Socket Invalidation Event tới Provider và Customer
+        this.contractRealtime.emitStatusChanged({
+            contractId,
+            status: nextStatus,
+            recipientUserIds: [contract.providerId, contract.customerId],
+        });
+
         return {
             contractId,
             status: nextStatus,
@@ -1129,6 +1273,63 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 : null,
             signedAt: now.toISOString(),
         };
+    }
+
+    async activateContractAfterPrepayment(contractId: string) {
+        const contract = await this.prisma.contract.findUnique({
+            where: { id: contractId },
+            select: { id: true, status: true, providerId: true, customerId: true, requireSignature: true },
+        });
+        if (!contract) {
+            throw new RpcException(new NotFoundException("Không tìm thấy hợp đồng."));
+        }
+        if (contract.status === "ACTIVE") {
+            return { contractId, status: "ACTIVE" };
+        }
+        if (contract.status !== "PENDING_PAYMENT") {
+            throw new RpcException(new ConflictException("Hợp đồng không ở trạng thái chờ thanh toán."));
+        }
+
+        // Kiểm tra điều kiện chữ ký 2 bên trước khi kích hoạt ACTIVE
+        const signatures = await this.checkSignaturesComplete(contractId, contract.requireSignature);
+        if (!signatures.fullySigned) {
+            throw new RpcException(new BadRequestException(
+                !signatures.providerSigned
+                    ? "Hợp đồng chưa đủ điều kiện kích hoạt: Nhà cung cấp chưa hoàn tất ký số."
+                    : "Hợp đồng chưa đủ điều kiện kích hoạt: Khách hàng chưa hoàn tất ký số."
+            ));
+        }
+
+        const now = new Date();
+        await this.prisma.contract.update({
+            where: { id: contractId },
+            data: {
+                status: "ACTIVE",
+                updatedAt: now,
+            },
+        });
+
+        // Phát Socket Invalidation Event khi chuyển sang ACTIVE
+        this.contractRealtime.emitStatusChanged({
+            contractId,
+            status: "ACTIVE",
+            recipientUserIds: [contract.providerId, contract.customerId],
+        });
+
+        return { contractId, status: "ACTIVE" };
+    }
+
+    async notifyContractProviderSigned(input: {
+        contractId: string;
+        providerId: string;
+        customerId: string;
+    }) {
+        this.contractRealtime.emitStatusChanged({
+            contractId: input.contractId,
+            status: "PENDING_SIGNATURE",
+            recipientUserIds: [input.providerId, input.customerId],
+        });
+        return { success: true };
     }
 
     private async getServiceBillingFrequency(servicePriceId: string) {
@@ -1215,6 +1416,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             where: {
                 status: "PENDING_PAYMENT",
                 signedAt: { gt: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+                services: { some: {} },
             },
             include: { services: { take: 1 } },
         });

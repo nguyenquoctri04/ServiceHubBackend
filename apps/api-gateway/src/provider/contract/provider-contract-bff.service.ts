@@ -1,4 +1,4 @@
-import { Injectable, Inject } from '@nestjs/common';
+import { Injectable, Inject, Logger } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
 import { ProviderContractPatterns, ProviderIdentityPatterns } from '@app/common/constants/provider.patterns';
@@ -8,6 +8,8 @@ import { ViolationQueryDto } from '../dto/contract.dto';
 
 @Injectable()
 export class ProviderContractBffService {
+  private readonly logger = new Logger(ProviderContractBffService.name);
+
   constructor(
     @Inject('CONTRACT_SERVICE') private readonly contractClient: ClientProxy,
     @Inject('IDENTITY_SERVICE') private readonly identityClient: ClientProxy,
@@ -60,9 +62,9 @@ export class ProviderContractBffService {
         ...contract,
         customerName: customer?.fullName || customer?.email || customer?.phone || 'Khách hàng',
         customerPhone: customer?.phone || '',
-        customerEmail: customer?.email || '',
-        customerCccd: customer?.cccd || '',
-        customerAddress: customer?.address || '',
+        customerEmail: customer?.email || contract?.customerEmail || '',
+        customerCccd: customer?.cccd || customer?.documentNumber || contract?.customerCccd || '',
+        customerAddress: customer?.address || customer?.placeOfResidence || contract?.customerAddress || '',
         customerGender: customer?.gender || '',
         customerDob: customer?.dateOfBirth || '',
         isEkycVerified: customer?.isEkycVerified ?? false,
@@ -84,6 +86,10 @@ export class ProviderContractBffService {
 
   async getContracts(providerId: string, query: any) {
     const response = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.FIND }, { providerId, ...query });
+    if (Array.isArray(response)) {
+      const needsEnrich = response.some((c: any) => !c.customerName || c.customerName === 'Khách hàng');
+      return needsEnrich ? this.enrichContracts(providerId, response) : response;
+    }
     if (response?.data) {
       response.data = await this.enrichContracts(providerId, response.data);
     }
@@ -123,7 +129,7 @@ export class ProviderContractBffService {
     const identitiesById = new Map((identities || []).map(identity => [identity.id, identity]));
     const roomsById = new Map((rooms || []).map(room => [room.id, room]));
 
-    return violations.map(v => {
+    const mapped = violations.map(v => {
       const identity = v.customerId ? identitiesById.get(v.customerId) : null;
       const room = v.roomId ? roomsById.get(v.roomId) : null;
       return {
@@ -133,25 +139,43 @@ export class ProviderContractBffService {
         propertyName: room?.floor?.block?.property?.propertyName || room?.property?.propertyName || '',
       };
     });
+
+    if (query?.type) {
+      return mapped.filter(v => v.reportView === query.type);
+    }
+    return mapped;
   }
 
   async getCustomers(providerId: string) {
-    const rawCustomers = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.CUSTOMERS_FIND }, { providerId });
+    const rawCustomers = await this.proxy.send(
+      this.contractClient,
+      { cmd: ProviderContractPatterns.CUSTOMERS_FIND },
+      { providerId, query: { limit: 2000 } },
+    ).catch((err) => {
+      this.logger.error(`[getCustomers] Contract Service offline: ${err?.message || err}`);
+      return [];
+    });
     
     if (!rawCustomers || !rawCustomers.length) return rawCustomers;
 
     const customers = await this.enrichContracts(providerId, rawCustomers);
 
     const contractIds = customers.map((c: any) => c.id).filter(Boolean);
+    let billingDegraded = false;
     const outstandingTotals = contractIds.length > 0 ? await this.proxy.send(
       this.billingClient,
       { cmd: ProviderBillingPatterns.INVOICES_OUTSTANDING_TOTALS },
-      { providerId, contractIds }
-    ) : {};
+      { providerId, contractIds },
+    ).catch((err) => {
+      this.logger.warn(`[getCustomers] Billing Service offline, kích hoạt chế độ degraded: ${err?.message || err}`);
+      billingDegraded = true;
+      return {};
+    }) : {};
 
     return customers.map((c: any) => ({
       ...c,
-      currentDebt: outstandingTotals[c.id] || 0,
+      currentDebt: billingDegraded ? null : (outstandingTotals[c.id] || 0),
+      _billingDegraded: billingDegraded,
     }));
   }
 }

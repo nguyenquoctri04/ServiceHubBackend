@@ -1,9 +1,10 @@
 import { Controller } from '@nestjs/common';
-import { MessagePattern, Payload } from '@nestjs/microservices';
+import { MessagePattern, EventPattern, Payload } from '@nestjs/microservices';
 import { PropertiesService } from './properties.service';
-import { ProviderBillingPatterns } from '@app/common/constants/provider.billing.patterns';
-import { ProviderContractPatterns } from '@app/common/constants/provider.patterns';
+
+
 import { CatalogPatterns } from '@app/common/constants/catalog.patterns';
+import { ContractEventPatterns, EventEnvelope } from '@app/common';
 
 @Controller()
 export class PropertiesController {
@@ -160,6 +161,29 @@ export class PropertiesController {
     return this.propertiesService.getRoomsForProvider(data.providerId);
   }
 
+  @MessagePattern({ cmd: CatalogPatterns.ROOMS_SEARCH_FOR_PROVIDER })
+  async searchRoomsForProvider(
+    @Payload() data: { providerId: string; query: string; limit?: number; status?: string },
+  ) {
+    return this.propertiesService.searchRoomsForProvider(
+      data.providerId,
+      data.query,
+      data.limit,
+      data.status,
+    );
+  }
+
+  @MessagePattern({ cmd: CatalogPatterns.PROPERTIES_SEARCH_FOR_PROVIDER })
+  async searchPropertiesForProvider(
+    @Payload() data: { providerId: string; query: string; limit?: number },
+  ) {
+    return this.propertiesService.searchPropertiesForProvider(
+      data.providerId,
+      data.query,
+      data.limit,
+    );
+  }
+
   @MessagePattern({ cmd: CatalogPatterns.ROOMS_FIND_BY_PROPERTY })
   async getAllRooms(@Payload() data: { providerId: string; propertyId: string }) {
     return this.propertiesService.getAllRooms(data.providerId, data.propertyId);
@@ -187,5 +211,20 @@ export class PropertiesController {
     @Payload() data: { providerId: string; propertyId: string },
   ) {
     return this.propertiesService.getRoomTypes(data.providerId, data.propertyId);
+  }
+
+  @EventPattern(ContractEventPatterns.ACTIVATED)
+  async handleContractActivated(@Payload() envelope: EventEnvelope<any>) {
+    await this.propertiesService.handleContractActivatedEvent(envelope);
+  }
+
+  @EventPattern(ContractEventPatterns.CANCELLED)
+  async handleContractCancelled(@Payload() envelope: EventEnvelope<any>) {
+    await this.propertiesService.handleContractCancelledOrTerminatedEvent(envelope);
+  }
+
+  @EventPattern(ContractEventPatterns.TERMINATED)
+  async handleContractTerminated(@Payload() envelope: EventEnvelope<any>) {
+    await this.propertiesService.handleContractCancelledOrTerminatedEvent(envelope);
   }
 }

@@ -1,12 +1,18 @@
-import { Controller } from '@nestjs/common';
-import { MessagePattern, Payload } from '@nestjs/microservices';
+import { Controller, Optional } from '@nestjs/common';
+import { MessagePattern, EventPattern, Payload } from '@nestjs/microservices';
 import { InvoicesService } from './invoices.service';
+import { BillingDomainEventsConsumer } from './billing-domain-events.consumer';
 import { ProviderBillingPatterns } from '@app/common/constants/provider.billing.patterns';
 import { InvoiceQueryDto } from '@app/common/dto/billing/invoice-query.dto';
+import { PayInvoiceDto } from '@app/common/dto/billing/pay-invoice.dto';
+import { BillingEventPatterns, ContractEventPatterns, ViolationEventPatterns, EventEnvelope } from '@app/common';
 
 @Controller()
 export class InvoicesController {
-  constructor(private readonly service: InvoicesService) {}
+  constructor(
+    private readonly service: InvoicesService,
+    @Optional() private readonly domainEventsConsumer?: BillingDomainEventsConsumer,
+  ) { }
 
   // ── Provider patterns ──────────────────────────────────────────────────────
 
@@ -15,6 +21,36 @@ export class InvoicesController {
     @Payload() payload: { providerId: string; query: InvoiceQueryDto },
   ) {
     return this.service.findInvoices(payload.providerId, payload.query);
+  }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.INVOICES_PAY })
+  async payInvoice(
+    @Payload()
+    payload: {
+      providerId: string;
+      invoiceId: string;
+      dto: PayInvoiceDto;
+      idempotencyKey: string;
+    },
+  ) {
+    return this.service.payInvoice(
+      payload.providerId,
+      payload.invoiceId,
+      payload.dto,
+      payload.idempotencyKey,
+    );
+  }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.REVENUE_SUMMARY })
+  getProviderRevenueSummary(@Payload() payload: { providerId: string }) {
+    return this.service.getRevenueSummary(payload.providerId);
+  }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.REVENUE_TRANSACTIONS })
+  getProviderRevenueTransactions(
+    @Payload() payload: { providerId: string; query: { page?: number; limit?: number; type?: string; status?: string; search?: string } },
+  ) {
+    return this.service.getRevenueTransactions(payload.providerId, payload.query);
   }
 
   @MessagePattern({ cmd: ProviderBillingPatterns.INVOICES_OUTSTANDING_TOTALS })
@@ -40,6 +76,63 @@ export class InvoicesController {
   @MessagePattern({ cmd: ProviderBillingPatterns.INVOICES_RECENT_PAYMENTS })
   async getRecentPayments(@Payload() payload: { providerId: string }) {
     return this.service.getRecentPayments(payload.providerId);
+  }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.INVOICES_REMIND })
+  async remindInvoice(@Payload() payload: { providerId: string; invoiceId: string }) {
+    return this.service.remindInvoice(payload.providerId, payload.invoiceId);
+  }
+
+  // ── Saga Event Consumers ───────────────────────────────────────────────────
+
+  @EventPattern(ContractEventPatterns.CANCELLED)
+  async handleContractCancelled(@Payload() envelope: EventEnvelope<{ contractId: string }>) {
+    await this.service.handleContractCancelledEvent(envelope);
+  }
+
+  @EventPattern(ContractEventPatterns.ACTIVATION_FAILED)
+  async handleContractActivationFailed(@Payload() envelope: EventEnvelope<{ contractId: string; invoiceId?: string; reason?: string }>) {
+    await this.service.handleContractActivationFailedEvent(envelope);
+  }
+
+  @EventPattern(ViolationEventPatterns.FINE_IMPOSED)
+  async handleViolationFineImposed(@Payload() envelope: EventEnvelope<any>) {
+    await this.service.handleViolationFineImposedEvent(envelope);
+  }
+
+  @EventPattern(BillingEventPatterns.PENALTY_IMPOSED)
+  async handlePenaltyImposed(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handlePenaltyImposed(envelope);
+  }
+
+  @EventPattern(BillingEventPatterns.B2C_COMPENSATION_PROPOSED)
+  async handleB2cCompensationProposed(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handleB2cCompensationProposed(envelope);
+  }
+
+  @EventPattern(BillingEventPatterns.ESCROW_RELEASE_REQUESTED)
+  async handleEscrowReleaseRequested(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handleEscrowOrWarrantyRelease(envelope);
+  }
+
+  @EventPattern(BillingEventPatterns.WARRANTY_DEPOSIT_RELEASED)
+  async handleWarrantyDepositReleased(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handleEscrowOrWarrantyRelease(envelope);
+  }
+
+  @EventPattern(ContractEventPatterns.SERVICE_AUTO_ACCEPTED)
+  async handleServiceAutoAccepted(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handleLifecycleAck(envelope);
+  }
+
+  @EventPattern(ContractEventPatterns.WARRANTY_EXPIRED)
+  async handleWarrantyExpired(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handleLifecycleAck(envelope);
+  }
+
+  @EventPattern(ContractEventPatterns.CHANGE_ORDER_CANCELLED)
+  async handleChangeOrderCancelled(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handleLifecycleAck(envelope);
   }
 
   @MessagePattern({ cmd: ProviderBillingPatterns.ADMIN_INVOICES_FIND })

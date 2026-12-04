@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Logger } from "@nestjs/common";
 import { ThrottlerStorage } from "@nestjs/throttler";
 import { RedisService } from "../utils/redis.service";
 import { ThrottlerStorageRecord } from "@nestjs/throttler/dist/throttler-storage-record.interface";
@@ -56,6 +56,9 @@ export class RedisThrottlerStorageService implements ThrottlerStorage {
         return { totalHits, timeToExpire, isBlocked, timeToBlockExpire }
     `;
 
+    private readonly logger = new Logger(RedisThrottlerStorageService.name);
+    private readonly commandTimeoutMs = 1500;
+
     constructor(private readonly redisService: RedisService) {}
 
     async increment(
@@ -70,24 +73,58 @@ export class RedisThrottlerStorageService implements ThrottlerStorage {
         const hitsKey = `throttle:{${throttlerName}}:${key}`;
         const blockKey = `throttle:block:{${throttlerName}}:${key}`;
 
-        // {throttlerName} làm hash tag để 2 key luôn cùng slot nếu sau này
-        // chuyển sang Redis Cluster (Lua script yêu cầu các KEYS cùng slot).
-        const [totalHits, timeToExpirePx, isBlocked, timeToBlockExpirePx] =
-            (await client.eval(
-                RedisThrottlerStorageService.LUA_SCRIPT,
-                2,
-                hitsKey,
-                blockKey,
-                ttl,
-                limit,
-                blockDuration,
-            )) as [number, number, number, number];
+        if (client.status !== "ready") {
+            return {
+                totalHits: 1,
+                timeToExpire: Math.ceil(ttl / 1000),
+                isBlocked: false,
+                timeToBlockExpire: 0,
+            };
+        }
 
-        return {
-            totalHits,
-            timeToExpire: Math.ceil(timeToExpirePx / 1000),
-            isBlocked: isBlocked === 1,
-            timeToBlockExpire: Math.ceil(timeToBlockExpirePx / 1000),
-        };
+        let timeoutId: NodeJS.Timeout | undefined;
+        try {
+            // {throttlerName} làm hash tag để 2 key luôn cùng slot nếu sau này
+            // chuyển sang Redis Cluster (Lua script yêu cầu các KEYS cùng slot).
+            const [totalHits, timeToExpirePx, isBlocked, timeToBlockExpirePx] =
+                (await Promise.race([
+                    client.eval(
+                        RedisThrottlerStorageService.LUA_SCRIPT,
+                        2,
+                        hitsKey,
+                        blockKey,
+                        ttl,
+                        limit,
+                        blockDuration,
+                    ),
+                    new Promise<never>((_, reject) => {
+                        timeoutId = setTimeout(
+                            () => reject(new Error("Redis throttle timeout")),
+                            this.commandTimeoutMs,
+                        );
+                    }),
+                ])) as [number, number, number, number];
+
+            return {
+                totalHits,
+                timeToExpire: Math.ceil(timeToExpirePx / 1000),
+                isBlocked: isBlocked === 1,
+                timeToBlockExpire: Math.ceil(timeToBlockExpirePx / 1000),
+            };
+        } catch (err: any) {
+            this.logger.warn(
+                `Rate-limit Redis error (fail-open): ${err?.message || err}`,
+            );
+            return {
+                totalHits: 1,
+                timeToExpire: Math.ceil(ttl / 1000),
+                isBlocked: false,
+                timeToBlockExpire: 0,
+            };
+        } finally {
+            if (timeoutId) {
+                clearTimeout(timeoutId);
+            }
+        }
     }
 }

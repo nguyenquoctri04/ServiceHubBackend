@@ -5,7 +5,7 @@ import { BillingModule } from './billing/billing.module';
 import { CatalogModule } from './catalog/catalog.module';
 import { ContractModule } from './contract/contract.module';
 import { IdentityModule } from './identity/identity.module';
-import { NotificationModule } from './notification/notification.module';
+import { ConversationsModule } from './notification/conversation/conversations.module';
 import { SignatureModule } from './signature/signature.module';
 
 @Module({
@@ -15,7 +15,7 @@ import { SignatureModule } from './signature/signature.module';
     CatalogModule,
     ContractModule,
     IdentityModule,
-    NotificationModule,
+    ConversationsModule,
     SignatureModule,
   ],
 })

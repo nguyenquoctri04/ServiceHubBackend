@@ -1,33 +1,51 @@
 services:
-  redis:
-    image: redis:8-alpine
-    container_name: servicehub-redis
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: servicehub-rabbitmq
     restart: unless-stopped
-    command: redis-server --requirepass ${REDIS_BROKER_PASSWORD} --maxmemory 256mb --maxmemory-policy allkeys-lru
+    mem_limit: 512m
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-servicehub}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-servicehub_secret_2026}
     volumes:
-      - redis-data:/data
+      - rabbitmq-data:/var/lib/rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
     networks:
       - servicehub-net
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_BROKER_PASSWORD}", "ping"]
-      interval: 5s
-      timeout: 3s
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
       retries: 5
 
   api-gateway:
     build:
       context: .
       dockerfile: Dockerfile
+      target: dev
       args:
         APP_NAME: api-gateway
     container_name: servicehub-api-gateway
     restart: unless-stopped
+    mem_limit: 512m
+    stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
+      NOTIFICATION_WS_URL: http://notification-service:3009
     ports:
       - 3000:3000   # DUY NHẤT service expose ra ngoài
     depends_on:
-      redis:
+      rabbitmq:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT_API_GATEWAY || 3000) + '/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
     networks:
       - servicehub-net
     develop:
@@ -50,13 +68,18 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: dev
       args:
         APP_NAME: identity-service
     container_name: servicehub-identity-service
     restart: unless-stopped
+    mem_limit: 512m
+    stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
     depends_on:
-      redis:
+      rabbitmq:
         condition: service_healthy
     networks:
       - servicehub-net
@@ -81,13 +104,18 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: dev
       args:
         APP_NAME: catalog-service
     container_name: servicehub-catalog-service
     restart: unless-stopped
+    mem_limit: 512m
+    stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
     depends_on:
-      redis:
+      rabbitmq:
         condition: service_healthy
     networks:
       - servicehub-net
@@ -111,13 +139,18 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: dev
       args:
         APP_NAME: contract-service
     container_name: servicehub-contract-service
     restart: unless-stopped
+    mem_limit: 512m
+    stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
     depends_on:
-      redis:
+      rabbitmq:
         condition: service_healthy
     networks:
       - servicehub-net
@@ -141,15 +174,20 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.signature
+      target: dev
       args:
         APP_NAME: signature-service
     container_name: servicehub-signature-service
     restart: unless-stopped
+    mem_limit: 512m
+    stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
     volumes:
       - gnupg-data:/var/lib/signature-service/gnupg
     depends_on:
-      redis:
+      rabbitmq:
         condition: service_healthy
     networks:
       - servicehub-net
@@ -173,13 +211,18 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: dev
       args:
         APP_NAME: billing-service
     container_name: servicehub-billing-service
     restart: unless-stopped
+    mem_limit: 512m
+    stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
     depends_on:
-      redis:
+      rabbitmq:
         condition: service_healthy
     networks:
       - servicehub-net
@@ -203,14 +246,25 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: dev
       args:
         APP_NAME: notification-service
     container_name: servicehub-notification-service
     restart: unless-stopped
+    mem_limit: 512m
+    stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
     depends_on:
-      redis:
+      rabbitmq:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "const net=require('net');const s=net.connect(Number(process.env.PORT_NOTIFICATION_SERVICE||3009),'127.0.0.1',()=>{s.end();process.exit(0)});s.on('error',()=>process.exit(1));"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
     networks:
       - servicehub-net
     develop:
@@ -233,13 +287,18 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: dev
       args:
         APP_NAME: audit-service
     container_name: servicehub-audit-service
     restart: unless-stopped
+    mem_limit: 512m
+    stop_grace_period: 15s
     env_file: .env
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-servicehub}:${RABBITMQ_PASS:-servicehub_secret_2026}@rabbitmq:5672
     depends_on:
-      redis:
+      rabbitmq:
         condition: service_healthy
     networks:
       - servicehub-net
@@ -260,7 +319,7 @@ services:
           path: package-lock.json
 
 volumes:
-  redis-data:
+  rabbitmq-data:
   gnupg-data:
 
 networks:

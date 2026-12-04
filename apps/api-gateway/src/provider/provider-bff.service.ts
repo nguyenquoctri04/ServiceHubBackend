@@ -1,4 +1,4 @@
-import { Injectable, Inject } from '@nestjs/common';
+import { Injectable, Inject, Logger } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { GatewayProxyService } from '../proxy/gateway-proxy.service';
 import { ProviderContractPatterns, ProviderIdentityPatterns } from '@app/common/constants/provider.patterns';
@@ -7,6 +7,8 @@ import { AggregatedRoomResponseDto } from './dto/aggregated-room.dto';
 
 @Injectable()
 export class ProviderBffService {
+  private readonly logger = new Logger(ProviderBffService.name);
+
   constructor(
     @Inject('CONTRACT_SERVICE') private readonly contractClient: ClientProxy,
     @Inject('BILLING_SERVICE') private readonly billingClient: ClientProxy,
@@ -21,18 +23,30 @@ export class ProviderBffService {
       this.contractClient,
       { cmd: ProviderContractPatterns.FIND_ACTIVE_BY_ROOM_IDS },
       { providerId, roomIds: rooms.map((room: any) => room.id) },
-    );
+    ).catch((err) => {
+      this.logger.warn(`[aggregateRoomData] Contract Service offline: ${err?.message || err}`);
+      return [];
+    });
     const contractIds = (contracts || []).map((contract: any) => contract.id);
     const [outstandingTotals, violations, identities] = await Promise.all([
       contractIds.length === 0
         ? Promise.resolve({})
-        : this.proxy.send(this.billingClient, { cmd: ProviderBillingPatterns.INVOICES_OUTSTANDING_TOTALS }, { providerId, contractIds }),
+        : this.proxy.send(this.billingClient, { cmd: ProviderBillingPatterns.INVOICES_OUTSTANDING_TOTALS }, { providerId, contractIds })
+            .catch((err) => {
+              this.logger.warn(`[aggregateRoomData] Billing Service offline: ${err?.message || err}`);
+              return {};
+            }),
       contractIds.length === 0
         ? Promise.resolve([])
-        : this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.VIOLATIONS_FIND }, { providerId, contractIds }),
+        : this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.VIOLATIONS_FIND }, { providerId, contractIds })
+            .catch((err) => {
+              this.logger.warn(`[aggregateRoomData] Violations offline: ${err?.message || err}`);
+              return [];
+            }),
       contractIds.length === 0
         ? Promise.resolve([])
-        : this.proxy.send<any[]>(this.identityClient, { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH }, { identityIds: contracts.map((c: any) => c.customerId) }).catch(() => [])
+        : this.proxy.send<any[]>(this.identityClient, { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH }, { identityIds: (contracts || []).map((c: any) => c.customerId) })
+            .catch(() => [])
     ]);
     const identitiesById = new Map((identities || []).map((id: any) => [id.id, id]));
 

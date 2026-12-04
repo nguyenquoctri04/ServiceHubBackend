@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { v2 as cloudinary } from 'cloudinary';
+import * as fs from 'node:fs';
 import * as streamifier from 'streamifier';
 
 @Injectable()
@@ -25,6 +26,10 @@ export class MediaService {
     return this.uploadToFolder(file, `ServiceHub/Violation/${serviceId}`);
   }
 
+  async uploadChatAttachment(file: any): Promise<string> {
+    return this.uploadToFolder(file, 'ServiceHub/Conversation');
+  }
+
   private async uploadToFolder(file: any, folder: string): Promise<string> {
     return new Promise((resolve, reject) => {
       const uploadStream = cloudinary.uploader.upload_stream(
@@ -41,7 +46,11 @@ export class MediaService {
         },
       );
 
-      streamifier.createReadStream(file.buffer).pipe(uploadStream);
+      const sourceStream = file?.path
+        ? fs.createReadStream(file.path)
+        : streamifier.createReadStream(file.buffer);
+      sourceStream.on('error', (err) => reject(err));
+      sourceStream.pipe(uploadStream);
     });
   }
 }

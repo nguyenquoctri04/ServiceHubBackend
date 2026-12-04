@@ -12,6 +12,42 @@ import { CustomerInformation } from "@app/common/dto/customer/identity";
 export class CustomerIdentitiesService {
     constructor(private readonly prisma: PrismaService) {}
 
+    async getConversationMemberNames(identityIds: string[]) {
+        const ids = [...new Set((identityIds ?? []).filter(Boolean))];
+        if (ids.length === 0) return {};
+
+        const identities = await this.prisma.identity.findMany({
+            where: { id: { in: ids } },
+            select: {
+                id: true,
+                providers: {
+                    take: 1,
+                    select: { providerName: true },
+                },
+                verifications: {
+                    orderBy: { createdAt: "desc" },
+                    take: 1,
+                    select: {
+                        documents: {
+                            orderBy: { createdAt: "desc" },
+                            take: 1,
+                            select: { fullName: true },
+                        },
+                    },
+                },
+            },
+        });
+
+        return Object.fromEntries(
+            identities.map((identity) => [
+                identity.id,
+                identity.providers[0]?.providerName ||
+                    identity.verifications[0]?.documents[0]?.fullName ||
+                    "Người dùng",
+            ]),
+        );
+    }
+
     async getProvidersInPopularByIds(providerIds: string[]) {
         const providers = await this.prisma.provider.findMany({
             where: {
@@ -120,6 +156,19 @@ export class CustomerIdentitiesService {
             })),
             verifiedDocumentCount,
         };
+    }
+
+    async getProviderIdentityIdForChat(providerId: string) {
+        const provider = await this.prisma.provider.findFirst({
+            where: { id: providerId, status: "ACTIVE", identity: { status: "ACTIVE" } },
+            select: { identityId: true },
+        });
+        if (!provider) {
+            throw new RpcException(
+                new NotFoundException("Không tìm thấy nhà cung cấp đang hoạt động."),
+            );
+        }
+        return { identityId: provider.identityId };
     }
 
     async getCustomerInformation(

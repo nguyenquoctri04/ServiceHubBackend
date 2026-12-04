@@ -16,16 +16,16 @@ import {
 
 export class UpdateServiceDto {
   @IsOptional() @IsString() name?: string;
-  @IsOptional() @IsUUID() categoryId?: string;
+  @IsOptional() @IsUUID('loose') categoryId?: string;
   @IsOptional() @IsEnum(ServiceType) serviceType?: ServiceType;
   @IsOptional() @ValidateNested() @Type(() => ServiceBillingRuleDto) billingRule?: ServiceBillingRuleDto;
   @IsOptional() @IsString() description?: string;
   @IsOptional() @IsString() address?: string;
-  @IsOptional() @IsUUID() roomTypeId?: string;
+  @IsOptional() @IsUUID('loose') roomTypeId?: string;
   @IsOptional() @IsBoolean() requiresPrepayment?: boolean;
   @IsOptional() @IsBoolean() requiresContract?: boolean;
-  @IsOptional() @IsUUID() contractTemplateId?: string;
+  @IsOptional() @IsUUID('loose') contractTemplateId?: string;
   @IsOptional() @IsEnum(['ACTIVE', 'INACTIVE']) status?: 'ACTIVE' | 'INACTIVE';
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => ServicePriceDto) prices?: ServicePriceDto[];
-  @IsOptional() @IsArray() @IsUUID('4', { each: true }) requiredServiceIds?: string[];
+  @IsOptional() @IsArray() @IsUUID('loose', { each: true }) requiredServiceIds?: string[];
 }

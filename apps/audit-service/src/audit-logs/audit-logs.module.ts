@@ -1,9 +1,10 @@
 import { Module } from '@nestjs/common';
 import { AuditLogsController } from './audit-logs.controller';
 import { AuditLogsService } from './audit-logs.service';
+import { AuditEventsController, AuditEventsService } from './audit-events.consumer';
 
 @Module({
-  controllers: [AuditLogsController],
-  providers: [AuditLogsService],
+  controllers: [AuditLogsController, AuditEventsController],
+  providers: [AuditLogsService, AuditEventsService],
 })
-export class AuditLogsModule {}
+export class AuditLogsModule { }

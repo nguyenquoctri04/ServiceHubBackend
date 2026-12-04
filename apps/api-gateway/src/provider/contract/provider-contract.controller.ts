@@ -10,10 +10,11 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
+import { Throttle } from '@nestjs/throttler';
 import { CurrentUser, JwtAuthGuard, Roles, RolesGuard } from '@app/common';
 import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
-import { ProviderContractPatterns } from '@app/common/constants/provider.patterns';
+import { ProviderContractPatterns, ProviderIdentityPatterns } from '@app/common/constants/provider.patterns';
 import {
   ContractActionDto,
   ContractQueryDto,
@@ -28,6 +29,7 @@ import {
 import { ProviderCacheService } from '../provider-cache.service';
 import { ProviderContractBffService } from './provider-contract-bff.service';
 import { CurrentUserPayload } from '../provider.controller';
+import { AuditEmitterService } from '../../shared/audit-emitter.service';
 
 @Controller('api/provider')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -36,9 +38,11 @@ export class ProviderContractController {
   constructor(
     @Inject('CONTRACT_SERVICE') private readonly contractClient: ClientProxy,
     @Inject('SIGNATURE_SERVICE') private readonly signatureClient: ClientProxy,
+    @Inject('IDENTITY_SERVICE') private readonly identityClient: ClientProxy,
     private readonly proxy: GatewayProxyService,
     private readonly providerCache: ProviderCacheService,
     private readonly contractBffService: ProviderContractBffService,
+    private readonly auditEmitter: AuditEmitterService,
   ) {}
 
   @Get('contract-templates')
@@ -77,22 +81,59 @@ export class ProviderContractController {
     return this.contractBffService.getContractById(providerId, contractId);
   }
 
+  @Get('contracts/:id/triggers')
+  async getContractTriggers(@CurrentUser() user: CurrentUserPayload, @Param('id') contractId: string) {
+    const providerId = await this.providerCache.resolveActiveProvider(user);
+    return this.proxy.send(
+      this.contractClient,
+      { cmd: ProviderContractPatterns.TRIGGERS_FIND },
+      { providerId, contractId },
+    );
+  }
+
   @Post('contracts')
   async createContract(@CurrentUser() user: CurrentUserPayload, @Body() dto: CreateContractDto) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
-    return this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.CREATE }, { providerId, dto });
+    const result = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.CREATE }, { providerId, dto });
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: 'contract-service',
+      action: 'CREATE_CONTRACT',
+      entityType: 'Contract',
+      entityId: (result as any)?.id,
+      description: 'Tạo hợp đồng mới',
+    });
+    return result;
   }
 
   @Put('contracts/:id')
   async updateContract(@CurrentUser() user: CurrentUserPayload, @Param('id') contractId: string, @Body() dto: UpdateContractDto) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
-    return this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.UPDATE }, { providerId, contractId, dto });
+    const result = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.UPDATE }, { providerId, contractId, dto });
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: 'contract-service',
+      action: 'UPDATE_CONTRACT',
+      entityType: 'Contract',
+      entityId: contractId,
+      description: 'Hoàn thiện / cập nhật hợp đồng',
+    });
+    return result;
   }
 
   @Post('contracts/:id/send')
   async sendContract(@CurrentUser() user: CurrentUserPayload, @Param('id') contractId: string) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
-    return this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.SEND }, { providerId, contractId });
+    const result = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.SEND }, { providerId, contractId });
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: 'contract-service',
+      action: 'UPDATE_CONTRACT',
+      entityType: 'Contract',
+      entityId: contractId,
+      description: 'Gửi hợp đồng chờ ký',
+    });
+    return result;
   }
 
   @Get('contracts/:id/signing-file')
@@ -109,13 +150,31 @@ export class ProviderContractController {
   @Post('contracts/:id/revoke')
   async revokeContract(@CurrentUser() user: CurrentUserPayload, @Param('id') contractId: string, @Body() dto: ContractActionDto) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
-    return this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.REVOKE }, { providerId, contractId, dto });
+    const result = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.REVOKE }, { providerId, contractId, dto });
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: 'contract-service',
+      action: 'UPDATE_CONTRACT',
+      entityType: 'Contract',
+      entityId: contractId,
+      description: `Thu hồi hợp đồng về nháp${dto?.reason ? ': ' + dto.reason : ''}`,
+    });
+    return result;
   }
 
   @Post('contracts/:id/cancel')
   async cancelContract(@CurrentUser() user: CurrentUserPayload, @Param('id') contractId: string, @Body() dto: ContractActionDto) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
-    return this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.CANCEL }, { providerId, contractId, dto });
+    const result = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.CANCEL }, { providerId, contractId, dto });
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: 'contract-service',
+      action: 'TERMINATE_CONTRACT',
+      entityType: 'Contract',
+      entityId: contractId,
+      description: `Hủy / từ chối hợp đồng${dto?.reason ? ': ' + dto.reason : ''}`,
+    });
+    return result;
   }
 
   @Get('violations/rules')
@@ -132,7 +191,16 @@ export class ProviderContractController {
   @Post('violations')
   async createViolation(@CurrentUser() user: CurrentUserPayload, @Body() dto: CreateViolationDto) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
-    return this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.VIOLATIONS_CREATE }, { providerId, reportedBy: user.id, ...dto });
+    const result = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.VIOLATIONS_CREATE }, { providerId, reportedBy: user.id, ...dto });
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: 'contract-service',
+      action: 'CREATE_VIOLATION',
+      entityType: 'ViolationCase',
+      entityId: (result as any)?.id,
+      description: `Lập biên bản vi phạm: ${dto.description}`,
+    });
+    return result;
   }
 
   @Post('violations/:id/appeals')
@@ -142,11 +210,20 @@ export class ProviderContractController {
     @Body() dto: CreateViolationAppealDto,
   ) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
-    return this.proxy.send(
+    const result = await this.proxy.send(
       this.contractClient,
       { cmd: ProviderContractPatterns.VIOLATIONS_APPEALS_CREATE },
       { providerId, violationCaseId, reason: dto.reason, appellantId: user.id }
     );
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: 'contract-service',
+      action: 'CREATE_APPEAL',
+      entityType: 'ViolationAppeal',
+      entityId: (result as any)?.id || (result as any)?.appeal?.id,
+      description: `Gửi khiếu nại vi phạm: ${dto.reason}`,
+    });
+    return result;
   }
 
   @Post('violations/:id/actions')
@@ -156,7 +233,7 @@ export class ProviderContractController {
     @Body() dto: ViolationActionDto,
   ) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
-    return this.proxy.send(
+    const result = await this.proxy.send(
       this.contractClient,
       { cmd: ProviderContractPatterns.VIOLATIONS_HANDLE_ACTION },
       {
@@ -167,7 +244,33 @@ export class ProviderContractController {
         performedBy: user.id,
         resolveViolation: dto.resolveViolation,
         createRestriction: dto.createRestriction,
+        amount: dto.amount,
       },
+    );
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: 'contract-service',
+      action: 'RESOLVE_VIOLATION',
+      entityType: 'ViolationCase',
+      entityId: violationCaseId,
+      description: `Xử lý vi phạm (${dto.actionType}): ${dto.description}`,
+    });
+    return result;
+  }
+
+  @Get('customers/lookup')
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  async lookupCustomers(
+    @CurrentUser() user: CurrentUserPayload,
+    @Query('keyword') keyword = '',
+    @Query('page') page = '1',
+    @Query('limit') limit = '10',
+  ) {
+    await this.providerCache.resolveActiveProvider(user);
+    return this.proxy.send(
+      this.identityClient,
+      { cmd: ProviderIdentityPatterns.CUSTOMERS_LOOKUP },
+      { keyword, page: Number(page) || 1, limit: Number(limit) || 10 },
     );
   }
 
@@ -184,11 +287,20 @@ export class ProviderContractController {
     @Body() dto: { reason: string; contractId?: string },
   ) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
-    return this.proxy.send(
+    const result = await this.proxy.send(
       this.contractClient, 
       { cmd: ProviderContractPatterns.CUSTOMERS_BLOCK }, 
       { providerId, customerId, reason: dto.reason, blockBy: user.id, contractId: dto.contractId }
     );
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: 'contract-service',
+      action: 'RESTRICT_CUSTOMER',
+      entityType: 'Customer',
+      entityId: customerId,
+      description: `Hạn chế khách hàng: ${dto.reason}`,
+    });
+    return result;
   }
 
   @Get('restrictions')
@@ -204,10 +316,19 @@ export class ProviderContractController {
   @Put('restrictions/:id/lift')
   async liftRestriction(@CurrentUser() user: CurrentUserPayload, @Param('id') restrictionId: string) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
-    return this.proxy.send(
+    const result = await this.proxy.send(
       this.contractClient,
       { cmd: ProviderContractPatterns.RESTRICTIONS_LIFT },
       { providerId, restrictionId },
     );
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: 'contract-service',
+      action: 'UPDATE',
+      entityType: 'Restriction',
+      entityId: restrictionId,
+      description: 'Gỡ bỏ hạn chế khách hàng',
+    });
+    return result;
   }
 }

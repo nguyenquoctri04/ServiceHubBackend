@@ -1,6 +1,14 @@
 import { PrismaClient, AuditAction } from "@prisma/client-audit";
+import { PrismaClient as ContractClient } from "@prisma/client-contract";
+import { PrismaClient as BillingClient } from "@prisma/client-billing";
+import { PrismaClient as CatalogClient } from "@prisma/client-catalog";
+import { PrismaClient as IdentityClient } from "@prisma/client-identity";
 
 const prisma = new PrismaClient();
+const contractPrisma = new ContractClient();
+const billingPrisma = new BillingClient();
+const catalogPrisma = new CatalogClient();
+const identityPrisma = new IdentityClient();
 const now = new Date();
 
 // Cross-service UUID generators (Đồng bộ chuẩn 100% với identity, catalog, contract, billing, notification)
@@ -161,6 +169,38 @@ const auditEvents = [
         oldData: null,
         newData: { channel: "PUSH", deliveryStatus: "DELIVERED" },
     },
+    {
+        action: "UPDATE_CONTRACT" as AuditAction,
+        service: "contract-service",
+        entityType: "Contract",
+        desc: "[security.integrity_tamper_detected.v1] Phát hiện sai lệch SHA-256 PDF và đóng băng hợp đồng khẩn cấp (ADMIN_SECURITY_UNLOCK).",
+        oldData: { isExecutionPaused: false },
+        newData: { isExecutionPaused: true, triggerCode: "TRIG_INTEGRITY_TAMPER", humanGateType: "ADMIN_SECURITY_UNLOCK" },
+    },
+    {
+        action: "OTHER" as AuditAction,
+        service: "contract-service",
+        entityType: "Contract",
+        desc: "[compliance.pii_purged.v1] Hoàn tất ẩn danh hóa CCCD/eKYC sau 12 tháng thanh lý theo NĐ 13/2023/NĐ-CP (đã che PII).",
+        oldData: null,
+        newData: { triggerCode: "TRIG_PII_RETENTION_PURGE", documentNumber: "[REDACTED]", frontImageUrl: "[REDACTED]", purged: true },
+    },
+    {
+        action: "OTHER" as AuditAction,
+        service: "contract-service",
+        entityType: "Contract",
+        desc: "[compliance.pii_purge_blocked.v1] Chặn tác vụ xóa PII tự động do hợp đồng đang chịu LegalHold ACTIVE.",
+        oldData: null,
+        newData: { triggerCode: "TRIG_PII_RETENTION_PURGE", blocked: true, reason: "ACTIVE_LEGAL_HOLD" },
+    },
+    {
+        action: "CREATE_INVOICE" as AuditAction,
+        service: "billing-service",
+        entityType: "Invoice",
+        desc: "[billing.penalty_imposed.v1] Ghi nhận hóa đơn phạt vi phạm hợp đồng B2B tuân thủ trần tối đa 8% theo Đ301 Luật Thương mại.",
+        oldData: null,
+        newData: { invoiceNumber: "INV-PEN-DEMO001", amount: 400000, capPercent: 8 },
+    },
 ];
 
 // Danh sách IP thực tế tại các nhà mạng Việt Nam (Viettel, VNPT, FPT)
@@ -181,10 +221,21 @@ const userAgentPool = [
 async function main() {
     console.log("--> Đang seed Audit Service...");
 
+    const [allContracts, allInvoices, allCases, allRooms, allProperties, allProviders] = await Promise.all([
+        contractPrisma.contract.findMany({ select: { id: true, customerId: true, providerId: true } }),
+        billingPrisma.invoice.findMany({ select: { id: true, customerId: true, providerId: true } }),
+        contractPrisma.violationCase.findMany({ select: { id: true, providerId: true, contract: { select: { customerId: true } } } }),
+        catalogPrisma.room.findMany({ select: { id: true, roomType: { select: { property: { select: { providerId: true } } } } } }),
+        catalogPrisma.property.findMany({ select: { id: true, providerId: true } }),
+        identityPrisma.provider.findMany({ select: { id: true, identityId: true } }),
+    ]);
+    const providerIdentityMap = new Map(allProviders.map((p) => [p.id, p.identityId]));
+
     // 1. CLEAR DỮ LIỆU CŨ
+    await prisma.inboxMessage.deleteMany();
     await prisma.auditLog.deleteMany();
 
-    // 2. TẠO 1,000 NHẬT KÝ KIỂM TOÁN HỆ THỐNG
+    // 2. TẠO 1,000 NHẬT KÝ KIỂM TOÁN HỆ THỐNG (ĐỒNG BỘ CHỦ THỂ & ENTITY THẬT)
     const logInserts = [];
     let logCounter = 1;
 
@@ -192,36 +243,49 @@ async function main() {
         const evtIdx = (i - 1) % auditEvents.length;
         const evt = auditEvents[evtIdx];
 
-        // Phân bổ người thực hiện hành vi:
-        // Admin (userId 1-2): 20%
-        // Providers (userId 201-225): 30%
-        // Customers (userId 101-160): 50%
-        let actorUserId: string;
-        if (i % 5 === 0) {
-            actorUserId = userId((i % 2) + 1); // Admin 1 hoặc 2
-        } else if (i % 3 === 0) {
-            actorUserId = userId(201 + (i % 25)); // Provider 201 -> 225
-        } else {
-            actorUserId = userId(101 + (i % 60)); // Customer 101 -> 160
-        }
-
         // Tạo mốc thời gian trải dài trong 90 ngày qua
         const pastDate = new Date(Date.now() - (i * 3600000 * 2));
 
-        // Ghép entityId thật theo entityType
+        // Ghép entityId thật và actorUserId khớp quyền trên thực thể đó
         let targetEntityId: string | null = null;
-        if (evt.entityType === "CONTRACT") {
-            targetEntityId = `70000000-0000-4000-8000-${String((i % 160) + 1).padStart(12, "0")}`;
-        } else if (evt.entityType === "INVOICE") {
-            targetEntityId = `83000000-0000-4000-8000-${String((i % 200) + 1).padStart(12, "0")}`;
-        } else if (evt.entityType === "PROVIDER") {
-            targetEntityId = `40000000-0000-4000-8000-${String((i % 25) + 1).padStart(12, "0")}`;
-        } else if (evt.entityType === "PROPERTY") {
-            targetEntityId = `67000000-0000-4000-8000-${String((i % 10) + 1).padStart(12, "0")}`;
-        } else if (evt.entityType === "ROOM") {
-            targetEntityId = `6b000000-0000-4000-8000-${String((i % 400) + 1).padStart(12, "0")}`;
-        } else if (evt.entityType === "VIOLATION_CASE") {
-            targetEntityId = `77000000-0000-4000-8000-${String((i % 24) + 1).padStart(12, "0")}`;
+        let actorUserId: string = userId(1);
+
+        if ((evt.entityType === "CONTRACT" || evt.entityType === "Contract") && allContracts.length > 0) {
+            const c = allContracts[(i - 1) % allContracts.length];
+            targetEntityId = c.id;
+            if (evt.action === "OTHER" || i % 5 === 0) actorUserId = userId(1);
+            else if (i % 3 === 0) actorUserId = providerIdentityMap.get(c.providerId) || userId(201);
+            else actorUserId = c.customerId;
+        } else if ((evt.entityType === "INVOICE" || evt.entityType === "Invoice") && allInvoices.length > 0) {
+            const inv = allInvoices[(i - 1) % allInvoices.length];
+            targetEntityId = inv.id;
+            if (i % 5 === 0) actorUserId = userId(1);
+            else if (i % 3 === 0) actorUserId = providerIdentityMap.get(inv.providerId) || userId(201);
+            else actorUserId = inv.customerId || userId(101);
+        } else if (evt.entityType === "PROVIDER" && allProviders.length > 0) {
+            const prov = allProviders[(i - 1) % allProviders.length];
+            targetEntityId = prov.id;
+            actorUserId = evt.action === "APPROVE" ? userId(1) : prov.identityId;
+        } else if (evt.entityType === "PROPERTY" && allProperties.length > 0) {
+            const prop = allProperties[(i - 1) % allProperties.length];
+            targetEntityId = prop.id;
+            actorUserId = providerIdentityMap.get(prop.providerId) || userId(201);
+        } else if (evt.entityType === "ROOM" && allRooms.length > 0) {
+            const rm = allRooms[(i - 1) % allRooms.length];
+            targetEntityId = rm.id;
+            actorUserId = providerIdentityMap.get(rm.roomType?.property?.providerId || "") || userId(201);
+        } else if (evt.entityType === "VIOLATION_CASE" && allCases.length > 0) {
+            const vc = allCases[(i - 1) % allCases.length];
+            targetEntityId = vc.id;
+            if (i % 5 === 0) actorUserId = userId(1);
+            else if (i % 3 === 0) actorUserId = providerIdentityMap.get(vc.providerId) || userId(201);
+            else actorUserId = vc.contract.customerId;
+        } else if (i % 5 === 0) {
+            actorUserId = userId((i % 2) + 1);
+        } else if (i % 3 === 0) {
+            actorUserId = userId(201 + (i % 25));
+        } else {
+            actorUserId = userId(101 + (i % 60));
         }
 
         const ip = vnIpPool[i % vnIpPool.length];
@@ -251,8 +315,21 @@ async function main() {
         });
     }
 
+    await prisma.inboxMessage.create({
+        data: {
+            consumerName: "audit-event-consumer:security.integrity_tamper_detected.v1",
+            eventId: "90000000-0000-4000-8000-000000000401",
+            eventType: "security.integrity_tamper_detected.v1",
+            producer: "contract-service",
+            orderingKey: "70000000-0000-4000-8000-000000000181",
+            status: "PROCESSED",
+            receivedAt: new Date(now.getTime() - 7200000),
+            processedAt: new Date(now.getTime() - 7190000),
+        },
+    });
+
     console.log(`✅ Seed Audit Service thành công:`);
-    console.log(`   - ${logInserts.length} Bản ghi nhật ký kiểm toán (Đầy đủ hành động: Đăng nhập, Duyệt hồ sơ, Ký số GPG, Hóa đơn, Vi phạm, Khiếu nại, Khóa quyền).`);
+    console.log(`   - ${logInserts.length} Bản ghi nhật ký kiểm toán (đầy đủ luồng nghiệp vụ, bảo mật tamper, NĐ 13/2023 & cảnh báo trần phạt).`);
 }
 
 main()
@@ -260,4 +337,12 @@ main()
         console.error("❌ Lỗi seed Audit Service:", e);
         process.exit(1);
     })
-    .finally(() => prisma.$disconnect());
+    .finally(async () => {
+        await Promise.all([
+            prisma.$disconnect(),
+            contractPrisma.$disconnect(),
+            billingPrisma.$disconnect(),
+            catalogPrisma.$disconnect(),
+            identityPrisma.$disconnect(),
+        ]);
+    });

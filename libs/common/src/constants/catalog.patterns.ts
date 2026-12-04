@@ -4,6 +4,7 @@ export const CatalogPatterns = {
     PROPERTY_UPDATE: 'catalog.property.update',
     PROPERTY_DELETE: 'catalog.property.delete',
     PROPERTIES_FIND_BY_PROVIDER: 'catalog.properties.findByProvider',
+    PROPERTIES_SEARCH_FOR_PROVIDER: 'catalog.properties.searchForProvider',
 
     BLOCK_CREATE: 'catalog.block.create',
     BLOCK_UPDATE: 'catalog.block.update',
@@ -17,6 +18,7 @@ export const CatalogPatterns = {
 
     ROOMS_FIND_BY_FLOOR: 'catalog.rooms.findByFloor',
     ROOMS_FIND_BY_PROVIDER: 'catalog.rooms.findByProvider',
+    ROOMS_SEARCH_FOR_PROVIDER: 'catalog.rooms.searchForProvider',
     ROOMS_FIND_BY_PROPERTY: 'catalog.rooms.findByProperty',
     ROOM_CREATE: 'catalog.room.create',
     ROOM_UPDATE: 'catalog.room.update',

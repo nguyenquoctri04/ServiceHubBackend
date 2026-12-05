@@ -27,5 +27,6 @@ export class ProviderBillingPatterns {
   public static readonly REVENUE_SUMMARY = 'billing.revenue.summary';
   public static readonly REVENUE_TRANSACTIONS = 'billing.revenue.transactions';
   public static readonly METERS_DASHBOARD_STATS = 'billing.meters.dashboardStats';
+  public static readonly CONTRACT_BILLING_SUMMARY = 'billing.contract.summary';
 
 }

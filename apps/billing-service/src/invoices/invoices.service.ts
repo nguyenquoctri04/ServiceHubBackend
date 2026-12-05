@@ -810,4 +810,78 @@ export class InvoicesService {
     }
   }
 
+  /**
+   * Read-only billing summary for a contract (used by AI Dispute Copilot tool get_contract_billing_summary).
+   */
+  async getContractBillingSummary(contractId: string, providerId?: string) {
+    if (!contractId) {
+      return {
+        contractId: null,
+        totalInvoices: 0,
+        paidCount: 0,
+        unpaidCount: 0,
+        overdueCount: 0,
+        totalPaidAmount: 0,
+        totalUnpaidAmount: 0,
+        totalOverdueAmount: 0,
+        recentInvoices: [],
+      };
+    }
+
+    const invoices = await this.prisma.invoice.findMany({
+      where: {
+        contractId,
+        ...(providerId ? { providerId } : {}),
+      },
+      select: {
+        id: true,
+        invoiceNumber: true,
+        total: true,
+        status: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 20,
+    });
+
+    let paidCount = 0;
+    let unpaidCount = 0;
+    let overdueCount = 0;
+    let totalPaidAmount = 0;
+    let totalUnpaidAmount = 0;
+    let totalOverdueAmount = 0;
+
+    for (const inv of invoices) {
+      const amount = Number(inv.total || 0);
+      if (inv.status === 'PAID') {
+        paidCount++;
+        totalPaidAmount += amount;
+      } else if (inv.status === 'OVERDUE') {
+        overdueCount++;
+        totalOverdueAmount += amount;
+      } else if (inv.status === 'UNPAID' || inv.status === 'PENDING') {
+        unpaidCount++;
+        totalUnpaidAmount += amount;
+      }
+    }
+
+    return {
+      contractId,
+      totalInvoices: invoices.length,
+      paidCount,
+      unpaidCount,
+      overdueCount,
+      totalPaidAmount,
+      totalUnpaidAmount,
+      totalOverdueAmount,
+      recentInvoices: invoices.slice(0, 10).map((inv) => ({
+        invoiceNumber: inv.invoiceNumber,
+        status: inv.status,
+        total: Number(inv.total || 0),
+        createdAt: inv.createdAt,
+      })),
+    };
+  }
+
 }

@@ -4,6 +4,7 @@ import * as amqplib from 'amqplib';
 import { SERVICE_IDENTITY } from '../security/secure-rpc.service';
 import { ServiceIdentity } from '../security/hmac.type';
 import {
+  AiDisputeEventPatterns,
   BillingEventPatterns,
   ComplianceEventPatterns,
   ContractEventPatterns,
@@ -65,6 +66,7 @@ export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
     DisputeEventPatterns.RESOLVED,
     ViolationEventPatterns.CASE_CREATED,
     ViolationEventPatterns.APPEAL_RESOLVED,
+    AiDisputeEventPatterns.REQUESTED,
   ],
 
   // notification_queue chỉ bind tường minh các event mà NotificationEventsController / ConversationsController xử lý

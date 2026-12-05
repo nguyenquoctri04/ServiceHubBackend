@@ -21,6 +21,7 @@ import { MediaModule } from "./media/media.module";
 import { GatewayNotificationsModule } from "./notifications/notifications.module";
 import { AdminModule } from "./admin/admin.module";
 import { SharedModule } from "./shared/shared.module";
+import { DisputeAiModule } from "./violations/dispute-ai.module";
 import { HealthController } from "./health.controller";
 
 const microserviceQueueMap: Record<string, string> = {
@@ -64,6 +65,7 @@ const clientProviders: ClientsModuleAsyncOptions = Object.entries(microserviceQu
     AdminModule,
     MediaModule,
     GatewayNotificationsModule,
+    DisputeAiModule,
   ],
   controllers: [HealthController],
   providers: [

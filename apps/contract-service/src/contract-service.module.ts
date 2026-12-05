@@ -4,6 +4,7 @@ import { PrismaModule } from "./prisma/prisma.module";
 import { ContractsModule } from "./contracts/contracts.module";
 import { ViolationsModule } from "./violations/violations.module";
 import { TriggersModule } from "./triggers/triggers.module";
+import { AiDisputeModule } from "./ai-dispute/ai-dispute.module";
 import { CommonModule, ReliabilityModule } from "@app/common";
 
 @Module({
@@ -18,6 +19,7 @@ import { CommonModule, ReliabilityModule } from "@app/common";
     ContractsModule,
     ViolationsModule,
     TriggersModule,
+    AiDisputeModule,
   ],
   controllers: [],
   providers: [],

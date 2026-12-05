@@ -77,6 +77,10 @@ export class NotificationPatterns {
     "notifications.conversations.unread-count";
   public static readonly DELETE_CONVERSATION =
     "notifications.conversations.delete";
+  public static readonly GET_DISPUTE_MESSAGES_INTERNAL =
+    "notifications.conversations.get-dispute-messages-internal";
+  public static readonly EMIT_DISPUTE_DOSSIER_READY =
+    "notifications.emitDisputeDossierReady";
 }
 
 export class IdentityNotificationPatterns {

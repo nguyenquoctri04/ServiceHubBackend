@@ -73,6 +73,20 @@ export class NotificationsGateway
       .emit("contract.signature-status.changed.v1", payload);
   }
 
+  emitDisputeDossierReady(
+    userId: string,
+    payload: {
+      eventId: string;
+      caseId: string;
+      status: string;
+      updatedAt: string;
+    },
+  ) {
+    this.server
+      .to(this.getUserRoom(userId))
+      .emit("DISPUTE_DOSSIER_READY", payload);
+  }
+
   emitChatMessage(userId: string, message: unknown) {
     this.server.to(this.getUserRoom(userId)).emit('chat:message', message);
   }

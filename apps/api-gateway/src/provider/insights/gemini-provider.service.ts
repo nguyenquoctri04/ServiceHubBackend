@@ -1,7 +1,8 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import axios, { AxiosInstance } from 'axios';
+import { AxiosInstance } from 'axios';
 import Redis from 'ioredis';
+import { AiCallPriority, GeminiSharedClientService } from '@app/common';
 import {
   ProviderInsight,
   ProviderInsightSchema,
@@ -14,166 +15,62 @@ export interface ModelCallResult {
   latencyMs: number;
 }
 
-const GLOBAL_ACQUIRE_LUA_SCRIPT = `
-local semKey = KEYS[1]
-local bucketKey = KEYS[2]
-local now = tonumber(ARGV[1])
-local windowMs = tonumber(ARGV[2])
-local maxConcurrent = tonumber(ARGV[3])
-local maxRpm = tonumber(ARGV[4])
-local semTtlSec = tonumber(ARGV[5])
-local member = ARGV[6]
-
-local currentSlots = tonumber(redis.call('GET', semKey) or '0')
-if currentSlots >= maxConcurrent then
-  return 0
-end
-
-redis.call('ZREMRANGEBYSCORE', bucketKey, 0, now - windowMs)
-local count = redis.call('ZCARD', bucketKey)
-if count >= maxRpm then
-  return 0
-end
-
-local nextSlots = redis.call('INCR', semKey)
-redis.call('EXPIRE', semKey, semTtlSec)
-redis.call('ZADD', bucketKey, now, member)
-redis.call('EXPIRE', bucketKey, 120)
-return 1
-`;
-
 @Injectable()
 export class GeminiProviderService implements OnModuleDestroy {
   private readonly logger = new Logger(GeminiProviderService.name);
-  private readonly apiKey: string;
-  private readonly primaryModel: string;
-  private readonly failoverModel: string;
-  private readonly baseUrl: string;
-  private readonly httpClient: AxiosInstance;
-  private redisClient: Redis | null = null;
+  private readonly sharedClient: GeminiSharedClientService;
+  private readonly ownsSharedClient: boolean;
 
-  // In-memory fallback concurrency & rate limiting
-  private inMemoryActiveCalls = 0;
-  private inMemoryTokenTimestamps: number[] = [];
-
-  // Circuit breaker state
-  private circuitState: 'CLOSED' | 'OPEN' | 'HALF_OPEN' = 'CLOSED';
-  private consecutiveFailures = 0;
-  private lastFailureTime = 0;
-  private readonly circuitResetTimeoutMs = 60000; // 60s
-  private readonly maxConsecutiveFailures = 3;
-  private isDestroyed = false;
-
-  constructor(private readonly configService: ConfigService) {
-    this.apiKey = this.configService.get<string>('GEMINI_API_KEY') || process.env.GEMINI_API_KEY || '';
-    this.primaryModel =
-      this.configService.get<string>('GEMINI_PRIMARY_MODEL') || 'gemini-flash-lite-latest';
-    this.failoverModel =
-      this.configService.get<string>('GEMINI_FAILOVER_MODEL') || 'gemini-3.1-flash-lite';
-    this.baseUrl =
-      this.configService.get<string>('GEMINI_API_URL') ||
-      'https://generativelanguage.googleapis.com/v1beta/models';
-
-    this.httpClient = axios.create({
-      timeout: 8000, // 8s timeout
-    });
-
-    const redisUrl =
-      this.configService.get<string>('REDIS_CACHE_URL') ||
-      process.env.REDIS_CACHE_URL ||
-      'redis://localhost:6379';
-
-    try {
-      this.redisClient = new Redis(redisUrl, {
-        lazyConnect: true,
-        maxRetriesPerRequest: 1,
-        connectTimeout: 2000,
-        retryStrategy: (times: number) => (this.isDestroyed ? null : Math.min(times * 2000, 30000)),
-      });
-      this.redisClient.on('error', () => {
-        // Prevent unhandled error event; retryStrategy handles reconnects automatically
-      });
-      this.redisClient.connect().catch(() => {
-        this.logger.warn(
-          'Redis initial connect failed; using in-memory semaphore & rate limiter fallback until Redis recovers.',
-        );
-      });
-    } catch {
-      this.redisClient = null;
+  constructor(
+    private readonly configService: ConfigService,
+    @Optional() sharedClient?: GeminiSharedClientService,
+  ) {
+    if (sharedClient) {
+      this.sharedClient = sharedClient;
+      this.ownsSharedClient = false;
+    } else {
+      this.sharedClient = new GeminiSharedClientService(configService);
+      this.ownsSharedClient = true;
     }
+  }
+
+  private get apiKey(): string {
+    return this.sharedClient.apiKey;
+  }
+
+  private get primaryModel(): string {
+    return this.sharedClient.primaryModel;
+  }
+
+  private get failoverModel(): string {
+    return this.sharedClient.failoverModel;
+  }
+
+  private get baseUrl(): string {
+    return this.sharedClient.baseUrl;
+  }
+
+  private get httpClient(): AxiosInstance {
+    return (this.sharedClient as any).httpClient;
+  }
+
+  get redisClient(): Redis | null {
+    return this.sharedClient.redisClient;
+  }
+
+  set redisClient(client: Redis | null) {
+    this.sharedClient.redisClient = client;
   }
 
   /**
    * Acquire semaphore slot (max 2 concurrent requests) and token bucket slot (max 10 RPM)
    */
-  async acquireRateLimitSlot(): Promise<boolean> {
-    const now = Date.now();
-
-    // Check circuit breaker
-    if (this.circuitState === 'OPEN') {
-      if (now - this.lastFailureTime > this.circuitResetTimeoutMs) {
-        this.circuitState = 'HALF_OPEN';
-        this.logger.log('Circuit breaker entered HALF_OPEN state.');
-      } else {
-        this.logger.warn('Circuit breaker is OPEN. Skipping LLM call.');
-        return false;
-      }
-    }
-
-    if (this.redisClient && this.redisClient.status === 'ready') {
-      try {
-        const semaphoreKey = 'sh:ai:semaphore:slots';
-        const bucketKey = 'sh:ai:ratelimit:bucket';
-        const allowed = await this.redisClient.eval(
-          GLOBAL_ACQUIRE_LUA_SCRIPT,
-          2,
-          semaphoreKey,
-          bucketKey,
-          String(now),
-          '60000',
-          '2',
-          '10',
-          '30',
-          `${now}-${Math.random()}`,
-        );
-        return Number(allowed) === 1;
-      } catch (err: any) {
-        this.logger.warn(`Redis rate limit check failed, falling back to in-memory: ${err?.message || err}`);
-      }
-    }
-
-    // In-memory fallback
-    if (this.inMemoryActiveCalls >= 2) {
-      return false;
-    }
-
-    const minuteAgo = now - 60000;
-    this.inMemoryTokenTimestamps = this.inMemoryTokenTimestamps.filter((t) => t > minuteAgo);
-    if (this.inMemoryTokenTimestamps.length >= 10) {
-      return false;
-    }
-
-    this.inMemoryActiveCalls++;
-    this.inMemoryTokenTimestamps.push(now);
-    return true;
+  async acquireRateLimitSlot(priority: AiCallPriority = 'ADMIN'): Promise<boolean> {
+    return this.sharedClient.acquireRateLimitSlot(priority);
   }
 
   async releaseRateLimitSlot(): Promise<void> {
-    if (this.redisClient && this.redisClient.status === 'ready') {
-      try {
-        const semaphoreKey = 'sh:ai:semaphore:slots';
-        const val = await this.redisClient.decr(semaphoreKey);
-        if (val < 0) {
-          await this.redisClient.set(semaphoreKey, 0);
-        }
-        return;
-      } catch (err: any) {
-        this.logger.warn(`Redis release slot failed: ${err?.message || err}`);
-      }
-    }
-    if (this.inMemoryActiveCalls > 0) {
-      this.inMemoryActiveCalls--;
-    }
+    return this.sharedClient.releaseRateLimitSlot();
   }
 
   /**
@@ -181,18 +78,7 @@ export class GeminiProviderService implements OnModuleDestroy {
    * into the rate limit token bucket so Google's RPM limit is accurately mirrored.
    */
   async recordAdditionalRpmCall(): Promise<void> {
-    const now = Date.now();
-    if (this.redisClient && this.redisClient.status === 'ready') {
-      try {
-        const bucketKey = 'sh:ai:ratelimit:bucket';
-        await this.redisClient.zadd(bucketKey, now, `${now}-${Math.random()}`);
-        await this.redisClient.expire(bucketKey, 120);
-      } catch (err: any) {
-        this.logger.warn(`Redis record additional RPM call failed: ${err.message}`);
-      }
-    } else {
-      this.inMemoryTokenTimestamps.push(now);
-    }
+    return this.sharedClient.recordAdditionalRpmCall();
   }
 
   /**
@@ -600,33 +486,16 @@ ${JSON.stringify(snapshot, null, 2)}
   }
 
   recordSuccess(): void {
-    this.consecutiveFailures = 0;
-    this.circuitState = 'CLOSED';
+    this.sharedClient.recordSuccess();
   }
 
   recordFailure(): void {
-    this.consecutiveFailures++;
-    this.lastFailureTime = Date.now();
-    if (this.consecutiveFailures >= this.maxConsecutiveFailures || this.circuitState === 'HALF_OPEN') {
-      this.circuitState = 'OPEN';
-      this.logger.error(
-        `Circuit breaker flipped to OPEN (failures: ${this.consecutiveFailures}).`,
-      );
-    }
+    this.sharedClient.recordFailure();
   }
 
   async onModuleDestroy() {
-    this.isDestroyed = true;
-    if (this.redisClient) {
-      try {
-        if (this.redisClient.status === 'ready') {
-          await this.redisClient.quit();
-        } else {
-          this.redisClient.disconnect(false);
-        }
-      } catch {
-        this.redisClient.disconnect(false);
-      }
+    if (this.ownsSharedClient) {
+      await this.sharedClient.onModuleDestroy();
     }
   }
 }

@@ -83,6 +83,10 @@ export class TriggerEventPatterns {
   public static readonly AWAITING_APPROVAL = 'trigger.awaiting_approval.v1';
 }
 
+export class AiDisputeEventPatterns {
+  public static readonly REQUESTED = 'ai.dispute.requested.v1';
+}
+
 const CONTRACT_SOURCES = ['contract-service', 'servicehub.contract', 'servicehub.internal'];
 const BILLING_SOURCES = ['billing-service', 'servicehub.billing', 'servicehub.internal'];
 const CATALOG_SOURCES = ['catalog-service', 'servicehub.catalog', 'servicehub.internal'];
@@ -157,6 +161,7 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [SecurityEventPatterns.INTEGRITY_TAMPER_DETECTED]: CONTRACT_SOURCES,
   [TriggerEventPatterns.EXECUTED_SAFE]: CONTRACT_SOURCES,
   [TriggerEventPatterns.AWAITING_APPROVAL]: CONTRACT_SOURCES,
+  [AiDisputeEventPatterns.REQUESTED]: CONTRACT_SOURCES,
 };
 
 export function isAllowedEventSource(eventType: string, source?: string): boolean {

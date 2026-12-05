@@ -8,6 +8,7 @@ import { RedisService } from "./utils/redis.service";
 import { HmacGuard } from "./guards/hmac.guard";
 import { RabbitMqTopologyService } from "./rabbitmq/rabbitmq-topology.service";
 import { RabbitMqEventBusService } from "./rabbitmq/rabbitmq-event-bus.service";
+import { GeminiSharedClientService } from "./ai/gemini-shared-client.service";
 
 import {
     SecureRpcService,
@@ -56,6 +57,7 @@ export class CommonModule {
                 SecureRpcService,
                 RabbitMqTopologyService,
                 RabbitMqEventBusService,
+                GeminiSharedClientService,
             ],
 
             exports: [
@@ -67,6 +69,7 @@ export class CommonModule {
                 ReplayProtectionService,
                 RabbitMqTopologyService,
                 RabbitMqEventBusService,
+                GeminiSharedClientService,
             ],
         };
     }

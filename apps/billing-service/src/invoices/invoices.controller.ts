@@ -83,6 +83,13 @@ export class InvoicesController {
     return this.service.remindInvoice(payload.providerId, payload.invoiceId);
   }
 
+  @MessagePattern({ cmd: ProviderBillingPatterns.CONTRACT_BILLING_SUMMARY })
+  async getContractBillingSummary(
+    @Payload() payload: { contractId: string; providerId?: string },
+  ) {
+    return this.service.getContractBillingSummary(payload.contractId, payload.providerId);
+  }
+
   // ── Saga Event Consumers ───────────────────────────────────────────────────
 
   @EventPattern(ContractEventPatterns.CANCELLED)

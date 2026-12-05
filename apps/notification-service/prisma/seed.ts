@@ -538,13 +538,26 @@ async function main() {
         }
     }
 
-    // Gắn thêm tối đa 2 hội thoại tranh chấp (DISPUTE) tương ứng ViolationCase có appeal APPROVED
+    // Gắn hội thoại tranh chấp (DISPUTE) cho các ViolationCase trọng tâm của AI Dispute Copilot:
+    // - Case 31 (7700...0031): B2B REPORTED + APPROVED appeal, 35 tin nhắn (test get_older_dispute_messages), PII VN, ảnh/video Cloudinary, nhắc Điều 10 & Phụ lục A & công nợ
+    // - Case 34 (7700...0034): REPORTED + APPROVED appeal (hợp đồng thiếu đơn giá -> maxPenaltyCap = null)
+    // - Case 35 (7700...0035): REPORTED + APPROVED appeal (đã có sẵn READY_FOR_REVIEW Dossier)
+    // - Case 37 (7700...0037): RESOLVED + APPROVED appeal (đã chốt HUMAN_ACCEPTED)
+    // Lưu ý: KHÔNG tạo Conversation cho Case 33 (7700...0033) để test nhánh fallback khi chưa có Conversation.
+    const parsedCloudFromUrl = (process.env.CLOUDINARY_URL || "").match(/@([a-zA-Z0-9_-]+)(?:\/|$)/)?.[1];
+    const cloudName = process.env.CLOUDINARY_CLOUD_NAME || parsedCloudFromUrl || "servicehub-demo";
+    const aiPriorityCaseIds = new Set([
+        "77000000-0000-4000-8000-000000000031",
+        "77000000-0000-4000-8000-000000000034",
+        "77000000-0000-4000-8000-000000000035",
+        "77000000-0000-4000-8000-000000000037",
+    ]);
     const approvedCases = allCases.filter((vc) => vc.appeals.length > 0);
-    const activeDisputeCase = approvedCases.find((vc) => vc.status === "REPORTED");
-    const resolvedDisputeCase = approvedCases.find((vc) => vc.status === "RESOLVED");
-    const disputeTargets = [activeDisputeCase, resolvedDisputeCase].filter(
-        (vc): vc is NonNullable<typeof vc> => Boolean(vc),
-    );
+    const priorityTargets = approvedCases.filter((vc) => aiPriorityCaseIds.has(vc.id));
+    const fallbackDisputeTargets = approvedCases
+        .filter((vc) => !aiPriorityCaseIds.has(vc.id))
+        .slice(0, 2);
+    const disputeTargets = [...priorityTargets, ...fallbackDisputeTargets];
     if (disputeTargets.length === 0 && allCases.length > 0) {
         disputeTargets.push(allCases[0]);
     }
@@ -557,7 +570,8 @@ async function main() {
         const cId = conversationId(convSeq++);
         const isClosed = vc.status === "RESOLVED" || vc.status === "CANCELLED";
         const disputeStatus = isClosed ? ConversationStatus.RESOLVED : ConversationStatus.ACTIVE;
-        const tStart = new Date(now.getTime() - 4 * 3600000);
+        const isCase31 = vc.id === "77000000-0000-4000-8000-000000000031";
+        const tStart = new Date(now.getTime() - (isCase31 ? 48 : 4) * 3600000);
         const tLast = new Date(now.getTime() - 45 * 60000);
 
         const memberMap = new Map<string, ConversationMemberRole>([
@@ -571,7 +585,13 @@ async function main() {
                 id: cId,
                 type: ConversationType.DISPUTE,
                 status: disputeStatus,
-                title: "Nhóm xử lý tranh chấp vi phạm",
+                title: isCase31
+                    ? "Tranh chấp SLA 2h & công nợ B2B (Case #31)"
+                    : vc.id === "77000000-0000-4000-8000-000000000035"
+                      ? "Tranh chấp SLA & sơn tường (Case #35 - Ready AI)"
+                      : vc.id === "77000000-0000-4000-8000-000000000034"
+                        ? "Tranh chấp hợp đồng khung chưa đơn giá (Case #34)"
+                        : "Nhóm xử lý tranh chấp vi phạm",
                 violationCaseId: vc.id,
                 createdByUserId: adminUser,
                 createdAt: tStart,
@@ -588,28 +608,117 @@ async function main() {
         });
         seededConversationsCount++;
 
-        const disputeMessages = [
-            {
-                senderId: adminUser,
-                body: "Khách hàng và Nhà cung cấp đã tham gia vào cuộc trò chuyện tranh chấp.",
-                isSystem: true,
-                createdAt: tStart,
-            },
-            {
-                senderId: vc.reportedBy === custUid ? custUid : provUid,
-                body: "Đề nghị Admin xem xét lại biên bản sự việc và chứng cứ đã đính kèm trong hồ sơ vi phạm.",
-                isSystem: false,
-                createdAt: new Date(now.getTime() - 2 * 3600000),
-            },
-            {
-                senderId: adminUser,
-                body: isClosed
-                    ? "Admin đã ghi nhận giải trình của hai bên và chốt phương án xử lý tranh chấp."
-                    : "Admin đã mở phiên đối chất. Hai bên vui lòng cung cấp thêm chứng cứ tại đây trước khi chốt quyết định.",
-                isSystem: false,
-                createdAt: tLast,
-            },
-        ];
+        const disputeMessages: Array<{
+            senderId: string;
+            body: string;
+            isSystem: boolean;
+            createdAt: Date;
+            attachments?: Array<{ type: ChatAttachmentType; url: string }>;
+        }> = isCase31
+            ? [
+                  {
+                      senderId: adminUser,
+                      body: "Hệ thống đã mở phòng hòa giải tranh chấp 3 bên cho hồ sơ B2B HD-AI-B2B-0202.",
+                      isSystem: true,
+                      createdAt: new Date(now.getTime() - 48 * 3600000),
+                  },
+                  {
+                      senderId: custUid,
+                      body: "Tôi là Nguyễn Văn An (nguyen van an, CCCD 079095012345, SĐT 0903123456). Tôi đã báo sự cố rò rỉ nước từ 08:00 sáng nhưng đến 13:30 kỹ thuật mới có mặt.",
+                      isSystem: false,
+                      createdAt: new Date(now.getTime() - 46 * 3600000),
+                      attachments: [
+                          {
+                              type: ChatAttachmentType.IMAGE,
+                              url: `https://res.cloudinary.com/${cloudName}/image/upload/v1700000011/chat-31-old-1.jpg`,
+                          },
+                      ],
+                  },
+                  {
+                      senderId: provUid,
+                      body: "Phía Quản lý Vinhomes Central Park (SĐT 0918000001, STK: 190012345678) tiếp nhận phản ánh nhưng thời điểm đó hệ thống điện nước tầng 4 đang bảo trì chung.",
+                      isSystem: false,
+                      createdAt: new Date(now.getTime() - 44 * 3600000),
+                  },
+                  {
+                      senderId: custUid,
+                      body: "Đề nghị Admin kiểm tra lại các điều khoản phạt và mức bồi thường trong Điều 10 và Phụ lục A của hợp đồng.",
+                      isSystem: false,
+                      createdAt: new Date(now.getTime() - 42 * 3600000),
+                  },
+                  {
+                      senderId: provUid,
+                      body: "Ngoài ra phía khách thuê còn 01 hóa đơn quá hạn INV-AI-B2B-OVERDUE-202 chưa thanh toán trên hệ thống Billing.",
+                      isSystem: false,
+                      createdAt: new Date(now.getTime() - 40 * 3600000),
+                  },
+                  ...Array.from({ length: 28 }, (_, idx) => ({
+                      senderId: idx % 2 === 0 ? custUid : provUid,
+                      body:
+                          idx === 27
+                              ? "Hai bên thống nhất gửi đầy đủ ảnh hiện trường và nhờ Admin đối chiếu Điều 5 Khoản 2, Điều 10, Phụ lục A cùng công nợ hóa đơn quá hạn."
+                              : `Trao đổi bổ sung lần ${idx + 1}: hai bên đang rà soát biên bản kiểm tra hiện trường và thời gian xử lý sự cố phòng 402.`,
+                      isSystem: false,
+                      createdAt: new Date(now.getTime() - (38 - idx) * 3600000),
+                      ...(idx === 25
+                          ? {
+                                attachments: [
+                                    {
+                                        type: ChatAttachmentType.IMAGE,
+                                        url: `https://res.cloudinary.com/${cloudName}/image/upload/v1700000012/chat-31-new-2.jpg`,
+                                    },
+                                    {
+                                        type: ChatAttachmentType.VIDEO,
+                                        url: `https://res.cloudinary.com/${cloudName}/video/upload/v1700000013/chat-31-video.mp4`,
+                                    },
+                                ],
+                            }
+                          : idx === 26
+                            ? {
+                                  attachments: [
+                                      {
+                                          type: ChatAttachmentType.IMAGE,
+                                          url: `https://res.cloudinary.com/${cloudName}/image/upload/v1700000014/chat-31-new-3.jpg`,
+                                      },
+                                  ],
+                              }
+                            : {}),
+                  })),
+                  {
+                      senderId: custUid,
+                      body: "Khách hàng yêu cầu phạt/bồi thường 2.000.000 VNĐ cho thời gian chậm trễ 3.5 giờ theo Điều 5 Khoản 2.",
+                      isSystem: false,
+                      createdAt: new Date(now.getTime() - 2 * 3600000),
+                  },
+                  {
+                      senderId: adminUser,
+                      body: "Admin đã ghi nhận đầy đủ chứng cứ của hai bên và chuẩn bị chạy phân tích AI hỗ trợ thẩm định.",
+                      isSystem: false,
+                      createdAt: tLast,
+                  },
+              ]
+            : [
+                  {
+                      senderId: adminUser,
+                      body: "Khách hàng và Nhà cung cấp đã tham gia vào cuộc trò chuyện tranh chấp.",
+                      isSystem: true,
+                      createdAt: tStart,
+                  },
+                  {
+                      senderId: vc.reportedBy === custUid ? custUid : provUid,
+                      body: "Đề nghị Admin xem xét lại biên bản sự việc và chứng cứ đã đính kèm trong hồ sơ vi phạm.",
+                      isSystem: false,
+                      createdAt: new Date(now.getTime() - 2 * 3600000),
+                  },
+                  {
+                      senderId: adminUser,
+                      body: isClosed
+                          ? "Admin đã ghi nhận giải trình của hai bên và chốt phương án xử lý tranh chấp."
+                          : "Admin đã mở phiên đối chất. Hai bên vui lòng cung cấp thêm chứng cứ tại đây trước khi chốt quyết định.",
+                      isSystem: false,
+                      createdAt: tLast,
+                  },
+              ];
 
         for (const msg of disputeMessages) {
             await prisma.chatMessage.create({
@@ -620,6 +729,18 @@ async function main() {
                     body: msg.body,
                     isSystem: msg.isSystem,
                     createdAt: msg.createdAt,
+                    ...(msg.attachments?.length
+                        ? {
+                              attachments: {
+                                  create: msg.attachments.map((att) => ({
+                                      id: chatAttachmentId(attSeq++),
+                                      type: att.type,
+                                      url: att.url,
+                                      createdAt: msg.createdAt,
+                                  })),
+                              },
+                          }
+                        : {}),
                 },
             });
             seededMessagesCount++;

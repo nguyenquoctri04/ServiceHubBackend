@@ -891,6 +891,12 @@ async function main() {
         { id: "83000000-0000-4000-8000-000000000992", num: "INV-SAGA-CANCEL-002", cId: "70000000-0000-4000-8000-000000000992", custId: userId(102), provId: providerId(1), spId: servicePriceId(1), total: 16000000, status: "UNPAID" as InvoiceStatus },
         { id: "83000000-0000-4000-8000-000000000995", num: "INV-SAGA-FAIL-SIGN-005", cId: "70000000-0000-4000-8000-000000000995", custId: userId(103), provId: providerId(1), spId: servicePriceId(1), total: 16000000, status: "UNPAID" as InvoiceStatus },
         { id: "83000000-0000-4000-8000-000000000996", num: "INV-PEN-DEMO001", cId: contractId(6), custId: userId(106), provId: providerId(1), spId: servicePriceId(1), total: 400000, status: "UNPAID" as InvoiceStatus },
+        // Hóa đơn cho bộ test AI Dispute (HD-AI-LONG-0201 & HD-AI-B2B-0202) để test tool get_contract_billing_summary
+        { id: "83000000-0000-4000-8000-000000009501", num: "INV-AI-B2B-PAID-202", cId: contractId(202), custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 10000000, status: "PAID" as InvoiceStatus },
+        { id: "83000000-0000-4000-8000-000000009502", num: "INV-AI-B2B-OVERDUE-202", cId: contractId(202), custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 10000000, status: "OVERDUE" as InvoiceStatus },
+        { id: "83000000-0000-4000-8000-000000009503", num: "INV-AI-B2B-UNPAID-202", cId: contractId(202), custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 2500000, status: "UNPAID" as InvoiceStatus },
+        { id: "83000000-0000-4000-8000-000000009504", num: "INV-AI-LONG-PAID-201", cId: contractId(201), custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 12000000, status: "PAID" as InvoiceStatus },
+        { id: "83000000-0000-4000-8000-000000009505", num: "INV-AI-LONG-OVERDUE-201", cId: contractId(201), custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 12000000, status: "OVERDUE" as InvoiceStatus },
     ];
     const sagaInvoiceInserts: any[] = [];
     const sagaInvoiceItemInserts: any[] = [];

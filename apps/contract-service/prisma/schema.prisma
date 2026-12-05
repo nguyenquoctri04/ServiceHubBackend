@@ -488,6 +488,7 @@ enum ContractStatus {
   TERMINATED
   CANCELLED
   PENDING_PAYMENT
+  WAIT
 }
 
 enum ContractTemplateStatus {

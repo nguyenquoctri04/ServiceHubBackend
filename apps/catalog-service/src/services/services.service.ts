@@ -5,7 +5,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { LocationService } from '../location/location.service';
 import { CreateServiceDto } from './dto/create-service.dto';
 import { UpdateServiceDto } from './dto/update-service.dto';
-import { Prisma } from '@prisma/client-catalog';
+import { Prisma, ServiceStatus } from '@prisma/client-catalog';
+import { Cron } from '@nestjs/schedule';
 
 import { ServiceQueryDto } from './dto/service-query.dto';
 
@@ -67,8 +68,94 @@ export class ServicesService {
       }
     }
 
-    // 3. Save to Database (Prisma Transaction)
-    return this.executeCreateServiceTransaction(providerId, dto, finalAddress, finalLat, finalLng);
+    // Chỉ lưu dịch vụ sau khi mô hình phân loại nội dung thành công.
+    const status = await this.detectToxicity([dto.name, dto.description].filter(Boolean).join('\n'))
+      ?? ServiceStatus.PENDING;
+
+    // 4. Save to Database (Prisma Transaction)
+    return this.executeCreateServiceTransaction(
+      providerId,
+      dto,
+      finalAddress,
+      finalLat,
+      finalLng,
+      status,
+    );
+  }
+
+  private async detectToxicity(text: string): Promise<ServiceStatus | null> {
+    const baseUrl = this.configService.get<string>('TOXIC_DETECTION_URL')?.trim();
+    if (!baseUrl) {
+      this.logger.warn('TOXIC_DETECTION_URL is not configured; service will remain pending');
+      return null;
+    }
+
+    try {
+      const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/predict`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+        signal: AbortSignal.timeout(10_000),
+      });
+
+      if (!response.ok) {
+        this.logger.warn(`Toxic detection returned HTTP ${response.status}`);
+        return null;
+      }
+
+      const result: unknown = await response.json();
+      if (
+        !result ||
+        typeof result !== 'object' ||
+        !('success' in result) ||
+        result.success !== true ||
+        !('result' in result) ||
+        !result.result ||
+        typeof result.result !== 'object' ||
+        !('pred' in result.result) ||
+        (result.result.pred !== 0 && result.result.pred !== 1)
+      ) {
+        this.logger.warn('Toxic detection returned an invalid response');
+        return null;
+      }
+
+      return result.result.pred === 0 ? ServiceStatus.ACTIVE : ServiceStatus.REJECT;
+    } catch (error) {
+      this.logger.warn(
+        `Toxic detection request failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+      return null;
+    }
+  }
+
+  @Cron('0 0 2 * * *', { timeZone: 'Asia/Ho_Chi_Minh' })
+  async reviewPendingServices() {
+    const pendingServices = await this.prisma.service.findMany({
+      where: { status: ServiceStatus.PENDING },
+      select: { id: true, name: true, description: true },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    if (pendingServices.length === 0) return;
+
+    this.logger.log(`Rechecking ${pendingServices.length} pending services for toxic content`);
+
+    for (const service of pendingServices) {
+      const status = await this.detectToxicity(
+        [service.name, service.description].filter(Boolean).join('\n'),
+      );
+
+      // Model unavailable: stop this run and leave the remaining services for tomorrow.
+      if (status === null) {
+        this.logger.warn('Toxic detection is unavailable; remaining services will wait until tomorrow');
+        break;
+      }
+
+      await this.prisma.service.updateMany({
+        where: { id: service.id, status: ServiceStatus.PENDING },
+        data: { status, updatedAt: new Date() },
+      });
+    }
   }
 
   async findCategories() {
@@ -188,7 +275,8 @@ export class ServicesService {
     dto: CreateServiceDto, 
     finalAddress: string, 
     finalLat: number, 
-    finalLng: number
+    finalLng: number,
+    status: ServiceStatus,
   ) {
     return this.prisma.$transaction(async (tx) => {
       await this.validateServiceReferences(tx, providerId, dto.categoryId, dto.roomTypeId, dto.requiredServiceIds);
@@ -213,7 +301,7 @@ export class ServicesService {
           address: finalAddress,
           latitude: finalLat,
           longitude: finalLng,
-          status: 'ACTIVE',
+          status,
           serviceType: dto.serviceType || 'NORMAL',
           requiresPrepayment: dto.requiresPrepayment ?? false,
           requiresContract: dto.requiresContract ?? true,
@@ -356,11 +444,33 @@ export class ServicesService {
   async updateService(providerId: string, serviceId: string, dto: UpdateServiceDto) {
     const existing = await this.prisma.service.findFirst({
       where: { id: serviceId, providerId },
-      select: { id: true, address: true, billingRuleId: true },
+      select: {
+        id: true,
+        address: true,
+        billingRuleId: true,
+        name: true,
+        description: true,
+        status: true,
+      },
     });
     if (!existing) {
       throw new RpcException({ status: 404, message: 'Service not found' });
     }
+
+    const contentChanged = dto.name !== undefined || dto.description !== undefined;
+    const shouldModerate = contentChanged || dto.status === 'ACTIVE';
+    const moderationStatus = shouldModerate
+      ? await this.detectToxicity(
+          [dto.name ?? existing.name, dto.description ?? existing.description]
+            .filter(Boolean)
+            .join('\n'),
+        ) ?? ServiceStatus.PENDING
+      : undefined;
+    const nextStatus = existing.status === ServiceStatus.REVIEW
+      ? ServiceStatus.REVIEW
+      : dto.status === 'INACTIVE'
+        ? ServiceStatus.INACTIVE
+        : moderationStatus;
 
     let latitude: number | undefined;
     let longitude: number | undefined;
@@ -404,7 +514,7 @@ export class ServicesService {
           ...(dto.requiresPrepayment !== undefined && { requiresPrepayment: dto.requiresPrepayment }),
           ...(dto.requiresContract !== undefined && { requiresContract: dto.requiresContract }),
           ...(dto.contractTemplateId !== undefined && { contractTemplateId: dto.contractTemplateId }),
-          ...(dto.status !== undefined && { status: dto.status }),
+          ...(nextStatus !== undefined && { status: nextStatus }),
           updatedAt: new Date(),
         },
       });

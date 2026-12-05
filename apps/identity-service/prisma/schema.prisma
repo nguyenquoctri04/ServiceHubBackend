@@ -18,6 +18,9 @@ model Identity {
   isEkycVerified    Boolean                 @default(false) @map("is_ekyc_verified")
   createdAt         DateTime                @map("created_at")
   updatedAt         DateTime                @map("updated_at")
+  bin               String?
+  nameBank          String?
+  numberCard        String?
   role              Role                    @relation(fields: [roleId], references: [id])
   verifications     IdentityVerification[]
   providers         Provider[]

@@ -243,6 +243,47 @@ export class EkycService {
         };
     }
 
+    /** Đặt lại eKYC — xóa toàn bộ IdentityDocument + IdentityVerification, set isEkycVerified = false */
+    async resetEkyc(identityId: string) {
+        this.logger.log(`eKYC reset requested for identity: ${identityId}`);
+
+        const identity = await this.prisma.identity.findUnique({
+            where: { id: identityId },
+        });
+        if (!identity) {
+            throw new NotFoundException('Tài khoản không tồn tại');
+        }
+
+        if (!identity.isEkycVerified) {
+            return {
+                success: true,
+                message: 'Tài khoản chưa được xác thực eKYC',
+            };
+        }
+
+        await this.prisma.$transaction(async (tx) => {
+            await tx.identityDocument.deleteMany({
+                where: { verification: { identityId } },
+            });
+
+            await tx.identityVerification.deleteMany({
+                where: { identityId },
+            });
+
+            await tx.identity.update({
+                where: { id: identityId },
+                data: { isEkycVerified: false, updatedAt: new Date() },
+            });
+        });
+
+        this.logger.log(`eKYC RESET completed for identity: ${identityId}`);
+
+        return {
+            success: true,
+            message: 'Đã đặt lại trạng thái eKYC, vui lòng xác thực lại',
+        };
+    }
+
     /** Bước 2: So khớp khuôn mặt — lưu DB nếu match, KHÔNG lưu nếu fail */
     async verifyFace(dto: VerifyFaceDto) {
         this.logger.log(`eKYC verify-face for identity: ${dto.identityId}`);

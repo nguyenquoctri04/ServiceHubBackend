@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { AuditAction, Prisma } from '@prisma/client-audit';
+import { Prisma, AuditAction } from '@prisma/client-audit';
 import { CreateAuditLogDto } from './dto/create-audit-log.dto';
 import { QueryAuditLogDto } from './dto/query-audit-log.dto';
 
@@ -30,6 +30,22 @@ export class AuditLogsService {
     });
 
     return { success: true, logId: log.id };
+  }
+
+  async getRecentLogs() {
+    const items = await this.prisma.auditLog.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 5,
+      select: {
+        id: true,
+        action: true,
+        entityType: true,
+        createdAt: true,
+        userId: true,
+        serviceName: true,
+      },
+    });
+    return items;
   }
 
   async getLogs(dto: QueryAuditLogDto) {

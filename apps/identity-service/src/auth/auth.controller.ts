@@ -19,6 +19,11 @@ export class AuthController {
     return await this.authService.login(payload);
   }
 
+  @MessagePattern({ cmd: 'auth.changePassword' })
+  async changePassword(@Payload() payload: { userId: string; currentPassword: string; newPassword: string }) {
+    return this.authService.changePassword(payload.userId, payload.currentPassword, payload.newPassword);
+  }
+
   @MessagePattern({ cmd: Patterns.AUTH_GET_USER_PROFILE })
   async getUserProfile(@Payload() payload: { userId: string }) {
     return await this.authService.getUserProfile(payload.userId);

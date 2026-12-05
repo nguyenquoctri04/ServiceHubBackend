@@ -79,6 +79,7 @@ export const CUSTOMER_EKYC = CUSTOMER_IDENTITY_SERVICE_PREFIX + "/ekyc";
 export const CUSTOMER_EKYC_ENDPOINT = {
     OCR: "ocr",
     VERIFY_FACE: "verify-face",
+    RESET: "reset",
 };
 export const CUSTOMER_IDENTITIES =
     CUSTOMER_IDENTITY_SERVICE_PREFIX + "/identities";

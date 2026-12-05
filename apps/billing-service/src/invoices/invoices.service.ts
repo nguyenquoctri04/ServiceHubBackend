@@ -3,7 +3,7 @@ import { RpcException } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
 import { InvoiceQueryDto } from '@app/common/dto/billing/invoice-query.dto';
 import { PayInvoiceDto, PaymentMethodDto } from '@app/common/dto/billing/pay-invoice.dto';
-import { Prisma, type LedgerStatus, type LedgerType } from '@prisma/client-billing';
+import { InvoiceStatus, Prisma, type LedgerStatus, type LedgerType } from '@prisma/client-billing';
 import { PaymentsService } from '../payments/payments.service';
 import { OutboxService, InboxService, BillingEventPatterns, EventEnvelope } from '@app/common';
 
@@ -880,6 +880,84 @@ export class InvoicesService {
         status: inv.status,
         total: Number(inv.total || 0),
         createdAt: inv.createdAt,
+      })),
+    };
+  }
+
+  // ─── Admin: danh sách hóa đơn toàn sàn (Read-only) ───────────────────────
+  async adminFindInvoices(query: {
+    status?: string;
+    providerId?: string;
+    customerId?: string;
+    from?: string;
+    to?: string;
+    page?: number;
+    limit?: number;
+  }) {
+    const where: Prisma.InvoiceWhereInput = {};
+
+    if (query.status) {
+      where.status = query.status as any;
+    }
+    if (query.providerId) {
+      where.providerId = query.providerId;
+    }
+    if (query.customerId) {
+      where.customerId = query.customerId;
+    }
+    if (query.from || query.to) {
+      where.createdAt = {};
+      if (query.from) (where.createdAt as any).gte = new Date(query.from);
+      if (query.to) (where.createdAt as any).lte = new Date(query.to);
+    }
+
+    const page = query.page ? Number(query.page) : 1;
+    const limit = query.limit ? Number(query.limit) : 10;
+    const skip = (page - 1) * limit;
+
+    const [total, data] = await Promise.all([
+      this.prisma.invoice.count({ where }),
+      this.prisma.invoice.findMany({
+        where, skip, take: limit,
+        orderBy: { createdAt: 'desc' },
+        include: { items: true },
+      }),
+    ]);
+
+    return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
+  }
+
+  // ─── Admin: thống kê hóa đơn toàn sàn (dashboard) ────────────────────────
+  async adminGetStats() {
+    const [total, unpaid, overdue, recent] = await Promise.all([
+      this.prisma.invoice.count(),
+      this.prisma.invoice.count({ where: { status: InvoiceStatus.UNPAID } }),
+      this.prisma.invoice.count({ where: { status: InvoiceStatus.OVERDUE } }),
+      this.prisma.invoice.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+        select: {
+          id: true,
+          invoiceNumber: true,
+          total: true,
+          status: true,
+          createdAt: true,
+          customerId: true,
+          providerId: true,
+        },
+      }),
+    ]);
+
+    return {
+      invoiceStats: { total, unpaid, overdue },
+      recentInvoices: recent.map((invoice) => ({
+        id: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        total: Number(invoice.total),
+        status: invoice.status,
+        createdAt: invoice.createdAt,
+        customerId: invoice.customerId,
+        providerId: invoice.providerId,
       })),
     };
   }

@@ -36,6 +36,11 @@ export class ProviderContractPatterns {
   public static readonly STATUS_DISTRIBUTION = 'contract.statusDistribution';
   public static readonly RECENT = 'contract.recent';
   public static readonly EXPIRING = 'contract.expiring';
+
+  // Admin Violations
+  public static readonly ADMIN_VIOLATIONS_FIND = 'admin.violations.find';
+  public static readonly ADMIN_VIOLATIONS_FIND_ONE = 'admin.violations.findOne';
+  public static readonly ADMIN_VIOLATIONS_HANDLE_ACTION = 'admin.violations.handleAction';
 }
 
 export class ProviderIdentityPatterns {
@@ -48,5 +53,11 @@ export class ProviderIdentityPatterns {
   public static readonly IDENTITIES_BATCH = 'provider.identities.batch';
   public static readonly GET_BY_ID = 'get.provider.by.id';
   public static readonly GET_CUSTOMER_BY_ID = 'get.customer.by.id';
+
+  // Admin Legal Document Review
+  public static readonly ADMIN_PENDING_DOCS = 'admin.providers.pendingDocs';
+  public static readonly ADMIN_GET_LEGAL_DOCS = 'admin.providers.getLegalDocs';
+  public static readonly ADMIN_VERIFY_PROVIDER = 'admin.providers.verifyProvider';
+  public static readonly ADMIN_REVIEW_LEGAL_DOC = 'admin.providers.reviewLegalDoc';
   public static readonly CUSTOMERS_LOOKUP = 'provider.customers.lookup';
 }

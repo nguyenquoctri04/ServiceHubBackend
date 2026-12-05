@@ -59,6 +59,7 @@ export class NotificationPatterns {
     "notifications.emitContractStatusChanged";
   public static readonly PAYMENT_COMPLETED =
     "notifications.payment.completed";
+  public static readonly SESSION_DISPLACED = 'notification.session_displaced';
   public static readonly OPEN_DISPUTE_CONVERSATION =
     "notifications.conversations.open-dispute";
   public static readonly CLOSE_DISPUTE_CONVERSATION =

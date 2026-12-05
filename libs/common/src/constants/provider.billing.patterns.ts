@@ -29,4 +29,7 @@ export class ProviderBillingPatterns {
   public static readonly METERS_DASHBOARD_STATS = 'billing.meters.dashboardStats';
   public static readonly CONTRACT_BILLING_SUMMARY = 'billing.contract.summary';
 
+  // Admin Read-only
+  public static readonly ADMIN_INVOICES_FIND = 'billing.admin.invoices.find';
+  public static readonly ADMIN_INVOICES_STATS = 'billing.admin.invoices.stats';
 }

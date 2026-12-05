@@ -31,6 +31,7 @@ export * from "./utils/distance.util";
 export * from "./constants/violation.constants";
 export * from "./constants/provider.patterns";
 export * from "./constants/catalog.patterns";
+export * from "./constants/admin.identity.patterns";
 export * from "./constants/event.patterns";
 export * from "./reliability/reliability.types";
 export * from "./reliability/outbox.service";

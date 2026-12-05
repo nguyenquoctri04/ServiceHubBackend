@@ -84,18 +84,13 @@ export class AuthService {
         const email = dto.email ? dto.email.trim().toLowerCase() : "";
         this.logger.log(`Attempting login for email: ${email}`);
 
-        // 1. Find User (case insensitive)
+        // 1. Find User (case insensitive) — no status filter so we can give a specific error
         const identity = await this.prisma.identity.findFirst({
             where: {
-                AND: [
-                    {
-                        email: {
-                            equals: email,
-                            mode: "insensitive",
-                        },
-                        status: "ACTIVE"
-                    },
-                ],
+                email: {
+                    equals: email,
+                    mode: "insensitive",
+                },
             },
             include: {
                 role: true,
@@ -114,7 +109,15 @@ export class AuthService {
             });
         }
 
-        // 2. Verify Password
+        // 2. Check account status before verifying password
+        if (identity.status !== 'ACTIVE') {
+            throw new RpcException({
+                message: "Tài khoản của bạn đã bị tạm khóa. Vui lòng liên hệ hỗ trợ.",
+                statusCode: 403,
+            });
+        }
+
+        // 3. Verify Password
         const isPasswordValid = await bcrypt.compare(
             dto.password,
             identity.passwordHash,
@@ -135,6 +138,17 @@ export class AuthService {
                 providerId: identity.providers[0]?.id ?? null,
             },
         };
+    }
+
+    async changePassword(userId: string, currentPassword: string, newPassword: string) {
+        const identity = await this.prisma.identity.findUnique({ where: { id: userId } });
+        if (!identity) throw new RpcException({ message: "Tài khoản không tồn tại", statusCode: 404 });
+        const valid = await bcrypt.compare(currentPassword, identity.passwordHash);
+        if (!valid) throw new RpcException({ message: "Mật khẩu hiện tại không chính xác", statusCode: 400 });
+        if (currentPassword === newPassword) throw new RpcException({ message: "Mật khẩu mới phải khác mật khẩu hiện tại", statusCode: 400 });
+        const passwordHash = await bcrypt.hash(newPassword, 10);
+        await this.prisma.identity.update({ where: { id: userId }, data: { passwordHash, updatedAt: new Date() } });
+        return { success: true };
     }
 
     async getUserProfile(userId: string) {

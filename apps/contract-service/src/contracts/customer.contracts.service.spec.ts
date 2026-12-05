@@ -101,4 +101,17 @@ describe('CustomerContractsService', () => {
       );
     });
   });
+
+  it('rejects a booking when the customer has not completed eKYC', async () => {
+    secureRpc.send.mockResolvedValueOnce({ identity: { isEkycVerified: false } });
+
+    await expect(service.createServiceBooking({
+      customerId: 'customer-1',
+      providerId: 'provider-1',
+      servicePriceId: 'price-1',
+      quantity: 1,
+    })).rejects.toThrow();
+
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
 });

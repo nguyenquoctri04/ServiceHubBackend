@@ -141,4 +141,24 @@ export class InvoicesController {
   async handleChangeOrderCancelled(@Payload() envelope: EventEnvelope<any>) {
     await this.domainEventsConsumer?.handleLifecycleAck(envelope);
   }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.ADMIN_INVOICES_FIND })
+  async adminFindInvoices(
+    @Payload() payload: {
+      status?: string;
+      providerId?: string;
+      customerId?: string;
+      from?: string;
+      to?: string;
+      page?: number;
+      limit?: number;
+    },
+  ) {
+    return this.service.adminFindInvoices(payload);
+  }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.ADMIN_INVOICES_STATS })
+  async adminGetStats() {
+    return this.service.adminGetStats();
+  }
 }

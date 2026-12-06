@@ -37,6 +37,7 @@ export const CUSTOMER_UNITS = CUSTOMER_CATALOG_SERVICE_PREFIX + "/units";
 export const CUSTOMER_CATALOG_ENDPOINT = {
     FETCH_HOME: "home",
     FETCH_SERVICE_DETAIL: "detail",
+    CREATE_SERVICE_REPORT: "detail/:id/reports",
 };
 
 /*

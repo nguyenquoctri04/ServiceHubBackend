@@ -8,6 +8,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { ClientProxy } from "@nestjs/microservices";
 import { CurrentUserPayload } from "apps/api-gateway/src/provider/provider.controller";
+import { CreateServiceReportDto } from "./dto/create-service-report.dto";
 
 @Injectable()
 export class CustomerServicesService {
@@ -60,6 +61,26 @@ export class CustomerServicesService {
             this.catalogClient,
             { cmd: CustomerPatterns.GET_RELATED_SERVICES },
             { serviceId, ...dto, customerId: user?.id ?? null },
+        );
+    }
+
+    async createServiceReport(
+        serviceId: string,
+        reporterId: string,
+        dto: CreateServiceReportDto,
+    ) {
+        return this.secureRpc.send(
+            this.catalogClient,
+            { cmd: CustomerPatterns.CREATE_SERVICE_REPORT },
+            { serviceId, reporterId, reason: dto.reason, type: "CUSTOMER_CLOSE" },
+        );
+    }
+
+    async getMyServiceReports(reporterId: string) {
+        return this.secureRpc.send(
+            this.catalogClient,
+            { cmd: CustomerPatterns.GET_MY_SERVICE_REPORTS },
+            { reporterId },
         );
     }
 }

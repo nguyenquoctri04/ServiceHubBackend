@@ -6,31 +6,31 @@ import { ReviewViolationAppealDto } from "./dto/review-violation-appeal.dto";
 import { TriggerDisputeAiDto } from "./dto/trigger-dispute-ai.dto";
 import { AuditEmitterService } from "../../shared/audit-emitter.service";
 
-@Controller("api/admin/violations")
+@Controller()
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles("ADMIN")
 export class AdminViolationAppealsController {
   constructor(
     private readonly service: AdminViolationAppealsService,
     private readonly auditEmitter: AuditEmitterService,
-  ) {}
+  ) { }
 
-  @Get("appeals")
+  @Get("api/admin/violation-appeals")
   listPending() {
     return this.service.listPending();
   }
 
-  @Patch("appeals/:id")
+  @Patch("api/admin/violation-appeals/:id")
   review(@CurrentUser("id") adminId: string, @Param("id") appealId: string, @Body() dto: ReviewViolationAppealDto) {
     return this.service.review(appealId, adminId, dto);
   }
 
-  @Get("cases/:id/resolution")
+  @Get("api/admin/violations/cases/:id/resolution")
   getDisputeResolution(@Param("id") violationCaseId: string) {
     return this.service.getDisputeResolution(violationCaseId);
   }
 
-  @Patch("cases/:id/resolution")
+  @Patch("api/admin/violations/cases/:id/resolution")
   async resolveDispute(
     @CurrentUser("id") adminId: string,
     @Param("id") violationCaseId: string,

@@ -48,6 +48,11 @@ export class CustomerIdentitiesController {
         return this.service.getCustomerInformation(payload.customerId);
     }
 
+    @MessagePattern({ cmd: CustomerPatterns.GET_CUSTOMER_REFUND_PAYOUT_PROFILE })
+    async getCustomerRefundPayoutProfile(@Payload() payload: { customerId: string }) {
+        return this.service.getCustomerRefundPayoutProfile(payload.customerId);
+    }
+
     @MessagePattern({ cmd: CustomerPatterns.GET_SIGNATURE_INFOR })
     async getSignatureInfo(
         @Payload()

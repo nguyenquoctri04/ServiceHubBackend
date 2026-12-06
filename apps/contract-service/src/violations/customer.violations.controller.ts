@@ -79,7 +79,11 @@ export class CustomerViolationsController {
         actionType: import("@prisma/client-contract").ViolationActionType;
         reason: string;
         amount?: number;
+        invoiceId?: string;
+        refundMode?: "PERCENTAGE" | "AMOUNT";
+        ratePercent?: number;
         createRestriction?: boolean;
+        restrictionScopeType?: "PLATFORM" | "PROVIDER" | "SERVICE";
     }) {
         return this.service.resolveAdminDispute(payload);
     }

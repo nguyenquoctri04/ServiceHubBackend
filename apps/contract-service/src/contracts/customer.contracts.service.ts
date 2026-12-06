@@ -355,6 +355,31 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             );
         }
 
+        const digitalSignature = await this.secureRpc.send<{ status?: string }>(
+            this.signatureClient,
+            { cmd: CustomerPatterns.GET_DIGITAL_SIGNATURE_IN_SETTING },
+            { identityId: customerId },
+        );
+        if (digitalSignature?.status !== "ACTIVE") {
+            throw new ForbiddenException(
+                "Tài khoản cần có chữ ký số đang hoạt động trước khi đăng ký dịch vụ.",
+            );
+        }
+
+        const refundPayoutProfile = await this.secureRpc.send<{
+            bin?: string | null;
+            accountNumber?: string | null;
+        }>(
+            this.identityClient,
+            { cmd: CustomerPatterns.GET_CUSTOMER_REFUND_PAYOUT_PROFILE },
+            { customerId },
+        );
+        if (!refundPayoutProfile?.bin || !refundPayoutProfile?.accountNumber) {
+            throw new BadRequestException(
+                "Vui lòng cập nhật ngân hàng và số tài khoản trước khi đăng ký dịch vụ.",
+            );
+        }
+
         if (quantity < 1) {
             throw new BadRequestException("Số lượng không hợp lệ");
         }
@@ -397,6 +422,34 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             throw new BadRequestException("Bạn không thể đặt dịch vụ này.");
         }
 
+        const draftContracts = await this.prisma.contract.findMany({
+            where: {
+                customerId,
+                status: "DRAFT",
+                services: { some: {} },
+            },
+            select: {
+                services: { select: { servicePriceId: true } },
+            },
+        });
+        const draftServicePriceIds = [...new Set(
+            draftContracts.flatMap((contract) =>
+                contract.services.map((service) => service.servicePriceId),
+            ),
+        )];
+        if (draftServicePriceIds.length > 0) {
+            const draftPriceDetails = await this.secureRpc.send<any[]>(
+                this.catalogClient,
+                { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
+                { servicePriceIds: draftServicePriceIds },
+            );
+            if (draftPriceDetails.some((price) => price.service?.id === priceInfo.serviceId)) {
+                throw new ConflictException(
+                    "Bạn đã có yêu cầu đăng ký dịch vụ này đang ở trạng thái nháp.",
+                );
+            }
+        }
+
         const now = new Date();
 
         const contractNumber = `CTR-${Date.now()}-${randomUUID()
@@ -405,6 +458,20 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             .toUpperCase()}`;
 
         const result = await this.prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${customerId}:${priceInfo.serviceId}`}, 0)) IS NULL AS "lockResult"`;
+            const existingDraft = await tx.contractService.findFirst({
+                where: {
+                    servicePriceId,
+                    contract: { customerId, status: "DRAFT" },
+                },
+                select: { id: true },
+            });
+            if (existingDraft) {
+                throw new ConflictException(
+                    "Bạn đã có yêu cầu đăng ký dịch vụ này đang ở trạng thái nháp.",
+                );
+            }
+
             const contract = await tx.contract.create({
                 data: {
                     providerId: providerId,

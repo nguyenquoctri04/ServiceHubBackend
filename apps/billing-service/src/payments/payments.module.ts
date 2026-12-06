@@ -34,6 +34,16 @@ import { PayoutsService } from '../payouts/payouts.service';
           ),
         inject: [ConfigService],
       },
+      {
+        name: 'CONTRACT_SERVICE',
+        imports: [ConfigModule],
+        useFactory: (configService: ConfigService) =>
+          getRabbitMqClientOptions(
+            SERVICE_QUEUES.CONTRACT,
+            configService.get<string>('RABBITMQ_URL'),
+          ),
+        inject: [ConfigService],
+      },
     ]),
   ],
   controllers: [PaymentsController, CustomerPaymentsController],

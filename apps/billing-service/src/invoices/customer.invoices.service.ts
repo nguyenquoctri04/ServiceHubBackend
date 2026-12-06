@@ -244,6 +244,12 @@ export class CustomerInvoicesService {
 
     async createQrCode(params: { invoiceId: string; customerId: string }) {
         let createdPaymentLinkId: string | undefined;
+        let confirmedPaidLink: {
+            invoiceId: string;
+            paymentLinkId: string;
+            paidAt: Date;
+            amountPaid: number;
+        } | undefined;
         const paymentLink = await this.prisma.$transaction(
             async (tx) => {
                 // Serialize link creation per invoice across all service instances.
@@ -253,12 +259,31 @@ export class CustomerInvoicesService {
                     ) IS NULL AS "lockResult"
                 `;
 
-                return this.createQrCodeWithLock(params, tx, (paymentLinkId) => {
-                    createdPaymentLinkId = paymentLinkId;
-                });
+                return this.createQrCodeWithLock(
+                    params,
+                    tx,
+                    (paymentLinkId) => {
+                        createdPaymentLinkId = paymentLinkId;
+                    },
+                    (payment) => {
+                        confirmedPaidLink = payment;
+                    },
+                );
             },
             { maxWait: 10_000, timeout: 30_000 },
         );
+
+        if (confirmedPaidLink) {
+            await this.customerPayments.markInvoicePaid(
+                confirmedPaidLink.invoiceId,
+                confirmedPaidLink.paymentLinkId,
+                confirmedPaidLink.paidAt,
+                confirmedPaidLink.amountPaid,
+            );
+            await this.customerPayments.removeReconciliation(
+                confirmedPaidLink.paymentLinkId,
+            );
+        }
 
         // Redis scheduling is best effort and happens after the DB commit, so a
         // Redis outage cannot roll back the durable payment-link record.
@@ -281,6 +306,12 @@ export class CustomerInvoicesService {
         params: { invoiceId: string; customerId: string },
         tx: Prisma.TransactionClient,
         onPaymentLinkCreated: (paymentLinkId: string) => void,
+        onPaymentLinkPaid: (payment: {
+            invoiceId: string;
+            paymentLinkId: string;
+            paidAt: Date;
+            amountPaid: number;
+        }) => void,
     ) {
         const { invoiceId, customerId } = params;
         const invoice = await tx.invoice.findFirst({
@@ -339,18 +370,14 @@ export class CustomerInvoicesService {
                 existingLink.status === "PAID"
                 // && existingLink.amountPaid >= Number(invoice.total)
             ) {
-                await this.customerPayments.markInvoicePaidInTransaction(
-                    tx,
-                    invoice.id,
-                    existingPayment.paymentLinkId,
-                    existingLink.paidAt
+                onPaymentLinkPaid({
+                    invoiceId: invoice.id,
+                    paymentLinkId: existingPayment.paymentLinkId,
+                    paidAt: existingLink.paidAt
                         ? new Date(existingLink.paidAt)
                         : new Date(),
-                    existingLink.amountPaid,
-                );
-                await this.customerPayments.removeReconciliation(
-                    existingPayment.paymentLinkId,
-                );
+                    amountPaid: existingLink.amountPaid,
+                });
                 return {
                     ...existingLink,
                     ...savedLinkData,

@@ -1,8 +1,9 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
-import { ContractEventPatterns, NotificationPatterns, OutboxService, ProviderIdentityPatterns, SecureRpcService, ViolationEventPatterns, scrubPiiPermanently } from "@app/common";
-import { AppealStatus, Prisma, ViolationActionType } from "@prisma/client-contract";
+import { ProviderBillingPatterns } from "@app/common/constants/provider.billing.patterns";
+import { BillingEventPatterns, ContractEventPatterns, NotificationPatterns, OutboxService, ProviderIdentityPatterns, SecureRpcService, ViolationEventPatterns, scrubPiiPermanently } from "@app/common";
+import { AppealStatus, Prisma, RestrictionScopeType, ViolationActionType } from "@prisma/client-contract";
 import { PrismaService } from "../prisma/prisma.service";
 
 @Injectable()
@@ -13,9 +14,10 @@ export class CustomerViolationsService {
         @Inject("CATALOG_SERVICE") private readonly catalogClient: ClientProxy,
         @Inject("IDENTITY_SERVICE") private readonly identityClient: ClientProxy,
         @Inject("NOTIFICATION_SERVICE") private readonly notificationClient: ClientProxy,
+        @Inject("BILLING_SERVICE") private readonly billingClient: ClientProxy,
         private readonly secureRpc: SecureRpcService,
         private readonly outboxService: OutboxService,
-    ) {}
+    ) { }
 
     async getViolationRules() {
         const response = await this.prisma.violationRule.findMany({
@@ -66,10 +68,10 @@ export class CustomerViolationsService {
         ];
         const priceDetails = servicePriceIds.length
             ? await this.secureRpc.send<any[]>(
-                  this.catalogClient,
-                  { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
-                  { servicePriceIds },
-              )
+                this.catalogClient,
+                { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
+                { servicePriceIds },
+            )
             : [];
         const serviceBelongsToContract = priceDetails.some(
             (price) =>
@@ -438,6 +440,11 @@ export class CustomerViolationsService {
 
     async getAdminDisputeResolution(violationCaseId: string) {
         const item = await this.getAdminDisputeCase(violationCaseId, true);
+        const paidInvoices = await this.secureRpc.send<any[]>(
+            this.billingClient,
+            { cmd: ProviderBillingPatterns.ADMIN_PAID_INVOICES_BY_CONTRACT },
+            { contractId: item.contractId },
+        );
         return {
             violationCase: {
                 id: item.id,
@@ -447,6 +454,9 @@ export class CustomerViolationsService {
                 contract: item.contract,
             },
             approvedAppeal: item.appeals[0],
+            refundBasis: {
+                invoices: paidInvoices,
+            },
             actionOptions: Object.values(ViolationActionType),
             isFinalized: Boolean(item.appeals[0]?.resolutionNote),
             finalResolution: item.appeals[0]?.resolutionNote ?? null,
@@ -459,7 +469,11 @@ export class CustomerViolationsService {
         actionType: ViolationActionType;
         reason: string;
         amount?: number;
+        invoiceId?: string;
+        refundMode?: "PERCENTAGE" | "AMOUNT";
+        ratePercent?: number;
         createRestriction?: boolean;
+        restrictionScopeType?: RestrictionScopeType;
     }) {
         const reason = data.reason?.trim();
         if (!reason || reason.length > 4000) {
@@ -476,6 +490,45 @@ export class CustomerViolationsService {
         if (data.actionType === ViolationActionType.FINE &&
             (data.amount === undefined || !Number.isFinite(data.amount) || data.amount <= 0)) {
             throw new RpcException({ statusCode: 400, message: "Giải pháp phạt tiền cần số tiền lớn hơn 0." });
+        }
+        let refundAmount: number | undefined;
+        if (data.actionType === ViolationActionType.REFUND) {
+            if (!data.invoiceId || !data.refundMode) {
+                throw new RpcException({ statusCode: 400, message: "Hoàn tiền cần chọn hóa đơn và cách tính." });
+            }
+            const eligibleInvoices = await this.secureRpc.send<any[]>(
+                this.billingClient,
+                { cmd: ProviderBillingPatterns.ADMIN_PAID_INVOICES_BY_CONTRACT },
+                { contractId: item.contractId },
+            );
+            const selectedInvoice = eligibleInvoices.find((invoice) => invoice.id === data.invoiceId);
+            if (!selectedInvoice) {
+                throw new RpcException({ statusCode: 400, message: "Hóa đơn đã chọn không thuộc hợp đồng hoặc không còn khoản thu có thể hoàn." });
+            }
+            if (data.refundMode === "PERCENTAGE") {
+                if (!Number.isFinite(data.ratePercent) || data.ratePercent! <= 0 || data.ratePercent! > 100) {
+                    throw new RpcException({ statusCode: 400, message: "Tỷ lệ hoàn phải từ 0,01% đến 100%." });
+                }
+                const paidAmount = Number(selectedInvoice.paidAmount);
+                if (!Number.isFinite(paidAmount) || paidAmount <= 0) {
+                    throw new RpcException({ statusCode: 409, message: "Không xác định được số tiền đã thu của hóa đơn đã chọn." });
+                }
+                refundAmount = Math.round(paidAmount * data.ratePercent! / 100);
+            } else {
+                refundAmount = data.amount;
+                if (!Number.isSafeInteger(refundAmount) || refundAmount! <= 0) {
+                    throw new RpcException({ statusCode: 400, message: "Số tiền hoàn phải là số nguyên lớn hơn 0." });
+                }
+            }
+            if (!refundAmount || !Number.isSafeInteger(refundAmount) || refundAmount <= 0) {
+                throw new RpcException({ statusCode: 400, message: "Số tiền hoàn tính được phải lớn hơn 0." });
+            }
+            if (refundAmount > Number(selectedInvoice.availableRefundAmount)) {
+                throw new RpcException({
+                    statusCode: 400,
+                    message: `Số tiền hoàn (${refundAmount.toLocaleString("vi-VN")} ₫) vượt quá số tiền còn có thể hoàn của hóa đơn (${Number(selectedInvoice.availableRefundAmount).toLocaleString("vi-VN")} ₫).`,
+                });
+            }
         }
         if (data.actionType === ViolationActionType.TERMINATE_CONTRACT && item.contract.status !== "ACTIVE") {
             throw new RpcException({ statusCode: 409, message: "Chỉ có thể chấm dứt hợp đồng đang hoạt động." });
@@ -506,10 +559,39 @@ export class CustomerViolationsService {
                     performedBy: data.adminId,
                     actionType: data.actionType,
                     reason,
-                    amount: data.actionType === ViolationActionType.FINE ? new Prisma.Decimal(data.amount!) : null,
+                    amount: data.actionType === ViolationActionType.FINE
+                        ? new Prisma.Decimal(data.amount!)
+                        : data.actionType === ViolationActionType.REFUND
+                            ? new Prisma.Decimal(refundAmount!)
+                            : null,
+                    invoiceId: data.actionType === ViolationActionType.REFUND ? data.invoiceId : null,
+                    ratePercent: data.actionType === ViolationActionType.REFUND && data.refundMode === "PERCENTAGE"
+                        ? new Prisma.Decimal(data.ratePercent!)
+                        : null,
                     createdAt: now,
                 },
             });
+
+            if (data.actionType === ViolationActionType.REFUND) {
+                await this.outboxService.publishLocal(tx, {
+                    aggregateType: "ViolationCase",
+                    aggregateId: item.id,
+                    aggregateRevision: 1,
+                    eventType: BillingEventPatterns.VIOLATION_REFUND_APPROVED,
+                    payload: {
+                        violationCaseId: item.id,
+                        invoiceId: data.invoiceId,
+                        contractId: item.contractId,
+                        providerId: item.providerId,
+                        customerId: item.contract.customerId,
+                        adminId: data.adminId,
+                        ratePercent: data.ratePercent,
+                        refundAmount,
+                        refundMode: data.refundMode,
+                        reason,
+                    },
+                });
+            }
 
             if (data.actionType === ViolationActionType.FINE) {
                 await this.outboxService.publishLocal(tx, {
@@ -552,12 +634,22 @@ export class CustomerViolationsService {
 
             if (data.actionType === ViolationActionType.RESTRICT ||
                 (data.actionType === ViolationActionType.TERMINATE_CONTRACT && data.createRestriction)) {
+                const scopeType = data.restrictionScopeType ?? RestrictionScopeType.PROVIDER;
+                if (scopeType === RestrictionScopeType.SERVICE && !item.serviceId) {
+                    throw new RpcException({ statusCode: 400, message: "Không thể hạn chế theo dịch vụ vì báo cáo không gắn với dịch vụ cụ thể." });
+                }
+
                 await tx.restriction.create({
                     data: {
                         violationActionId: action.id,
-                        providerId: item.providerId,
-                        customerId: item.contract.customerId,
-                        scopeType: "PROVIDER",
+                        providerId: scopeType === RestrictionScopeType.PROVIDER ? item.providerId : null,
+                        customerId: scopeType === RestrictionScopeType.PLATFORM
+                            ? latest.appeals[0].appellantId
+                            : scopeType === RestrictionScopeType.SERVICE && latest.appeals[0].appellantId === item.contract.customerId
+                                ? item.contract.customerId
+                                : null,
+                        serviceId: scopeType === RestrictionScopeType.SERVICE ? item.serviceId : null,
+                        scopeType,
                         reason,
                         startAt: now,
                         createdBy: data.adminId,
@@ -609,10 +701,10 @@ export class CustomerViolationsService {
                     updatedAt: now,
                     ...(nextAiDossierData
                         ? {
-                              aiDossier: nextAiDossierData as Prisma.InputJsonValue,
-                              aiAnalysisStatus: nextAiStatus,
-                              aiDossierUpdatedAt: now,
-                          }
+                            aiDossier: nextAiDossierData as Prisma.InputJsonValue,
+                            aiAnalysisStatus: nextAiStatus,
+                            aiDossierUpdatedAt: now,
+                        }
                         : {}),
                 },
             });

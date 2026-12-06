@@ -32,4 +32,6 @@ export class ProviderBillingPatterns {
   // Admin Read-only
   public static readonly ADMIN_INVOICES_FIND = 'billing.admin.invoices.find';
   public static readonly ADMIN_INVOICES_STATS = 'billing.admin.invoices.stats';
+  public static readonly ADMIN_PAID_INVOICES_BY_CONTRACT = 'billing.admin.paidInvoicesByContract';
+  public static readonly CONTRACT_INVOICE_SETTLEMENT_STATUS = 'billing.contract.invoiceSettlementStatus';
 }

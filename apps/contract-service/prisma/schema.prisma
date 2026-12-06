@@ -9,30 +9,38 @@ datasource db {
 }
 
 model Contract {
-  id                String             @id @default(uuid()) @db.Uuid
-  contractNumber    String             @unique @map("contract_number")
-  providerId        String             @map("provider_id") @db.Uuid
-  roomId            String?            @map("room_id") @db.Uuid
-  customerId        String             @map("customer_id") @db.Uuid
-  startDate         DateTime           @map("start_date") @db.Date
-  endDate           DateTime?          @map("end_date") @db.Date
-  status            ContractStatus
-  requireSignature  Boolean            @default(false) @map("require_signature")
-  signedAt          DateTime?          @map("signed_at")
-  createdAt         DateTime           @map("created_at")
-  updatedAt         DateTime           @map("updated_at")
-  revision          Int                @default(1)
-  depositAmount     Decimal?           @map("deposit_amount") @db.Decimal(18, 2)
-  isExecutionPaused Boolean            @default(false) @map("is_execution_paused")
-  termsParameters   Json?              @map("terms_parameters")
-  billingPeriods    BillingPeriod[]
-  files             ContractFile[]
-  revisions         ContractRevision[]
-  services          ContractService[]
-  terms             ContractTerm[]
-  legalHolds        LegalHold[]
-  triggerExecutions TriggerExecution[]
-  violationCases    ViolationCase[]
+  id                    String                   @id @default(uuid()) @db.Uuid
+  contractNumber        String                   @unique @map("contract_number")
+  providerId            String                   @map("provider_id") @db.Uuid
+  roomId                String?                  @map("room_id") @db.Uuid
+  customerId            String                   @map("customer_id") @db.Uuid
+  startDate             DateTime                 @map("start_date") @db.Date
+  endDate               DateTime?                @map("end_date") @db.Date
+  status                ContractStatus
+  requireSignature      Boolean                  @default(false) @map("require_signature")
+  signedAt              DateTime?                @map("signed_at")
+  createdAt             DateTime                 @map("created_at")
+  updatedAt             DateTime                 @map("updated_at")
+  revision              Int                      @default(1)
+  depositAmount         Decimal?                 @map("deposit_amount") @db.Decimal(18, 2)
+  isExecutionPaused     Boolean                  @default(false) @map("is_execution_paused")
+  termsParameters       Json?                    @map("terms_parameters")
+  /// (mới) Id hợp đồng ban đầu
+  renewedFromContractId String?                  @unique @map("renewed_from_contract_id") @db.Uuid
+  /// (mới) Trạng thái tất toán của hợp đồng
+  settlementStatus      ContractSettlementStatus @default(NONE) @map("settlement_status")
+  billingPeriods        BillingPeriod[]
+  renewedFromContract   Contract?                @relation("ContractRenewalChain", fields: [renewedFromContractId], references: [id], onDelete: Restrict)
+  renewedToContract     Contract?                @relation("ContractRenewalChain")
+  files                 ContractFile[]
+  renewalRequests       ContractRenewalRequest[]
+  renewalResult         ContractRenewalRequest?  @relation("RenewalResultContract")
+  revisions             ContractRevision[]
+  services              ContractService[]
+  terms                 ContractTerm[]
+  legalHolds            LegalHold[]
+  triggerExecutions     TriggerExecution[]
+  violationCases        ViolationCase[]
 
   @@index([providerId])
   @@index([customerId])
@@ -44,6 +52,7 @@ model Contract {
   @@index([status, updatedAt])
   @@index([status, createdAt])
   @@index([isExecutionPaused, status])
+  @@index([renewedFromContractId])
   @@map("contract")
 }
 
@@ -195,6 +204,8 @@ model ViolationAction {
   reason          String?
   amount          Decimal?            @db.Decimal(18, 2)
   createdAt       DateTime            @map("created_at")
+  invoiceId       String?             @map("invoice_id") @db.Uuid
+  ratePercent     Decimal?            @map("rate_percent") @db.Decimal(7, 4)
   restrictions    Restriction[]
   violationCase   ViolationCase       @relation(fields: [violationCaseId], references: [id])
 
@@ -448,17 +459,18 @@ model ClauseVersion {
 
 /// Bản lưu đóng băng bất biến của hợp đồng sau khi ký số (Frozen Snapshot)
 model ContractRevision {
-  id               String             @id @default(uuid()) @db.Uuid
-  contractId       String             @map("contract_id") @db.Uuid
-  revisionNumber   Int                @default(1) @map("revision_number")
-  renderedPdfHash  String             @map("rendered_pdf_hash") @db.VarChar(64)
-  signedPdfUrl     String?            @map("signed_pdf_url") @db.VarChar(500)
-  termsSnapshot    Json               @map("terms_snapshot")
-  triggersSnapshot Json               @map("triggers_snapshot")
-  signedAt         DateTime           @default(now()) @map("signed_at")
-  createdAt        DateTime           @default(now()) @map("created_at")
-  contract         Contract           @relation(fields: [contractId], references: [id])
-  executions       TriggerExecution[]
+  id                        String                   @id @default(uuid()) @db.Uuid
+  contractId                String                   @map("contract_id") @db.Uuid
+  revisionNumber            Int                      @default(1) @map("revision_number")
+  renderedPdfHash           String                   @map("rendered_pdf_hash") @db.VarChar(64)
+  signedPdfUrl              String?                  @map("signed_pdf_url") @db.VarChar(500)
+  termsSnapshot             Json                     @map("terms_snapshot")
+  triggersSnapshot          Json                     @map("triggers_snapshot")
+  signedAt                  DateTime                 @default(now()) @map("signed_at")
+  createdAt                 DateTime                 @default(now()) @map("created_at")
+  expectedByRenewalRequests ContractRenewalRequest[] @relation("RenewalExpectedRevision")
+  contract                  Contract                 @relation(fields: [contractId], references: [id])
+  executions                TriggerExecution[]
 
   @@unique([contractId, revisionNumber])
   @@index([renderedPdfHash])
@@ -483,6 +495,40 @@ model LegalHold {
   @@map("legal_hold")
 }
 
+/// (mới) Bảng yêu cầu gia hạn hợp đồng
+model ContractRenewalRequest {
+  id                         String               @id @default(uuid()) @db.Uuid
+  contractId                 String               @map("contract_id") @db.Uuid
+  customerId                 String               @map("customer_id") @db.Uuid
+  providerId                 String               @map("provider_id") @db.Uuid
+  /// Ngày kết thúc hợp đồng cũ
+  currentEndDate             DateTime             @map("current_end_date") @db.Date
+  /// Ngày kết thúc hợp đồng mới
+  requestedEndDate           DateTime             @map("requested_end_date") @db.Date
+  /// Phiên bản hợp đồng cũ cần gia hạn
+  expectedContractRevision   Int                  @map("expected_contract_revision")
+  expectedContractRevisionId String?              @map("expected_contract_revision_id") @db.Uuid
+  status                     RenewalRequestStatus @default(PENDING)
+  /// Id của hợp đồng gia hạn
+  resultingContractId        String?              @unique @map("resulting_contract_id") @db.Uuid
+  /// Phiên bản hợp đồng gia hạn
+  resultingContractRevision  Int?                 @map("resulting_contract_revision")
+  /// Thời điểm xét duyệt
+  reviewedAt                 DateTime?            @map("reviewed_at") @db.Timestamptz(6)
+  /// Ghi chú kết quả (ví dụ như lý do từ chối)
+  decisionNote               String?              @map("decision_note") @db.VarChar(1000)
+  createdAt                  DateTime             @default(now()) @map("created_at")
+  updatedAt                  DateTime             @updatedAt @map("updated_at")
+  contract                   Contract             @relation(fields: [contractId], references: [id])
+  expectedRevision           ContractRevision?    @relation("RenewalExpectedRevision", fields: [expectedContractRevisionId], references: [id], onDelete: Restrict)
+  resultingContract          Contract?            @relation("RenewalResultContract", fields: [resultingContractId], references: [id], onDelete: Restrict)
+
+  @@index([providerId, status, createdAt(sort: Desc), id])
+  @@index([customerId, status, createdAt(sort: Desc), id])
+  @@index([contractId, createdAt(sort: Desc)])
+  @@map("contract_renewal_request")
+}
+
 enum ContractStatus {
   DRAFT
   PENDING_SIGNATURE
@@ -491,6 +537,7 @@ enum ContractStatus {
   TERMINATED
   CANCELLED
   PENDING_PAYMENT
+  WAIT
 }
 
 enum ContractTemplateStatus {
@@ -524,6 +571,7 @@ enum ViolationActionType {
   RESTRICT
   TERMINATE_CONTRACT
   NO_ACTION
+  REFUND
 }
 
 enum RestrictionScopeType {
@@ -607,4 +655,21 @@ model DocumentVector {
   @@index([docType, refId])
   @@index([providerId, customerId])
   @@map("document_vectors")
+}
+
+enum RenewalRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+  EXPIRED
+}
+
+enum ContractSettlementStatus {
+  /// Chưa có hóa đơn tất toán
+  NONE
+  /// Đang chờ thanh toán
+  PENDING_SETTLEMENT
+  /// Đã thanh toán
+  SETTLED
 }

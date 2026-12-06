@@ -198,6 +198,77 @@ export class BillingDomainEventsConsumer {
     }
   }
 
+  /** Tạo ledger hoàn cọc cho khách hàng để worker payout hằng ngày xử lý. */
+  async handleDepositRefundRequested(
+    envelope: EventEnvelope<{
+      contractId: string;
+      providerId: string;
+      customerId: string;
+      depositAmount: number;
+      reason?: string;
+    }>,
+  ): Promise<void> {
+    const consumerName = 'billing-deposit-refund-consumer';
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId: envelope.id,
+      eventType: envelope.eventType,
+      producer: envelope.source || 'servicehub.contract',
+      orderingKey: envelope.orderingKey,
+    });
+    if (!claimed) return;
+
+    try {
+      const payload = envelope.payload || ({} as any);
+      const amount = Math.round(Number(payload.depositAmount));
+      if (
+        !payload.contractId || !payload.providerId || !payload.customerId ||
+        !Number.isSafeInteger(amount) || amount <= 0
+      ) {
+        throw new Error('Deposit refund event is missing valid contract, parties, or amount.');
+      }
+
+      const referenceId = `DEPOSIT_REFUND:${payload.contractId}`;
+      await this.prisma.$transaction(async (tx) => {
+        const existing = await tx.ledger.findUnique({ where: { referenceId } });
+        if (existing) {
+          if (
+            existing.type !== 'REFUND' || existing.customerId !== payload.customerId ||
+            existing.providerId !== payload.providerId || Number(existing.amount) !== amount
+          ) {
+            throw new Error(`Conflicting deposit refund ledger for contract ${payload.contractId}.`);
+          }
+          return;
+        }
+
+        const now = new Date();
+        await tx.ledger.create({
+          data: {
+            providerId: payload.providerId,
+            customerId: payload.customerId,
+            invoiceId: null,
+            payoutBatchId: null,
+            type: 'REFUND',
+            amount,
+            currency: 'VND',
+            status: 'PENDING',
+            referenceId,
+            idempotencyKey: `customer-refund:${referenceId}:0`,
+            errorMessage: payload.reason ?? null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+      });
+
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+    } catch (err: any) {
+      this.logger.error(`[handleDepositRefundRequested] Failed ${envelope.id}: ${err?.message || err}`);
+      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id).catch(() => undefined);
+      throw err;
+    }
+  }
+
   /**
    * Ghi nhận các sự kiện đối soát dịch vụ / phát sinh không có giao dịch tiền tệ trực tiếp để không mất ACK.
    */

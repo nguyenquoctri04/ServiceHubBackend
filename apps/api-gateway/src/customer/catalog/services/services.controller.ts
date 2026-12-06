@@ -4,10 +4,13 @@ import {
     CUSTOMER_SERVICES,
 } from "@app/common/constants/customer.endpoint";
 import {
+    Body,
     Controller,
     Get,
     NotFoundException,
     Param,
+    ParseUUIDPipe,
+    Post,
     Query,
     UseGuards,
 } from "@nestjs/common";
@@ -16,8 +19,9 @@ import {
     GetRelatedServicesDto,
     MarketplaceServicesQueryDto,
 } from "@app/common/dto/customer/catalog";
-import { CurrentUser, OptionalJwtAuthGuard } from "@app/common";
+import { CurrentUser, JwtAuthGuard, OptionalJwtAuthGuard, Roles, RolesGuard } from "@app/common";
 import { CurrentUserPayload } from "apps/api-gateway/src/provider/provider.controller";
+import { CreateServiceReportDto } from "./dto/create-service-report.dto";
 
 @Controller(CUSTOMER_SERVICES)
 export class CustomerServicesController {
@@ -48,6 +52,24 @@ export class CustomerServicesController {
             throw new NotFoundException("Không tìm thấy dịch vụ.");
         }
         return result;
+    }
+
+    @Get("reports/mine")
+    @UseGuards(JwtAuthGuard, RolesGuard)
+    @Roles("CUSTOMER")
+    getMyServiceReports(@CurrentUser("id") reporterId: string) {
+        return this.service.getMyServiceReports(reporterId);
+    }
+
+    @Post(CUSTOMER_CATALOG_ENDPOINT.CREATE_SERVICE_REPORT)
+    @UseGuards(JwtAuthGuard, RolesGuard)
+    @Roles("CUSTOMER")
+    createServiceReport(
+        @Param("id", new ParseUUIDPipe()) serviceId: string,
+        @CurrentUser("id") reporterId: string,
+        @Body() dto: CreateServiceReportDto,
+    ) {
+        return this.service.createServiceReport(serviceId, reporterId, dto);
     }
 
     @Get(`${CUSTOMER_CATALOG_ENDPOINT.FETCH_SERVICE_DETAIL}/:id/relate`)

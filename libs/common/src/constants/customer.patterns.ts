@@ -47,6 +47,17 @@ export class CustomerPatterns {
     public static readonly GET_SERVICE_DETAIL =
         this.SERVICES + "get-service-detail";
 
+    public static readonly CREATE_SERVICE_REPORT =
+        this.SERVICES + "create-service-report";
+    public static readonly GET_MY_SERVICE_REPORTS =
+        this.SERVICES + "get-my-service-reports";
+    public static readonly ADMIN_LIST_SERVICE_REPORTS =
+        this.SERVICES + "admin-list-service-reports";
+    public static readonly ADMIN_GET_SERVICE_REPORT_DETAIL =
+        this.SERVICES + "admin-get-service-report-detail";
+    public static readonly ADMIN_REVIEW_SERVICE_REPORT =
+        this.SERVICES + "admin-review-service-report";
+
     public static readonly GET_RELATED_SERVICES =
         this.SERVICES + "get-related-services";
 
@@ -181,6 +192,9 @@ export class CustomerPatterns {
 
     public static readonly GET_CUSTOMER_INFORMATION =
         this.IDENTITIES + "get-customer-information";
+
+    public static readonly GET_CUSTOMER_REFUND_PAYOUT_PROFILE =
+        this.IDENTITIES + "get-customer-refund-payout-profile";
 
     public static readonly GET_SIGNATURE_INFOR =
         this.IDENTITIES + "get-signature-infor";

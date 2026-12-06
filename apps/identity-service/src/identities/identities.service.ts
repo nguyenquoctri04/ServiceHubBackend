@@ -9,7 +9,7 @@ import { ClientProxy } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { IdentityStatus } from '@prisma/client-identity';
-import { NotificationPatterns, NotificationTargetTypeValue } from '@app/common';
+import { NotificationPatterns, NotificationTargetTypeValue, SecureRpcService } from '@app/common';
 
 @Injectable()
 export class IdentitiesService {
@@ -18,6 +18,7 @@ export class IdentitiesService {
   constructor(
     private readonly prisma: PrismaService,
     @Inject('NOTIFICATION_SERVICE') private readonly notificationClient: ClientProxy,
+    private readonly secureRpc: SecureRpcService,
   ) { }
 
   async getProfile(id: string) {
@@ -432,13 +433,14 @@ export class IdentitiesService {
 
     const { passwordHash, ...safe } = updated;
 
-    // Emit in-app notification to the affected user
+    // Emit in-app notification via RabbitMQ (routing key = pattern string)
     const message =
       status === 'SUSPENDED'
         ? 'Tài khoản của bạn đã bị tạm khóa do vi phạm chính sách. Vui lòng liên hệ hỗ trợ để biết thêm chi tiết.'
         : 'Tài khoản của bạn đã được mở khóa. Bạn có thể đăng nhập lại bình thường.';
 
-    this.notificationClient.emit(
+    this.secureRpc.send(
+      this.notificationClient,
       { cmd: NotificationPatterns.CREATE_IN_APP },
       {
         userId: id,
@@ -446,7 +448,9 @@ export class IdentitiesService {
         content: message,
         type: status === 'SUSPENDED' ? 'ACCOUNT_LOCKED' : 'ACCOUNT_UNLOCKED',
       },
-    );
+    ).catch(() => {
+      this.logger.warn('[IdentitiesService] Failed to send in-app notification for account status change');
+    });
 
     return {
       ...safe,

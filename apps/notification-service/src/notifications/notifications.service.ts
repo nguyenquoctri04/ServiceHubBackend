@@ -105,7 +105,10 @@ export class NotificationsService implements OnModuleInit {
         createdBy: adminId,
         title: dto.title,
         content: dto.content,
-        payload: this.toJson(dto.payload),
+        payload: this.toJson({
+          ...(dto.payload || {}),
+          targetRole: dto.targetRole,   // persist so the admin list can display it
+        }),
       },
     );
   }

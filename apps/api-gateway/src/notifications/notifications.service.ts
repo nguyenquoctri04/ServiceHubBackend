@@ -3,6 +3,7 @@ import { ClientProxy } from "@nestjs/microservices";
 import { NotificationPatterns, SecureRpcService } from "@app/common";
 import { CreateAdminNotificationDto } from "./dto/create-admin-notification.dto";
 import { ListMyNotificationsDto } from "./dto/list-my-notifications.dto";
+import { AuditEmitterService } from "../shared/audit-emitter.service";
 
 type CurrentUser = {
   id: string;
@@ -18,11 +19,12 @@ export class GatewayNotificationsService {
     @Inject("NOTIFICATION_SERVICE")
     private readonly notificationClient: ClientProxy,
     private readonly secureRpc: SecureRpcService,
+    private readonly auditEmitter: AuditEmitterService,
   ) {}
 
-  createAdminNotification(dto: CreateAdminNotificationDto, user: CurrentUser) {
+  async createAdminNotification(dto: CreateAdminNotificationDto, user: CurrentUser) {
     this.logger.log(`[Gateway] createAdminNotification dto=${JSON.stringify(dto)} user=${JSON.stringify(user)}`);
-    return this.send(NotificationPatterns.ADMIN_CREATE, {
+    const result = await this.send(NotificationPatterns.ADMIN_CREATE, {
       title: dto.title,
       content: dto.content,
       targetType: dto.targetType,
@@ -31,6 +33,21 @@ export class GatewayNotificationsService {
       payload: dto.payload,
       currentUser: user,
     });
+
+    // Fire-and-forget audit emit sau khi tạo thông báo thành công
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: "notification-service",
+      action: "SEND_NOTIFICATION",
+      entityType: "Notification",
+      entityId:
+        (result as any)?.id ??
+        (result as any)?.data?.id ??
+        (result as any)?.notification?.id,
+      description: `Admin gửi thông báo: ${dto.title}`,
+    });
+
+    return result;
   }
 
   listAdmin(query: ListMyNotificationsDto, user: CurrentUser) {

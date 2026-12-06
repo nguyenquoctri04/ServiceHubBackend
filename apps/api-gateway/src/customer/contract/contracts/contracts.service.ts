@@ -6,6 +6,7 @@ import {
 } from "@app/common/dto/customer/contract";
 import { Inject, Injectable } from "@nestjs/common";
 import { ClientProxy } from "@nestjs/microservices";
+import { AuditEmitterService } from "../../../shared/audit-emitter.service";
 
 @Injectable()
 export class CustomerContractsService {
@@ -17,6 +18,8 @@ export class CustomerContractsService {
         private readonly signatureClient: ClientProxy,
 
         private readonly secureRpc: SecureRpcService,
+
+        private readonly auditEmitter: AuditEmitterService,
     ) {}
 
     async createServiceBooking(
@@ -25,7 +28,7 @@ export class CustomerContractsService {
         dto: CreateServiceBookingDto,
     ): Promise<boolean> {
 
-        return this.secureRpc.send<boolean>(
+        const result = await this.secureRpc.send<boolean>(
             this.contractClient,
             { cmd: CustomerPatterns.CREATE_SERVICE_BOOKING },
             {
@@ -34,6 +37,21 @@ export class CustomerContractsService {
                 fromEmail,
             },
         );
+
+        // Fire-and-forget audit emit sau khi tạo booking/hợp đồng thành công
+        this.auditEmitter.emit({
+            userId: customerId,
+            serviceName: "contract-service",
+            action: "CREATE_CONTRACT",
+            entityType: "Contract",
+            entityId:
+                (result as any)?.id ??
+                (result as any)?.contractId ??
+                (result as any)?.data?.id,
+            description: `Khách hàng tạo yêu cầu dịch vụ / hợp đồng (${fromEmail})`,
+        });
+
+        return result;
     }
 
     async getUsedServices(customerId: string, query: GetCustomerServicesDto) {

@@ -72,7 +72,7 @@ export class AuthService {
     }
 
     const userPayload = response.user || response;
-    const tokens = await this.generateTokens(userPayload, true);
+    const tokens = await this.generateTokens(userPayload, true, ipAddress);
 
     this.auditEmitter.emit({
       userId:      userPayload.id,
@@ -196,7 +196,7 @@ export class AuthService {
     }
   }
 
-  private async generateTokens(user: AuthenticatedUser, isNewLogin = false) {
+  private async generateTokens(user: AuthenticatedUser, isNewLogin = false, ipAddress?: string) {
     const normalizedUser: AuthenticatedUser = {
       ...user,
       isEkycVerified: user.isEkycVerified ?? false,
@@ -217,9 +217,10 @@ export class AuthService {
     if (isNewLogin) {
       const oldToken = await this.redisService.get(`refresh_token:${normalizedUser.id}`);
       if (oldToken) {
-        this.notificationClient.emit(
-          { cmd: NotificationPatterns.SESSION_DISPLACED },
-          { userId: normalizedUser.id },
+        this.secureRpc.emit(
+          this.notificationClient,
+          NotificationPatterns.SESSION_DISPLACED,
+          { userId: normalizedUser.id, ip: ipAddress },
         );
       }
     }

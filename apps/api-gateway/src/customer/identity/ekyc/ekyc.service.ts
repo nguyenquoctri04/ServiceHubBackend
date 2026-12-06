@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { SecureRpcService } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
+import { AuditEmitterService } from '../../../shared/audit-emitter.service';
 
 @Injectable()
 export class CustomerEkycService {
@@ -10,6 +11,8 @@ export class CustomerEkycService {
         private readonly identityClient: ClientProxy,
 
         private readonly secureRpc: SecureRpcService,
+
+        private readonly auditEmitter: AuditEmitterService,
     ) {}
 
     async submitVerification(
@@ -19,7 +22,7 @@ export class CustomerEkycService {
         frontImageUrl?:   string,
         selfieImageUrl?:  string,
     ) {
-        return this.secureRpc.send(
+        const result = await this.secureRpc.send(
             this.identityClient,
             { cmd: CustomerPatterns.SUBMIT_EKYC },
             {
@@ -30,6 +33,20 @@ export class CustomerEkycService {
                 selfieImageUrl,
             },
         );
+
+        // Fire-and-forget audit — chỉ emit khi eKYC đã được xác thực thành công
+        if (result && typeof result === 'object' && (result as any).success === true) {
+            this.auditEmitter.emit({
+                userId: identityId,
+                serviceName: 'identity-service',
+                action: 'EKYC_VERIFIED',
+                entityType: 'Identity',
+                entityId: identityId,
+                description: 'Xác thực eKYC thành công (submit)',
+            });
+        }
+
+        return result;
     }
 
     async ocrCccd(identityId: string, frontImageBuffer: Buffer) {
@@ -46,12 +63,26 @@ export class CustomerEkycService {
         frontImageBuffer:  Buffer,
         selfieImageBuffer: Buffer,
     ) {
-        return this.secureRpc.send(
+        const result = await this.secureRpc.send(
             this.identityClient,
             { cmd: CustomerPatterns.VERIFY_FACE },
             { identityId, frontImageBuffer, selfieImageBuffer },
             70000,
         );
+
+        // Fire-and-forget audit — chỉ emit khi xác thực khuôn mặt thành công
+        if (result && typeof result === 'object' && (result as any).success === true) {
+            this.auditEmitter.emit({
+                userId: identityId,
+                serviceName: 'identity-service',
+                action: 'EKYC_VERIFIED',
+                entityType: 'Identity',
+                entityId: identityId,
+                description: 'Xác thực eKYC thành công (face match)',
+            });
+        }
+
+        return result;
     }
 
     async resetEkyc(identityId: string) {

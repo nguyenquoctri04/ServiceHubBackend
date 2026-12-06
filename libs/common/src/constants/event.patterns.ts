@@ -30,6 +30,7 @@ export class BillingEventPatterns {
   public static readonly INVOICE_ISSUED = 'billing.invoice_issued.v1';
   public static readonly INVOICE_CANCELLED = 'billing.invoice_cancelled.v1';
   public static readonly REFUND_REQUESTED = 'billing.refund_requested.v1';
+  public static readonly VIOLATION_REFUND_APPROVED = 'billing.violation_refund_approved.v1';
   public static readonly FINE_INVOICE_CREATED = 'billing.fine_invoice_created.v1';
   public static readonly INVOICE_MARKED_OVERDUE = 'billing.invoice_marked_overdue.v1';
   public static readonly PAYMENT_REMIND = 'billing.payment_remind.v1';
@@ -39,6 +40,7 @@ export class BillingEventPatterns {
   public static readonly B2C_COMPENSATION_PROPOSED = 'billing.b2c_cancellation_compensation_proposed.v1';
   public static readonly ESCROW_RELEASE_REQUESTED = 'billing.escrow_release_requested.v1';
   public static readonly WARRANTY_DEPOSIT_RELEASED = 'billing.warranty_deposit_released.v1';
+  public static readonly DEPOSIT_REFUND_REQUESTED = 'billing.deposit_refund_requested.v1';
 }
 
 export class MeteringEventPatterns {
@@ -121,6 +123,7 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [BillingEventPatterns.INVOICE_ISSUED]: BILLING_SOURCES,
   [BillingEventPatterns.INVOICE_CANCELLED]: BILLING_SOURCES,
   [BillingEventPatterns.REFUND_REQUESTED]: BILLING_SOURCES,
+  [BillingEventPatterns.VIOLATION_REFUND_APPROVED]: CONTRACT_SOURCES,
   [BillingEventPatterns.FINE_INVOICE_CREATED]: BILLING_SOURCES,
   [BillingEventPatterns.INVOICE_MARKED_OVERDUE]: BILLING_SOURCES,
   [BillingEventPatterns.PAYMENT_REMIND]: [...CONTRACT_SOURCES, ...BILLING_SOURCES],
@@ -130,6 +133,7 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [BillingEventPatterns.B2C_COMPENSATION_PROPOSED]: CONTRACT_SOURCES,
   [BillingEventPatterns.ESCROW_RELEASE_REQUESTED]: CONTRACT_SOURCES,
   [BillingEventPatterns.WARRANTY_DEPOSIT_RELEASED]: CONTRACT_SOURCES,
+  [BillingEventPatterns.DEPOSIT_REFUND_REQUESTED]: CONTRACT_SOURCES,
 
   [MeteringEventPatterns.WINDOW_OPENED]: CONTRACT_SOURCES,
   [MeteringEventPatterns.SPIKE_DETECTED]: BILLING_SOURCES,

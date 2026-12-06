@@ -1,7 +1,8 @@
 import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { AppealStatus, ContractStatus, ViolationCaseStatus } from '@prisma/client-contract';
-import { RedisService, releaseRedisLock, tryAcquireRedisLock } from '@app/common';
+import { RedisService, releaseRedisLock, tryAcquireRedisLock, SecureRpcService } from '@app/common';
+import { ProviderBillingPatterns } from '@app/common/constants/provider.billing.patterns';
 import { PrismaService } from '../../prisma/prisma.service';
 import { TriggerExecutionLedgerService } from '../ledger/trigger-execution-ledger.service';
 import { BusinessHoursFilter } from './business-hours.filter';
@@ -26,9 +27,10 @@ export class TriggerScheduleScannerWorker implements OnModuleInit, OnModuleDestr
   constructor(
     private readonly prisma: PrismaService,
     private readonly ledger: TriggerExecutionLedgerService,
+    @Inject('BILLING_SERVICE') private readonly billingClient: ClientProxy,
+    private readonly secureRpc: SecureRpcService,
     @Optional() private readonly redisService?: RedisService,
     @Optional() @Inject('SIGNATURE_SERVICE') private readonly signatureClient?: ClientProxy,
-    @Optional() @Inject('BILLING_SERVICE') private readonly billingClient?: ClientProxy,
   ) {}
 
   onModuleInit() {
@@ -526,12 +528,32 @@ export class TriggerScheduleScannerWorker implements OnModuleInit, OnModuleDestr
               );
               if (added) scheduled++;
               else skipped++;
-            } else if (
+            }
+
+            if (
               daysSinceExpired >= 15 &&
               c.roomId &&
               Number(c.depositAmount || 0) > 0 &&
               refundDueTrigger
             ) {
+              let settlementStatus: { isSettled?: boolean };
+              try {
+                settlementStatus = await this.secureRpc.send(
+                  this.billingClient,
+                  { cmd: ProviderBillingPatterns.CONTRACT_INVOICE_SETTLEMENT_STATUS },
+                  { contractId: c.id },
+                );
+              } catch (error: any) {
+                this.logger.warn(`Không kiểm tra được tình trạng tất toán hợp đồng ${c.id}: ${error?.message || error}`);
+                skipped++;
+                continue;
+              }
+
+              if (settlementStatus?.isSettled !== true) {
+                skipped++;
+                continue;
+              }
+
               const added = await this.enqueueExecution(
                 refundDueTrigger,
                 c.id,

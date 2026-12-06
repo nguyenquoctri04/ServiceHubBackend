@@ -193,6 +193,9 @@ export class CustomerPatterns {
     public static readonly GET_CUSTOMER_INFORMATION =
         this.IDENTITIES + "get-customer-information";
 
+    public static readonly GET_CUSTOMER_REFUND_PAYOUT_PROFILE =
+        this.IDENTITIES + "get-customer-refund-payout-profile";
+
     public static readonly GET_SIGNATURE_INFOR =
         this.IDENTITIES + "get-signature-infor";
 

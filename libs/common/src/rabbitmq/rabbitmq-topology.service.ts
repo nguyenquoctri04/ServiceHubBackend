@@ -49,6 +49,7 @@ export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
     BillingEventPatterns.B2C_COMPENSATION_PROPOSED,
     BillingEventPatterns.ESCROW_RELEASE_REQUESTED,
     BillingEventPatterns.WARRANTY_DEPOSIT_RELEASED,
+    BillingEventPatterns.DEPOSIT_REFUND_REQUESTED,
   ],
 
   // contract_queue chỉ nhận explicit keys từ ngoài (tuyệt đối không bind contract.# hay billing.# tránh self-loop)

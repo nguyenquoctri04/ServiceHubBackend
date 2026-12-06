@@ -12,6 +12,44 @@ import { CustomerInformation } from "@app/common/dto/customer/identity";
 export class CustomerIdentitiesService {
     constructor(private readonly prisma: PrismaService) {}
 
+    async getCustomerRefundPayoutProfile(customerId: string) {
+        const identity = await this.prisma.identity.findUnique({
+            where: { id: customerId },
+            select: {
+                id: true,
+                status: true,
+                bin: true,
+                nameBank: true,
+                numberCard: true,
+                role: { select: { name: true } },
+            },
+        });
+        if (!identity || identity.role.name !== "CUSTOMER" || identity.status !== "ACTIVE") {
+            throw new RpcException({ statusCode: 404, message: "Không tìm thấy tài khoản khách hàng đang hoạt động." });
+        }
+
+        let bin = identity.bin;
+        if (!bin && identity.nameBank) {
+            const bank = await this.prisma.bank.findFirst({
+                where: {
+                    OR: [
+                        { name: { equals: identity.nameBank, mode: "insensitive" } },
+                        { shortName: { equals: identity.nameBank, mode: "insensitive" } },
+                        { code: { equals: identity.nameBank, mode: "insensitive" } },
+                    ],
+                },
+                select: { bin: true },
+            });
+            bin = bank?.bin ?? null;
+        }
+        return {
+            customerId: identity.id,
+            bin,
+            accountNumber: identity.numberCard,
+            bankName: identity.nameBank,
+        };
+    }
+
     async getConversationMemberNames(identityIds: string[]) {
         const ids = [...new Set((identityIds ?? []).filter(Boolean))];
         if (ids.length === 0) return {};

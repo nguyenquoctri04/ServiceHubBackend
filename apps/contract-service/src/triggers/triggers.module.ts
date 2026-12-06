@@ -1,4 +1,6 @@
 import { Module, OnModuleInit } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { ClientsModule } from '@nestjs/microservices';
 import { PrismaModule } from '../prisma/prisma.module';
 import { ClauseTriggerEvaluatorService } from './evaluator/clause-trigger-evaluator.service';
 import { PenaltyCapValidatorService } from './validators/penalty-cap-validator.service';
@@ -11,6 +13,7 @@ import { TriggerEventsController } from './consumers/trigger-events.controller';
 import { OutboxService } from '@app/common/reliability/outbox.service';
 import { InboxService } from '@app/common/reliability/inbox.service';
 import { TriggerHandlerRegistry } from './handlers/trigger-handler.registry';
+import { SERVICE_QUEUES, getRabbitMqClientOptions } from '@app/common';
 
 // Subphase 4.1: Lifecycle Handlers
 import { SignExpiryHandler } from './handlers/lifecycle/sign-expiry.handler';
@@ -50,7 +53,18 @@ import { PiiRetentionPurgeHandler } from './handlers/compliance-security/pii-ret
 import { IntegrityTamperHandler } from './handlers/compliance-security/integrity-tamper.handler';
 
 @Module({
-  imports: [PrismaModule],
+  imports: [
+    PrismaModule,
+    ClientsModule.registerAsync([
+      {
+        name: 'BILLING_SERVICE',
+        imports: [ConfigModule],
+        useFactory: (configService: ConfigService) =>
+          getRabbitMqClientOptions(SERVICE_QUEUES.BILLING, configService.get<string>('RABBITMQ_URL')),
+        inject: [ConfigService],
+      },
+    ]),
+  ],
   controllers: [TriggerEventsController],
   providers: [
     ClauseTriggerEvaluatorService,

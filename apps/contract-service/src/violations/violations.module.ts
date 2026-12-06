@@ -40,6 +40,16 @@ import { CustomerViolationsService } from './customer.violations.service';
           ),
         inject: [ConfigService],
       },
+      {
+        name: 'BILLING_SERVICE',
+        imports: [ConfigModule],
+        useFactory: (configService: ConfigService) =>
+          getRabbitMqClientOptions(
+            SERVICE_QUEUES.BILLING,
+            configService.get<string>('RABBITMQ_URL'),
+          ),
+        inject: [ConfigService],
+      },
     ]),
   ],
   controllers: [ViolationsController, CustomerViolationsController],

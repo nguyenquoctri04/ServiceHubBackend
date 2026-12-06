@@ -1,8 +1,8 @@
-import { IsBoolean, IsIn, IsNumber, IsOptional, IsString, Max, MaxLength, Min } from "class-validator";
+import { IsBoolean, IsIn, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from "class-validator";
 
 export class ResolveViolationDisputeDto {
   @IsString()
-  @IsIn(["WARNING", "REQUEST_CORRECTION", "FINE", "RESTRICT", "TERMINATE_CONTRACT", "NO_ACTION"])
+  @IsIn(["WARNING", "REQUEST_CORRECTION", "FINE", "REFUND", "RESTRICT", "TERMINATE_CONTRACT", "NO_ACTION"])
   actionType: string;
 
   @IsString()
@@ -15,7 +15,28 @@ export class ResolveViolationDisputeDto {
   @IsOptional()
   amount?: number;
 
+  @IsUUID()
+  @IsOptional()
+  invoiceId?: string;
+
+  @IsString()
+  @IsIn(["PERCENTAGE", "AMOUNT"])
+  @IsOptional()
+  refundMode?: "PERCENTAGE" | "AMOUNT";
+
+  @IsNumber()
+  @Min(0.01)
+  @Max(100)
+  @IsOptional()
+  ratePercent?: number;
+
   @IsBoolean()
   @IsOptional()
   createRestriction?: boolean;
+
+  /** Phạm vi áp dụng lệnh hạn chế khi actionType là RESTRICT. */
+  @IsString()
+  @IsIn(["PLATFORM", "PROVIDER", "SERVICE"])
+  @IsOptional()
+  restrictionScopeType?: "PLATFORM" | "PROVIDER" | "SERVICE";
 }

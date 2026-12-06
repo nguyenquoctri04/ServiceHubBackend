@@ -108,6 +108,8 @@ async function main() {
     { fileNum: 180, providerIdent: userId(204), customerIdent: userId(109) }, // PII blocked by LegalHold
     { fileNum: 181, providerIdent: userId(201), customerIdent: userId(110) }, // Tampered + Frozen (Admin unlock)
     { fileNum: 182, providerIdent: userId(201), customerIdent: userId(111) }, // Tampered ready for daily scan
+    { fileNum: 216, providerIdent: userId(201), customerIdent: userId(113) }, // HD-REN-NEW-WAIT-216 (Provider 1)
+    { fileNum: 226, providerIdent: userId(201), customerIdent: userId(110) }, // HD-DV-REN-NEW-WAIT-226 (Provider 26)
   ];
 
   for (const m of dualSignedFileMappings) {
@@ -136,8 +138,8 @@ async function main() {
     });
   }
 
-  // Hợp đồng PENDING_SIGNATURE mới có chữ ký của Provider, đang chờ Customer ký (triggers TRIG_SIGN_EXPIRY)
-  for (const pendingFileNum of [170, 171]) {
+  // Hợp đồng PENDING_SIGNATURE mới có chữ ký của Provider, đang chờ Customer ký (triggers TRIG_SIGN_EXPIRY & renewal WAIT/SIGN)
+  for (const pendingFileNum of [170, 171, 214]) {
     const provKeyId = activeKeyByIdentity.get(userId(201))!;
     const cfId = contractFileId(pendingFileNum);
     signatureInserts.push({

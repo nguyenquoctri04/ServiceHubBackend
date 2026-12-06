@@ -143,6 +143,22 @@ export const NOTIFICATION_EVENT_SPECS: Record<string, EventTemplateSpec> = {
     title: 'Nhắc & mở khóa hoàn trả tiền cọc',
     buildContent: (p) => p.message || `Hợp đồng ${p.contractNumber || ''} đã đến hạn hoàn trả tiền cọc.`,
   },
+  [ContractEventPatterns.RENEWAL_APPROVED]: {
+    recipients: ['CUSTOMER'],
+    entityType: 'CONTRACT',
+    title: 'Yêu cầu gia hạn hợp đồng đã được phê duyệt',
+    buildContent: (p) =>
+      p.initiatedBy === 'PROVIDER'
+        ? `Nhà cung cấp đã khởi tạo hợp đồng gia hạn ${p.newContractNumber || ''} từ hợp đồng ${p.contractNumber || ''}.`
+        : `Yêu cầu gia hạn hợp đồng ${p.contractNumber || ''} đã được phê duyệt. Hợp đồng gia hạn ${p.newContractNumber || ''} đang được hoàn thiện.`,
+  },
+  [ContractEventPatterns.RENEWAL_REJECTED]: {
+    recipients: ['CUSTOMER'],
+    entityType: 'CONTRACT',
+    title: 'Yêu cầu gia hạn hợp đồng bị từ chối',
+    buildContent: (p) =>
+      `Yêu cầu gia hạn hợp đồng ${p.contractNumber || ''} đã bị từ chối.${p.decisionNote ? ` Lý do: ${p.decisionNote}` : ''}`,
+  },
   [BillingEventPatterns.INVOICE_ISSUED]: {
     recipients: ['CUSTOMER'],
     entityType: 'INVOICE',
@@ -459,6 +475,12 @@ export class NotificationEventsController {
 
   @EventPattern(ContractEventPatterns.DEPOSIT_REFUND_DUE)
   onDepositRefundDue(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }
+
+  @EventPattern(ContractEventPatterns.RENEWAL_APPROVED)
+  onRenewalApproved(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }
+
+  @EventPattern(ContractEventPatterns.RENEWAL_REJECTED)
+  onRenewalRejected(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }
 
   @EventPattern(BillingEventPatterns.INVOICE_ISSUED)
   onInvoiceIssued(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }

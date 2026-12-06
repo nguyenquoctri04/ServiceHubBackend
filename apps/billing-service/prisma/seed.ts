@@ -3,6 +3,12 @@ import { PrismaClient as ContractClient } from "@prisma/client-contract";
 import { PrismaClient as CatalogClient } from "@prisma/client-catalog";
 import { PrismaClient as IdentityClient } from "@prisma/client-identity";
 import * as crypto from "crypto";
+import * as dotenv from "dotenv";
+import * as path from "path";
+import Redis from "ioredis";
+import { parseRedisUrl } from "../../../libs/common/src/utils/redis.config";
+
+dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
 
 const prisma = new PrismaClient();
 const contractPrisma = new ContractClient();
@@ -42,6 +48,38 @@ const propertyBaseRents = [
     6200000,  // 10: Hàng Xanh Residence
 ];
 
+async function clearPayoutRedisState(): Promise<number> {
+    const redis = new Redis({
+        ...parseRedisUrl(process.env.REDIS_CACHE_URL),
+        maxRetriesPerRequest: 2,
+        retryStrategy: () => null,
+    });
+    let deletedCount = 0;
+
+    try {
+        const explicitKeys = [
+            "payouts:retry:queue",
+            "payouts:retry:processing",
+            "payouts:retry:worker:lock",
+            "billing:customer-refunds:daily-lock",
+        ];
+        deletedCount += await redis.del(...explicitKeys);
+
+        let cursor = "0";
+        do {
+            const [nextCursor, keys] = await redis.scan(cursor, "MATCH", "payouts:*", "COUNT", 200);
+            cursor = nextCursor;
+            if (keys.length > 0) {
+                deletedCount += await redis.del(...keys);
+            }
+        } while (cursor !== "0");
+
+        return deletedCount;
+    } finally {
+        await redis.quit().catch(() => redis.disconnect());
+    }
+}
+
 async function main() {
     console.log("--> Đang seed Billing Service...");
 
@@ -80,8 +118,12 @@ async function main() {
         return rangeMatch?.id ?? null;
     };
 
-    // 1. CLEAR DỮ LIỆU CŨ THEO ĐÚNG THỨ TỰ PHỤ THUỘC (Ledger tham chiếu Invoice & PayoutBatch)
+    // 1. CLEAR DỮ LIỆU CŨ THEO ĐÚNG THỨ TỰ PHỤ THUỘC (Ledger tham chiếu Invoice, PayoutBatch & Settlement)
     await prisma.ledger.deleteMany();
+    await prisma.settlementAdjustmentAllocation.deleteMany();
+    await prisma.settlementAdjustment.deleteMany();
+    await prisma.settlementTranche.deleteMany();
+    await prisma.settlementPlan.deleteMany();
     await prisma.payoutBatch.deleteMany();
     await prisma.idempotencyRecord.deleteMany();
     await prisma.outboxMessage.deleteMany();
@@ -92,6 +134,8 @@ async function main() {
     await prisma.serviceUsage.deleteMany();
     await prisma.meterReading.deleteMany();
     await prisma.meter.deleteMany();
+
+    const clearedRedisKeys = await clearPayoutRedisState();
 
     // 2. TẠO 60 ĐỒNG HỒ ĐIỆN VÀ NƯỚC (CHO 10 BẤT ĐỘNG SẢN)
     const meterInserts = [];
@@ -179,6 +223,7 @@ async function main() {
                 providerId: provId,
                 total: baseRent,
                 status: "UNPAID",
+                purpose: "CONTRACT_DEPOSIT" as const,
                 createdAt: new Date(now.getTime() - 12 * 3600000),
                 updatedAt: new Date(now.getTime() - 12 * 3600000),
             });
@@ -207,6 +252,7 @@ async function main() {
             providerId: provId,
             total: baseRent,
             status: "PAID",
+            purpose: "CONTRACT_DEPOSIT" as const,
             createdAt: contractStartDate,
             updatedAt: contractStartDate,
         });
@@ -499,6 +545,7 @@ async function main() {
                 providerId: provId,
                 total: serviceAmount,
                 status: "UNPAID",
+                purpose: "CONTRACT_PREPAYMENT" as const,
                 createdAt: invDate,
                 updatedAt: invDate,
             });
@@ -885,18 +932,34 @@ async function main() {
     };
 
     // 5.1 Kịch bản Prepayment (Contract 169), Saga & Phạt vi phạm (tổng hợp từ tooling/seed-saga.ts)
-    const sagaInvoices = [
-        { id: "83000000-0000-4000-8000-000000000990", num: "INV-TRIG-PREPAY-169", cId: contractId(169), custId: userId(101), provId: providerId(11), spId: servicePriceId(31), total: 25000, status: "UNPAID" as InvoiceStatus },
-        { id: "83000000-0000-4000-8000-000000000991", num: "INV-SAGA-ACTIVATE-001", cId: "70000000-0000-4000-8000-000000000991", custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 16000000, status: "UNPAID" as InvoiceStatus },
-        { id: "83000000-0000-4000-8000-000000000992", num: "INV-SAGA-CANCEL-002", cId: "70000000-0000-4000-8000-000000000992", custId: userId(102), provId: providerId(1), spId: servicePriceId(1), total: 16000000, status: "UNPAID" as InvoiceStatus },
-        { id: "83000000-0000-4000-8000-000000000995", num: "INV-SAGA-FAIL-SIGN-005", cId: "70000000-0000-4000-8000-000000000995", custId: userId(103), provId: providerId(1), spId: servicePriceId(1), total: 16000000, status: "UNPAID" as InvoiceStatus },
-        { id: "83000000-0000-4000-8000-000000000996", num: "INV-PEN-DEMO001", cId: contractId(6), custId: userId(106), provId: providerId(1), spId: servicePriceId(1), total: 400000, status: "UNPAID" as InvoiceStatus },
+    const sagaInvoices: Array<{
+        id: string;
+        num: string;
+        cId: string;
+        custId: string;
+        provId: string;
+        spId: string;
+        total: number;
+        status: InvoiceStatus;
+        purpose?: "SERVICE" | "CONTRACT_PREPAYMENT" | "CONTRACT_DEPOSIT";
+    }> = [
+        { id: "83000000-0000-4000-8000-000000000990", num: "INV-TRIG-PREPAY-169", cId: contractId(169), custId: userId(101), provId: providerId(11), spId: servicePriceId(31), total: 25000, status: "UNPAID" as InvoiceStatus, purpose: "CONTRACT_PREPAYMENT" },
+        { id: "83000000-0000-4000-8000-000000000991", num: "INV-SAGA-ACTIVATE-001", cId: "70000000-0000-4000-8000-000000000991", custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 16000000, status: "UNPAID" as InvoiceStatus, purpose: "CONTRACT_PREPAYMENT" },
+        { id: "83000000-0000-4000-8000-000000000992", num: "INV-SAGA-CANCEL-002", cId: "70000000-0000-4000-8000-000000000992", custId: userId(102), provId: providerId(1), spId: servicePriceId(1), total: 16000000, status: "UNPAID" as InvoiceStatus, purpose: "CONTRACT_PREPAYMENT" },
+        { id: "83000000-0000-4000-8000-000000000995", num: "INV-SAGA-FAIL-SIGN-005", cId: "70000000-0000-4000-8000-000000000995", custId: userId(103), provId: providerId(1), spId: servicePriceId(1), total: 16000000, status: "UNPAID" as InvoiceStatus, purpose: "CONTRACT_PREPAYMENT" },
+        { id: "83000000-0000-4000-8000-000000000996", num: "INV-PEN-DEMO001", cId: contractId(6), custId: userId(106), provId: providerId(1), spId: servicePriceId(1), total: 400000, status: "UNPAID" as InvoiceStatus, purpose: "SERVICE" },
         // Hóa đơn cho bộ test AI Dispute (HD-AI-LONG-0201 & HD-AI-B2B-0202) để test tool get_contract_billing_summary
-        { id: "83000000-0000-4000-8000-000000009501", num: "INV-AI-B2B-PAID-202", cId: contractId(202), custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 10000000, status: "PAID" as InvoiceStatus },
-        { id: "83000000-0000-4000-8000-000000009502", num: "INV-AI-B2B-OVERDUE-202", cId: contractId(202), custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 10000000, status: "OVERDUE" as InvoiceStatus },
-        { id: "83000000-0000-4000-8000-000000009503", num: "INV-AI-B2B-UNPAID-202", cId: contractId(202), custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 2500000, status: "UNPAID" as InvoiceStatus },
-        { id: "83000000-0000-4000-8000-000000009504", num: "INV-AI-LONG-PAID-201", cId: contractId(201), custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 12000000, status: "PAID" as InvoiceStatus },
-        { id: "83000000-0000-4000-8000-000000009505", num: "INV-AI-LONG-OVERDUE-201", cId: contractId(201), custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 12000000, status: "OVERDUE" as InvoiceStatus },
+        { id: "83000000-0000-4000-8000-000000009501", num: "INV-AI-B2B-PAID-202", cId: contractId(202), custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 10000000, status: "PAID" as InvoiceStatus, purpose: "SERVICE" },
+        { id: "83000000-0000-4000-8000-000000009502", num: "INV-AI-B2B-OVERDUE-202", cId: contractId(202), custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 10000000, status: "OVERDUE" as InvoiceStatus, purpose: "SERVICE" },
+        { id: "83000000-0000-4000-8000-000000009503", num: "INV-AI-B2B-UNPAID-202", cId: contractId(202), custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 2500000, status: "UNPAID" as InvoiceStatus, purpose: "SERVICE" },
+        { id: "83000000-0000-4000-8000-000000009504", num: "INV-AI-LONG-PAID-201", cId: contractId(201), custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 12000000, status: "PAID" as InvoiceStatus, purpose: "SERVICE" },
+        { id: "83000000-0000-4000-8000-000000009505", num: "INV-AI-LONG-OVERDUE-201", cId: contractId(201), custId: userId(101), provId: providerId(1), spId: servicePriceId(1), total: 12000000, status: "OVERDUE" as InvoiceStatus, purpose: "SERVICE" },
+        // Hóa đơn đồng bộ cho các HĐ gia hạn / tất toán (giữ contract(210) không hóa đơn để test case 0 invoice)
+        { id: "83000000-0000-4000-8000-000000009601", num: "INV-REN-SETTLED-218", cId: contractId(218), custId: userId(115), provId: providerId(1), spId: servicePriceId(1), total: 16000000, status: "PAID" as InvoiceStatus, purpose: "SERVICE" },
+        { id: "83000000-0000-4000-8000-000000009602", num: "INV-REN-UNSETTLED-219", cId: contractId(219), custId: userId(116), provId: providerId(1), spId: servicePriceId(1), total: 16000000, status: "UNPAID" as InvoiceStatus, purpose: "SERVICE" },
+        { id: "83000000-0000-4000-8000-000000009603", num: "INV-DV-REN-UNSETTLED-228", cId: contractId(228), custId: userId(112), provId: providerId(26), spId: servicePriceId(56), total: 3500000, status: "OVERDUE" as InvoiceStatus, purpose: "SERVICE" },
+        { id: "83000000-0000-4000-8000-000000009604", num: "INV-DV-REN-SETTLED-229", cId: contractId(229), custId: userId(113), provId: providerId(26), spId: servicePriceId(55), total: 3500000, status: "PAID" as InvoiceStatus, purpose: "SERVICE" },
+        { id: "83000000-0000-4000-8000-000000009605", num: "INV-REN-READY-PAID-222", cId: contractId(222), custId: userId(118), provId: providerId(1), spId: servicePriceId(1), total: 16000000, status: "PAID" as InvoiceStatus, purpose: "SERVICE" },
     ];
     const sagaInvoiceInserts: any[] = [];
     const sagaInvoiceItemInserts: any[] = [];
@@ -915,6 +978,7 @@ async function main() {
             providerId: resolvedProvId,
             total: si.total,
             status: si.status,
+            purpose: si.purpose ?? ("SERVICE" as const),
             revision: 1,
             createdAt: now,
             updatedAt: now,
@@ -950,6 +1014,33 @@ async function main() {
                 paymentLinkId: "PAYLINK-FAILED-DEMO-001",
                 status: "FAILED",
                 createdAt: new Date(now.getTime() - 3600000),
+            },
+            {
+                id: paymentId(paymentCounter++),
+                invoiceId: "83000000-0000-4000-8000-000000009601",
+                paymentMethod: "TRANSFER",
+                paymentLinkId: "PAYLINK-REN-SETTLED-218",
+                status: "SUCCESS",
+                paidAt: new Date(now.getTime() - 10 * 86400000),
+                createdAt: new Date(now.getTime() - 10 * 86400000),
+            },
+            {
+                id: paymentId(paymentCounter++),
+                invoiceId: "83000000-0000-4000-8000-000000009604",
+                paymentMethod: "TRANSFER",
+                paymentLinkId: "PAYLINK-DV-REN-SETTLED-229",
+                status: "SUCCESS",
+                paidAt: new Date(now.getTime() - 12 * 86400000),
+                createdAt: new Date(now.getTime() - 12 * 86400000),
+            },
+            {
+                id: paymentId(paymentCounter++),
+                invoiceId: "83000000-0000-4000-8000-000000009605",
+                paymentMethod: "TRANSFER",
+                paymentLinkId: "PAYLINK-REN-READY-222",
+                status: "SUCCESS",
+                paidAt: new Date(now.getTime() - 5 * 86400000),
+                createdAt: new Date(now.getTime() - 5 * 86400000),
             },
         ],
         skipDuplicates: true,
@@ -1101,6 +1192,7 @@ async function main() {
     console.log(`   - ${paymentInserts.length + 2} Giao dịch thanh toán (TRANSFER, CASH, CARD - SUCCESS/FAILED/PENDING).`);
     console.log(`   - ${batchInserts.length} Đợt chi trả PayoutBatch.`);
     console.log(`   - ${ledgerInserts.length} Bút toán sổ cái Ledger + 4 OutboxMessage + Inbox + IdempotencyRecord.`);
+    console.log(`   - Đã dọn sạch ${clearedRedisKeys} khóa Redis liên quan đến payout/refund.`);
 }
 
 main()

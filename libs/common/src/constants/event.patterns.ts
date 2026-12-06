@@ -23,6 +23,8 @@ export class ContractEventPatterns {
   public static readonly PENALTY_ENFORCED = 'contract.penalty_enforced.v1';
   public static readonly RESTRICTION_LIFTED = 'contract.restriction_lifted.v1';
   public static readonly APPEAL_REMEDIED = 'contract.appeal_remedied.v1';
+  public static readonly RENEWAL_APPROVED = 'contract.renewal_approved.v1';
+  public static readonly RENEWAL_REJECTED = 'contract.renewal_rejected.v1';
 }
 
 export class BillingEventPatterns {
@@ -122,6 +124,8 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [ContractEventPatterns.PENALTY_ENFORCED]: CONTRACT_SOURCES,
   [ContractEventPatterns.RESTRICTION_LIFTED]: CONTRACT_SOURCES,
   [ContractEventPatterns.APPEAL_REMEDIED]: CONTRACT_SOURCES,
+  [ContractEventPatterns.RENEWAL_APPROVED]: CONTRACT_SOURCES,
+  [ContractEventPatterns.RENEWAL_REJECTED]: CONTRACT_SOURCES,
 
   [BillingEventPatterns.INVOICE_PAID]: BILLING_SOURCES,
   [BillingEventPatterns.INVOICE_ISSUED]: BILLING_SOURCES,

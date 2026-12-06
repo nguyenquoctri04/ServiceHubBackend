@@ -55,7 +55,7 @@ describe('ProviderContractsService', () => {
 
       await expect(service.hasRoomReferences('provider-1', 'room-1')).resolves.toEqual({ hasReferences: true });
       expect(prisma.contract.count).toHaveBeenCalledWith({
-        where: { providerId: 'provider-1', roomId: 'room-1', status: { in: ['DRAFT', 'PENDING_SIGNATURE', 'PENDING_PAYMENT', 'ACTIVE'] } },
+        where: { providerId: 'provider-1', roomId: 'room-1', status: { in: ['DRAFT', 'PENDING_SIGNATURE', 'PENDING_PAYMENT', 'WAIT', 'ACTIVE'] } },
       });
     });
   });

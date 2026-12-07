@@ -143,7 +143,7 @@ describe('PenaltyCapValidatorService', () => {
       expect(res.maxPenaltyCap).toBeNull();
       expect(res.maxRefundCap).toBeNull();
       expect(res.isPenaltyWithinCap).toBe(true);
-      expect(res.validationNote).toContain('maxPenaltyCap = null');
+      expect(res.validationNote).toContain('không thể tính trần phạt vi phạm tự động');
     });
 
     it('clamps statutory cap by contractual contractPenaltyPercentCap when lower', () => {

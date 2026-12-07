@@ -5,6 +5,8 @@ describe('TriggerScheduleScannerWorker (Fake Timers, VN Midnight Boundary & Feat
   let worker: TriggerScheduleScannerWorker;
   let mockPrisma: any;
   let mockLedger: any;
+  let mockBillingClient: any;
+  let mockSecureRpc: any;
   let mockRedis: any;
 
   const createTriggerDef = (code: string) => ({
@@ -37,6 +39,10 @@ describe('TriggerScheduleScannerWorker (Fake Timers, VN Midnight Boundary & Feat
     mockLedger = {
       recordOrGetExecution: jest.fn().mockResolvedValue({ isNew: true, execution: { id: 'exec-1' } }),
     };
+    mockBillingClient = {};
+    mockSecureRpc = {
+      send: jest.fn().mockResolvedValue({ isSettled: true }),
+    };
     mockRedis = {
       getClient: () => ({
         set: jest.fn().mockResolvedValue('OK'),
@@ -44,7 +50,7 @@ describe('TriggerScheduleScannerWorker (Fake Timers, VN Midnight Boundary & Feat
       }),
     };
 
-    worker = new TriggerScheduleScannerWorker(mockPrisma, mockLedger, mockRedis);
+    worker = new TriggerScheduleScannerWorker(mockPrisma, mockLedger, mockBillingClient, mockSecureRpc, mockRedis);
   });
 
   afterEach(() => {
@@ -155,7 +161,7 @@ describe('TriggerScheduleScannerWorker (Fake Timers, VN Midnight Boundary & Feat
         eval: jest.fn(),
       }),
     };
-    const busyWorker = new TriggerScheduleScannerWorker(mockPrisma, mockLedger, busyRedis);
+    const busyWorker = new TriggerScheduleScannerWorker(mockPrisma, mockLedger, mockBillingClient, mockSecureRpc, busyRedis);
     const res = await busyWorker.runMinuteScan(new Date());
     expect(res).toEqual({ scheduled: 0, skipped: 0 });
     expect(mockLedger.recordOrGetExecution).not.toHaveBeenCalled();

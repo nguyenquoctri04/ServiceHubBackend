@@ -76,6 +76,7 @@ describe('MetersService.getMeterDashboardStats', () => {
     expect(stats).toEqual({
       totalMeters: 12, // 6 active contracts * 2 distinct meters
       recordedMeters: 4,
+      recordedRoomIds: [],
     });
   });
 });

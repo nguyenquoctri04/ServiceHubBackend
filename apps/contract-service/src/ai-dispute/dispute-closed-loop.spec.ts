@@ -34,6 +34,7 @@ describe('CustomerViolationsService Closed-Loop humanOverride', () => {
       {} as any,
       {} as any,
       {} as any,
+      {} as any,
       mockSecureRpc,
       mockOutbox,
     );

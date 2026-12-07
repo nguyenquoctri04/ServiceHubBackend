@@ -52,10 +52,6 @@ export const DISPUTE_READONLY_TOOLS = [
         name: 'get_contract_billing_summary',
         description:
           'Lấy tóm tắt hóa đơn đã thanh toán, chưa thanh toán và quá hạn của hợp đồng đang tranh chấp.',
-        parameters: {
-          type: 'OBJECT',
-          properties: {},
-        },
       },
     ],
   },
@@ -64,11 +60,6 @@ export const DISPUTE_READONLY_TOOLS = [
 export const DISPUTE_TOOL_CONFIG_AUTO = {
   functionCallingConfig: {
     mode: 'AUTO',
-    allowedFunctionNames: [
-      'get_contract_clause',
-      'get_older_dispute_messages',
-      'get_contract_billing_summary',
-    ],
   },
 };
 
@@ -105,8 +96,10 @@ export class AiDisputeToolsService {
   }> {
     if (toolName === 'get_contract_clause') {
       const clauseKeys = Array.isArray(args?.clauseKeys)
-        ? args.clauseKeys.map((x: unknown) => String(x)).slice(0, 8)
-        : [];
+        ? args.clauseKeys.map((x: unknown) => String(x)).filter(Boolean).slice(0, 8)
+        : typeof args?.clauseKeys === 'string' && args.clauseKeys.trim()
+          ? [args.clauseKeys.trim()]
+          : [];
       const clauses = await this.contractRagService.getClausesByKeys(
         scope.contractId,
         clauseKeys,

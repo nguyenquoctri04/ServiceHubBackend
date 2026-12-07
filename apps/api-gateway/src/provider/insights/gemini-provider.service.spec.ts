@@ -276,5 +276,12 @@ describe('GeminiProviderService', () => {
       expect(result).toBeNull();
       expect(postSpy).not.toHaveBeenCalled();
     });
+
+    it('should not inject hardcoded P.202 violation warning when no expiring violation exists, and should request POSITIVE driver on revenue growth', () => {
+      const prompt = (service as any).buildUserPrompt(dummySnapshot) as string;
+      expect(prompt).not.toContain('P.202');
+      expect(prompt).toContain('KHÔNG có hợp đồng vi phạm sắp hết hạn');
+      expect(prompt).toContain('direction = "POSITIVE"');
+    });
   });
 });

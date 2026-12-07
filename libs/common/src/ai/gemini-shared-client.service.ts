@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosInstance } from 'axios';
 import Redis from 'ioredis';
+import { parseRedisUrl } from '../utils/redis.config';
 
 export const GLOBAL_AI_SEMAPHORE_KEY = 'sh:ai:semaphore:slots';
 export const GLOBAL_AI_BUCKET_KEY = 'sh:ai:ratelimit:bucket';
@@ -175,10 +176,12 @@ export class GeminiSharedClientService implements OnModuleDestroy {
       'redis://localhost:6379';
 
     try {
-      this.redisClient = new Redis(redisUrl, {
+      const redisOpts = parseRedisUrl(redisUrl);
+      this.redisClient = new Redis({
+        ...redisOpts,
         lazyConnect: true,
         maxRetriesPerRequest: 1,
-        connectTimeout: 2000,
+        connectTimeout: Math.max(redisOpts.connectTimeout ?? 0, 5000),
         retryStrategy: (times: number) =>
           this.isDestroyed ? null : Math.min(times * 2000, 30000),
       });

@@ -38,7 +38,13 @@
     "seed:billing": "npx tsx apps/billing-service/prisma/seed.ts",
     "seed:notification": "npx tsx apps/notification-service/prisma/seed.ts",
     "seed:audit": "npx tsx apps/audit-service/prisma/seed.ts",
-    "seed": "npm run seed:identity && npm run seed:catalog && npm run seed:contract && npm run seed:signature && npm run seed:billing && npm run seed:notification && npm run seed:audit"
+    "seed": "npm run seed:identity && npm run seed:catalog && npm run seed:contract && npm run seed:signature && npm run seed:billing && npm run seed:notification && npm run seed:audit",
+    "eval:ai": "npx tsx evals/run-eval.ts run",
+    "eval:ai:dry": "npx tsx evals/run-eval.ts run --dry-run",
+    "eval:ai:generate": "npx tsx evals/run-eval.ts generate",
+    "eval:ai:grade": "npx tsx evals/run-eval.ts grade",
+    "eval:ai:compare": "npx tsx evals/run-eval.ts compare",
+    "eval:ai:calibrate": "npx tsx evals/run-eval.ts calibrate"
   },
   "dependencies": {
     "@nestjs/axios": "^12.0.1",

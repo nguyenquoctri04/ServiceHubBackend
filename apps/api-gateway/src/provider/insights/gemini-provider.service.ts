@@ -456,6 +456,29 @@ export class GeminiProviderService implements OnModuleDestroy {
       snapshot.contracts?.pendingViolationCount ??
       snapshot.contracts?.violationCount ??
       0;
+    const expiringWithViolation = (snapshot.contracts?.topExpiring || []).filter(
+      (c) => Boolean(c.hasViolation),
+    );
+    const hasRevenueGrowth = snapshot.revenue.deltaAmount > 0;
+    const isIncompleteOrStale =
+      snapshot.revenue.status === 'PARTIAL' || snapshot.revenue.status === 'STALE';
+
+    const propertyContextGuidance = isExternal
+      ? '- Đối với Dịch vụ Tiện ích: Phân tích áp lực giữa uy tín thương hiệu (khiếu nại SLA), dòng tiền cung ứng vật tư do nợ cước tồn đọng, và cơ hội giữ chân khách hàng định kỳ (retention). Tuyệt đối KHÔNG nhắc đến phòng trống hay công tơ điện nước.'
+      : [
+          '- Đối với Cơ sở Lưu trú: Chỉ phân tích tắc nghẽn thanh khoản khi có nợ cước (unpaidAmount > 0), chỉ phân tích phòng trống khi còn phòng trống thực tế.',
+          expiringWithViolation.length > 0
+            ? `- CẢNH BÁO AN NINH CÓ THẬT: Hợp đồng sắp hết hạn tại (${expiringWithViolation.map((c) => c.roomName || c.contractNumber).join(', ')}) đang có vi phạm nội quy (hasViolation: true) -> TUYỆT ĐỐI KHÔNG GIA HẠN TỰ ĐỘNG, phải tái đàm phán tăng cọc siết kỷ luật hoặc chuẩn bị thu hồi phòng.`
+            : '- KHÔNG có hợp đồng vi phạm sắp hết hạn (hasViolation đều false hoặc danh sách rỗng): Tuyệt đối KHÔNG bịa đặt cảnh báo vi phạm an ninh hay cấm gia hạn đối với các hợp đồng sắp hết hạn bình thường.',
+        ].join('\n   ');
+
+    const growthDriverGuidance = hasRevenueGrowth
+      ? `- Doanh thu kỳ này TĂNG +${snapshot.revenue.deltaAmount.toLocaleString('vi-VN')} VNĐ (+${snapshot.revenue.deltaPercent}%): BẮT BUỘC phải có ít nhất 1 mục trong revenueDrivers với direction = "POSITIVE" và impactAmount > 0 phản ánh đúng mức tăng trưởng từ dữ liệu snapshot (có thể nêu thêm rủi ro nợ cước/phòng trống dạng NEGATIVE nếu thực tế > 0).`
+      : '';
+
+    const dataQualityGuidance = isIncompleteOrStale
+      ? `- LƯU Ý CHẤT LƯỢNG DỮ LIỆU: revenue.status đang là "${snapshot.revenue.status}". Phải nêu rõ trong summary rằng dữ liệu Billing hiện chưa đầy đủ hoặc chưa cập nhật mới nhất, tuyệt đối không suy diễn nguyên nhân vô căn cứ.`
+      : '';
 
     return `<executive_mandate>
 Bạn đang cung cấp bản chẩn đoán điều hành chuyên sâu (Diagnostic & Prescriptive Insights) cho ${focusType} trong kỳ ${snapshot.period}.
@@ -465,19 +488,16 @@ Các thẻ KPI trên màn hình đã hiển thị rõ: Doanh thu (${snapshot.rev
 TUYỆT ĐỐI KHÔNG ĐỌC LẠI CÁC SỐ LIỆU ĐÓ NHƯ BẢN THỐNG KÊ THÔ!
 
 YÊU CẦU ĐẶC BIỆT CHO ĐOẠN TÓM TẮT (summary):
-1. Viết từ 2 đến 4 câu đĩnh đạc như một Giám đốc Vận hành (COO) báo cáo chiến lược cho Ban Giám Đốc.
+1. Viết từ 2 đến 4 câu đĩnh đạc như một Giám đốc Vận hành (COO) báo cáo chiến lược cho Ban Giám Đốc, chỉ bám sát 100% sự thật trong <snapshot>.
 2. Bắt đầu TRỰC DIỆN bằng chẩn đoán nguyên nhân cốt lõi (Root Cause) và rủi ro liên miền:
-   ${isExternal
-        ? '- Đối với Dịch vụ Tiện ích: Phân tích áp lực kép giữa uy tín thương hiệu (khiếu nại SLA) và nguy cơ đứt gãy dòng tiền mua vật tư do nợ cước tồn đọng, cùng cơ hội giữ chân khách hàng định kỳ (retention). Tuyệt đối KHÔNG nhắc đến phòng trống hay công tơ điện nước.'
-        : '- Đối với Cơ sở Lưu trú: Chỉ rõ sự tắc nghẽn thanh khoản (doanh số nằm trên giấy do phần lớn là nợ cước) và nguyên nhân hụt doanh thu là do phòng trống chưa khai thác chứ không phải do khách bỏ đi (churn = 0%). Cảnh báo đặc biệt về hợp đồng P.202 sắp hết hạn đang có vi phạm nội quy -> TUYỆT ĐỐI KHÔNG GIA HẠN TỰ ĐỘNG mà phải tái đàm phán tăng cọc siết kỷ luật hoặc chuẩn bị thu hồi phòng.'
-      }
-3. Đề xuất giải pháp chiến lược: Tái cấu trúc chính sách cọc & đóng gói combo tiện ích từ Catalog để kích cầu thay vì hạ giá niêm yết.
+   ${propertyContextGuidance}
+${dataQualityGuidance ? `   ${dataQualityGuidance}\n` : ''}3. Đề xuất giải pháp chiến lược: Tái cấu trúc chính sách cọc & đóng gói combo tiện ích từ Catalog để kích cầu thay vì hạ giá niêm yết.
 
 YÊU CẦU CHO CÁC BIẾN ĐỘNG (revenueDrivers):
-Lượng hóa Tổn thất Cơ hội & Rủi ro Dòng tiền thay vì chỉ lặp lại số thô:
-- Tổn thất cơ hội từ phòng trống: Ước tính thất thoát doanh thu tiềm năng (impactAmount âm).
-- Rủi ro phong tỏa dòng tiền do nợ cước quá hạn: Số tiền nợ quá hạn đe dọa thanh khoản (impactAmount âm).
-- Rủi ro tranh chấp cọc & uy tín từ hợp đồng vi phạm sắp hết hạn hoặc khiếu nại SLA dịch vụ.
+${growthDriverGuidance ? `${growthDriverGuidance}\n` : ''}Lượng hóa Tổn thất Cơ hội, Rủi ro Dòng tiền hoặc Tăng trưởng thực tế chỉ dựa trên số liệu có trong <snapshot>:
+- Khoản tăng trưởng (direction: 'POSITIVE'): impactAmount dương (+).
+- Tổn thất cơ hội từ phòng trống thực tế (nếu > 0) hoặc rủi ro nợ cước quá hạn thực tế (nếu > 0): direction: 'NEGATIVE', impactAmount âm (-).
+- Rủi ro tranh chấp cọc & uy tín nếu có hợp đồng vi phạm (hasViolation: true) hoặc khiếu nại SLA thực tế (> 0).
 </executive_mandate>
 
 <snapshot>

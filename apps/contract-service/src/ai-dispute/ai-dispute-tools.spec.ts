@@ -170,6 +170,25 @@ describe('AiDisputeToolsService, AiDisputeWorker & Shadow Mode 10-Trap Suite', (
       4000,
     );
     expect(billingRes.result.overdueCount).toBe(2);
+
+    // Also supports single string clauseKeys emitted by some Gemini function calls
+    mockRagService.getClausesByKeys.mockResolvedValueOnce([
+      {
+        chunkKey: 'Điều 9 (Bất khả kháng)',
+        contentChunk: 'Miễn trừ trách nhiệm do thiên tai.',
+      },
+    ]);
+    const singleStrRes = await toolsService.executeReadOnlyTool(
+      'get_contract_clause',
+      { clauseKeys: 'Điều 9' },
+      scope,
+      vault,
+    );
+    expect(mockRagService.getClausesByKeys).toHaveBeenCalledWith(
+      'contract-locked',
+      ['Điều 9'],
+    );
+    expect(singleStrRes.result.foundCount).toBe(1);
   });
 
   it('executes MAX_TOOL_TURNS = 1 when bucket >= 3 RPM and forces NONE when < 3 RPM', async () => {

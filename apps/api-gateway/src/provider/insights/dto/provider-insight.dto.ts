@@ -6,7 +6,7 @@ import { z } from 'zod';
  * Chặn đứng XSS, open-redirect, javascript: URI hoặc domain ngoài.
  */
 export const ROUTE_ALLOWLIST_REGEX =
-  /^\/provider\/(contracts|billing|customers|properties|violations|catalog|meter-reading)(\/[a-zA-Z0-9_-]+)*(\?[a-zA-Z0-9_=&.-]+)?$/;
+  /^\/provider\/(dashboard|revenue|settings|contracts|billing|customers|properties|violations|catalog|meter-reading)(\/[a-zA-Z0-9_-]+)*(\?[a-zA-Z0-9_=&.-]+)?$/;
 
 /**
  * Hàm kiểm tra và khử nhiễm targetRoute

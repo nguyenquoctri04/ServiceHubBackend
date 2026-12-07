@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
+import { parseRedisUrl } from '@app/common';
 import { SnapshotBuilderService } from './snapshot-builder.service';
 import { GeminiProviderService } from './gemini-provider.service';
 import { AuditEmitterService } from '../../shared/audit-emitter.service';
@@ -32,10 +33,12 @@ export class ProviderInsightsService implements OnModuleDestroy {
       'redis://localhost:6379';
 
     try {
-      this.redisClient = new Redis(redisUrl, {
+      const redisOpts = parseRedisUrl(redisUrl);
+      this.redisClient = new Redis({
+        ...redisOpts,
         lazyConnect: true,
         maxRetriesPerRequest: 1,
-        connectTimeout: 2000,
+        connectTimeout: Math.max(redisOpts.connectTimeout ?? 0, 5000),
         retryStrategy: (times: number) =>
           this.isDestroyed ? null : Math.min(times * 2000, 30000),
       });

@@ -5,6 +5,8 @@ export class ProviderContractPatterns {
   public static readonly SIGNING_FILE_FIND = 'contracts.signingFile.find';
   public static readonly REVOKE = 'contracts.revoke';
   public static readonly CANCEL = 'contracts.cancel';
+  public static readonly RENEWAL_REQUEST_REVIEW = 'contracts.renewalRequest.review';
+  public static readonly RENEWAL_REQUEST_LIST = 'contracts.renewalRequest.list';
   public static readonly FIND = 'contracts.find';
   public static readonly SEARCH = 'contracts.search';
   public static readonly FIND_ONE = 'contracts.findOne';
@@ -47,6 +49,7 @@ export class ProviderIdentityPatterns {
   public static readonly GET_BY_ID_FOR_IDENTITY = 'providers.getByIdForIdentity';
   public static readonly GET_PROFILE = 'providers.getProfile';
   public static readonly UPDATE_PROFILE = 'providers.updateProfile';
+  public static readonly LOOKUP_BANK_ACCOUNT = 'providers.lookupBankAccount';
   public static readonly ADD_LEGAL_DOCUMENT = 'providers.addLegalDocument';
   public static readonly GET_MY_PROVIDERS = 'providers.getMyProviders';
   public static readonly CREATE = 'providers.create';

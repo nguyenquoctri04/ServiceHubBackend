@@ -1,13 +1,15 @@
 import { Body, Controller, Get, Inject, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
-import { CurrentUser, JwtAuthGuard, ProviderBillingPatterns, ProviderContractPatterns, ProviderIdentityPatterns, Roles, RolesGuard } from '@app/common';
+import { CurrentUser, JwtAuthGuard, NotificationPatterns, ProviderBillingPatterns, ProviderContractPatterns, ProviderIdentityPatterns, Roles, RolesGuard } from '@app/common';
 import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
 import { ProviderCacheService } from '../provider-cache.service';
 import { ProviderBffService } from '../provider-bff.service';
 import { CatalogPatterns } from '@app/common/constants/catalog.patterns';
+import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { AuditEmitterService } from '../../shared/audit-emitter.service';
 import { CurrentUserPayload } from '../provider.controller';
 import { UpdateProviderProfileDto } from '../dto/update-provider-profile.dto';
+import { LookupCustomerBankAccountDto } from '@app/common/dto/customer/identity/lookup-customer-bank-account.dto';
 import { CreateLegalDocumentDto } from '../dto/create-legal-document.dto';
 import { CreateProviderDto } from '../dto/create-provider.dto';
 import { DashboardRoomsQueryDto } from '../dto/meter.dto';
@@ -21,6 +23,7 @@ export class ProviderProfileController {
     @Inject('CATALOG_SERVICE') private readonly catalogClient: ClientProxy,
     @Inject('CONTRACT_SERVICE') private readonly contractClient: ClientProxy,
     @Inject('BILLING_SERVICE') private readonly billingClient: ClientProxy,
+    @Inject('NOTIFICATION_SERVICE') private readonly notificationClient: ClientProxy,
     private readonly proxy: GatewayProxyService,
     private readonly providerCache: ProviderCacheService,
     private readonly providerBffService: ProviderBffService,
@@ -35,6 +38,61 @@ export class ProviderProfileController {
       { cmd: ProviderIdentityPatterns.GET_PROFILE },
       { identityId: user.id, providerId },
     );
+  }
+
+  @Get('profile/banks')
+  async getBanks() {
+    return this.proxy.send(
+      this.identityClient,
+      { cmd: CustomerPatterns.GET_BANKS },
+      {},
+    );
+  }
+
+  @Post('profile/bank-account/lookup')
+  async lookupBankAccount(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() dto: LookupCustomerBankAccountDto,
+  ) {
+    const providerId = await this.providerCache.resolveActiveProvider(user);
+    const result = await this.proxy.send<{ accountName: string }>(
+      this.identityClient,
+      { cmd: ProviderIdentityPatterns.LOOKUP_BANK_ACCOUNT },
+      {
+        identityId: user.id,
+        providerId,
+        bankId: dto.bankId,
+        numberCard: dto.numberCard,
+      },
+      undefined,
+      15000,
+    );
+
+    let delivered = false;
+    try {
+      await this.proxy.send(
+        this.notificationClient,
+        { cmd: NotificationPatterns.BANK_ACCOUNT_LOOKUP_RESULT },
+        {
+          userId: user.id,
+          requestId: dto.requestId,
+          bankId: dto.bankId,
+          numberCard: dto.numberCard,
+          accountName: result.accountName,
+        },
+        undefined,
+        3000,
+      );
+      delivered = true;
+    } catch {
+      // HTTP response remains a fallback when the socket is temporarily unavailable.
+    }
+
+    return {
+      requestId: dto.requestId,
+      accountName: result.accountName,
+      delivered,
+    };
   }
 
   @Put('profile')

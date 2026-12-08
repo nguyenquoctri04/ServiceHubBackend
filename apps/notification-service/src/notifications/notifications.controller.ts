@@ -34,6 +34,25 @@ export class NotificationsController {
     return { success: true };
   }
 
+  @MessagePattern({ cmd: NotificationPatterns.BANK_ACCOUNT_LOOKUP_RESULT })
+  emitBankAccountLookupResult(
+    @Payload() payload: {
+      userId: string;
+      requestId: string;
+      bankId: number;
+      numberCard: string;
+      accountName: string;
+    },
+  ) {
+    this.gateway.emitBankAccountLookupResult(payload.userId, {
+      requestId: payload.requestId,
+      bankId: payload.bankId,
+      numberCard: payload.numberCard,
+      accountName: payload.accountName,
+    });
+    return { success: true };
+  }
+
   // // ── Provider / In-app patterns (HEAD) ───────────────────────────────────
 
   // /**
@@ -116,6 +135,11 @@ export class NotificationsController {
   @MessagePattern({ cmd: NotificationPatterns.USER_LIST })
   listForUser(@Payload() payload: ListNotificationsDto) {
     return this.service.listForUser(payload);
+  }
+
+  @MessagePattern({ cmd: NotificationPatterns.USER_DETAIL })
+  getUserNotificationDetail(@Payload() payload: MarkNotificationReadDto) {
+    return this.service.getDetailForUser(payload);
   }
 
   @MessagePattern({ cmd: NotificationPatterns.USER_MARK_READ })

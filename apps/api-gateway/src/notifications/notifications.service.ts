@@ -55,6 +55,13 @@ export class GatewayNotificationsService {
     });
   }
 
+  detailMine(notificationId: string, user: CurrentUser) {
+    return this.send(NotificationPatterns.USER_DETAIL, {
+      notificationId,
+      userId: user.id,
+    });
+  }
+
   markAllRead(user: CurrentUser) {
     return this.send(NotificationPatterns.USER_MARK_ALL_READ, {
       userId: user.id,

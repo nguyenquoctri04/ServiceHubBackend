@@ -63,21 +63,23 @@ model MeterReading {
 }
 
 model Invoice {
-  id              String          @id @default(uuid()) @db.Uuid
-  invoiceNumber   String          @unique @map("invoice_number")
-  customerId      String?         @map("customer_id") @db.Uuid
-  contractId      String?         @map("contract_id") @db.Uuid
-  billingPeriodId String?         @map("billing_period_id") @db.Uuid
-  providerId      String          @map("provider_id") @db.Uuid
-  total           Decimal         @db.Decimal(18, 2)
-  status          InvoiceStatus
-  createdAt       DateTime        @map("created_at")
-  updatedAt       DateTime        @map("updated_at")
-  revision        Int             @default(1)
-  items           InvoiceItem[]
-  ledgerEntries   Ledger[]
-  payments        Payment[]
-  settlementPlan  SettlementPlan?
+  id                   String          @id @default(uuid()) @db.Uuid
+  invoiceNumber        String          @unique @map("invoice_number")
+  customerId           String?         @map("customer_id") @db.Uuid
+  contractId           String?         @map("contract_id") @db.Uuid
+  billingPeriodId      String?         @map("billing_period_id") @db.Uuid
+  providerId           String          @map("provider_id") @db.Uuid
+  total                Decimal         @db.Decimal(18, 2)
+  status               InvoiceStatus
+  createdAt            DateTime        @map("created_at")
+  updatedAt            DateTime        @map("updated_at")
+  revision             Int             @default(1)
+  purpose              InvoicePurpose  @default(SERVICE)
+  requiredPaymentCount Int             @default(1) @map("required_payment_count")
+  items                InvoiceItem[]
+  ledgerEntries        Ledger[]
+  payments             Payment[]
+  settlementPlan       SettlementPlan?
 
   @@index([customerId])
   @@index([contractId])
@@ -124,11 +126,13 @@ model Payment {
 }
 
 model PayoutBatch {
-  id            String            @id @default(uuid()) @db.Uuid
-  batchId       String            @map("batch_id")
-  status        PayoutBatchStatus
-  createdAt     DateTime          @map("created_at")
-  ledgerEntries Ledger[]
+  id                 String            @id @default(uuid()) @db.Uuid
+  batchId            String            @map("batch_id")
+  status             PayoutBatchStatus
+  createdAt          DateTime          @map("created_at")
+  idempotencyKey     String?           @unique @map("idempotency_key")
+  requestReferenceId String?           @unique @map("request_reference_id")
+  ledgerEntries      Ledger[]
 
   @@map("payout_batch")
 }
@@ -394,6 +398,13 @@ enum InvoiceStatus {
   UNPAID
   PAID
   OVERDUE
+  CANCELLED
+}
+
+enum InvoicePurpose {
+  SERVICE
+  CONTRACT_PREPAYMENT
+  CONTRACT_DEPOSIT
 }
 
 enum PaymentMethod {
@@ -425,6 +436,7 @@ enum LedgerType {
   PAYOUT
   REFUND
   PROVIDER_RECOVERY
+  DEPOSIT
 }
 
 enum LedgerStatus {

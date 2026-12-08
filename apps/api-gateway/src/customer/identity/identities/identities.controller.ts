@@ -1,8 +1,10 @@
 import { CUSTOMER_IDENTITIES, CUSTOMER_IDENTITY_ENDPOINT } from "@app/common/constants/customer.endpoint";
-import { Controller, Get, Param, UseGuards } from "@nestjs/common";
+import { Body, Controller, Get, Param, Post, UseGuards } from "@nestjs/common";
 import { CustomerIdentitiesService } from "./identities.service";
-import { CurrentUser, JwtAuthGuard, OptionalJwtAuthGuard } from "@app/common";
+import { CurrentUser, JwtAuthGuard, OptionalJwtAuthGuard, Roles } from "@app/common";
 import { CurrentUserPayload } from "apps/api-gateway/src/provider/provider.controller";
+import { UpdateCustomerBankAccountDto } from "@app/common/dto/customer/identity/update-customer-bank-account.dto";
+import { LookupCustomerBankAccountDto } from "@app/common/dto/customer/identity/lookup-customer-bank-account.dto";
 
 @Controller(CUSTOMER_IDENTITIES)
 @UseGuards(JwtAuthGuard)
@@ -32,5 +34,38 @@ export class CustomerIdentitiesController {
         }
 
         return this.service.getCustomerInformation(user.id);
+    }
+
+    @Get(CUSTOMER_IDENTITY_ENDPOINT.BANKS)
+    @Roles("CUSTOMER")
+    async getBanks() {
+        return this.service.getBanks();
+    }
+
+    @Post(CUSTOMER_IDENTITY_ENDPOINT.BANK_ACCOUNT)
+    @Roles("CUSTOMER")
+    async updateBankAccount(
+        @CurrentUser() user: CurrentUserPayload,
+        @Body() dto: UpdateCustomerBankAccountDto,
+    ) {
+        return this.service.updateBankAccount(user.id, dto);
+    }
+
+    @Post(CUSTOMER_IDENTITY_ENDPOINT.BANK_ACCOUNT_LOOKUP)
+    @Roles("CUSTOMER")
+    async lookupBankAccount(
+        @CurrentUser() user: CurrentUserPayload,
+        @Body() dto: LookupCustomerBankAccountDto,
+    ) {
+        return this.service.lookupBankAccount(user.id, dto);
+    }
+
+    @Post(CUSTOMER_IDENTITY_ENDPOINT.BANK_ACCOUNT_LOOKUP_LEGACY)
+    @Roles("CUSTOMER")
+    async lookupBankAccountLegacy(
+        @CurrentUser() user: CurrentUserPayload,
+        @Body() dto: LookupCustomerBankAccountDto,
+    ) {
+        return this.service.lookupBankAccountLegacy(user.id, dto);
     }
 }

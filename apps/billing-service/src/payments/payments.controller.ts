@@ -1,5 +1,7 @@
 import { Controller } from '@nestjs/common';
 import { EventPattern, Payload } from '@nestjs/microservices';
+import { MessagePattern } from '@nestjs/microservices';
+import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { BillingEventPatterns } from '@app/common';
 import { PaymentsService } from './payments.service';
 import { PayoutsService } from '../payouts/payouts.service';
@@ -28,5 +30,10 @@ export class PaymentsController {
     };
   }) {
     return this.payoutsService.handleViolationRefundApproved(envelope.payload);
+  }
+
+  @MessagePattern({ cmd: CustomerPatterns.FINALIZE_CONTRACT_RENEWAL })
+  finalizeContractRenewal(@Payload() payload: { renewalContractId: string; previousContractId: string }) {
+    return this.payoutsService.finalizeContractRenewal(payload);
   }
 }

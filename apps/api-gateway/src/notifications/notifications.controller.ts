@@ -62,6 +62,14 @@ export class GatewayNotificationsController {
     return this.service.unreadCount(user);
   }
 
+  @Get("notifications/me/:id")
+  detailMine(
+    @Param("id") notificationId: string,
+    @CurrentUser() user: CurrentUserPayload,
+  ) {
+    return this.service.detailMine(notificationId, user);
+  }
+
   @Patch("notifications/me/:id/read")
   markRead(
     @Param("id") notificationId: string,

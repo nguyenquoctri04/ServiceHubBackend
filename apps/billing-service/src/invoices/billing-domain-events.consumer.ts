@@ -230,6 +230,25 @@ export class BillingDomainEventsConsumer {
 
       const referenceId = `DEPOSIT_REFUND:${payload.contractId}`;
       await this.prisma.$transaction(async (tx) => {
+        const paidDeposit = await tx.ledger.aggregate({
+          where: {
+            type: 'DEPOSIT',
+            status: 'SUCCEEDED',
+            providerId: payload.providerId,
+            customerId: payload.customerId,
+            invoice: {
+              is: {
+                contractId: payload.contractId,
+                purpose: 'CONTRACT_DEPOSIT',
+              },
+            },
+          },
+          _sum: { amount: true },
+        });
+        if (Number(paidDeposit._sum.amount ?? 0) < amount) {
+          throw new Error(`Paid deposit for contract ${payload.contractId} is insufficient for the requested refund.`);
+        }
+
         const existing = await tx.ledger.findUnique({ where: { referenceId } });
         if (existing) {
           if (

@@ -3,14 +3,386 @@ import {
     Injectable,
     NotFoundException,
 } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import { PrismaService } from "../prisma/prisma.service";
 import { ServiceDetailProvider } from "@app/common/dto/customer/catalog";
 import { RpcException } from "@nestjs/microservices";
 import { CustomerInformation } from "@app/common/dto/customer/identity";
+import { RedisService } from "@app/common";
+import { createHash } from "node:crypto";
+
+const CASSO_LOOKUP_TOKEN_KEY = "lookup_token";
+const CASSO_TOKEN_URL = "https://openapi.casso.vn/oauth/token";
+const CASSO_LOOKUP_URL = "https://openapi.casso.vn/paykit/v1/lookup";
+const VIETQR_LEGACY_LOOKUP_URL = "https://api.vietqr.io/v2/lookup";
 
 @Injectable()
 export class CustomerIdentitiesService {
-    constructor(private readonly prisma: PrismaService) {}
+    constructor(
+        private readonly prisma: PrismaService,
+        private readonly configService: ConfigService,
+        private readonly redisService: RedisService,
+    ) {}
+
+    async getBanks() {
+        return this.prisma.bank.findMany({
+            orderBy: { shortName: "asc" },
+            select: {
+                id: true,
+                name: true,
+                code: true,
+                bin: true,
+                shortName: true,
+                logo: true,
+            },
+        });
+    }
+
+    async updateCustomerBankAccount(payload: {
+        customerId: string;
+        bankId: number;
+        numberCard: string;
+    }) {
+        const numberCard = String(payload.numberCard ?? "").trim();
+        if (!/^\d{6,19}$/.test(numberCard)) {
+            throw new RpcException({ statusCode: 400, message: "Số tài khoản phải gồm từ 6 đến 20 chữ số." });
+        }
+
+        const [identity, bank] = await Promise.all([
+            this.prisma.identity.findUnique({
+                where: { id: payload.customerId },
+                select: { id: true, status: true, role: { select: { name: true } } },
+            }),
+            this.prisma.bank.findUnique({
+                where: { id: payload.bankId },
+                select: { id: true, name: true, shortName: true, bin: true },
+            }),
+        ]);
+
+        if (!identity || identity.role.name !== "CUSTOMER" || identity.status !== "ACTIVE") {
+            throw new RpcException({ statusCode: 404, message: "Không tìm thấy tài khoản khách hàng đang hoạt động." });
+        }
+        if (!bank) {
+            throw new RpcException({ statusCode: 400, message: "Ngân hàng không hợp lệ." });
+        }
+
+        const verificationKey = this.getVerifiedLookupKey(identity.id, bank.id, numberCard);
+        let isVerified: string | null;
+        try {
+            isVerified = await this.redisService.get(verificationKey);
+        } catch {
+            throw new RpcException({
+                statusCode: 503,
+                message: "Không thể xác nhận kết quả tra cứu. Vui lòng thử lại.",
+            });
+        }
+        if (isVerified !== "1") {
+            throw new RpcException({
+                statusCode: 409,
+                message: "Vui lòng tra cứu và xác nhận tên chủ tài khoản trước khi lưu.",
+            });
+        }
+
+        const updated = await this.prisma.identity.update({
+            where: { id: identity.id },
+            data: {
+                bin: bank.bin,
+                nameBank: bank.name,
+                numberCard,
+                updatedAt: new Date(),
+            },
+            select: { bin: true, nameBank: true, numberCard: true },
+        });
+        await this.redisService.del(verificationKey).catch(() => undefined);
+
+        return {
+            bankId: bank.id,
+            bin: updated.bin,
+            nameBank: updated.nameBank,
+            numberCard: updated.numberCard,
+        };
+    }
+
+    async lookupCustomerBankAccount(payload: {
+        customerId: string;
+        bankId: number;
+        numberCard: string;
+    }): Promise<{ accountName: string }> {
+        const numberCard = String(payload.numberCard ?? "").trim();
+        if (!/^\d{6,19}$/.test(numberCard)) {
+            throw new RpcException({
+                statusCode: 400,
+                message: "Số tài khoản phải gồm từ 6 đến 19 chữ số.",
+            });
+        }
+
+        const [identity, bank] = await Promise.all([
+            this.prisma.identity.findUnique({
+                where: { id: payload.customerId },
+                select: { id: true, status: true, role: { select: { name: true } } },
+            }),
+            this.prisma.bank.findUnique({
+                where: { id: payload.bankId },
+                select: { id: true, bin: true },
+            }),
+        ]);
+
+        if (!identity || identity.role.name !== "CUSTOMER" || identity.status !== "ACTIVE") {
+            throw new RpcException({
+                statusCode: 404,
+                message: "Không tìm thấy tài khoản khách hàng đang hoạt động.",
+            });
+        }
+        if (!bank || !/^\d{6}$/.test(bank.bin)) {
+            throw new RpcException({ statusCode: 400, message: "Ngân hàng không hợp lệ." });
+        }
+
+        try {
+            const result = await this.requestAccountLookup(Number(bank.bin), numberCard);
+            const verificationKey = this.getVerifiedLookupKey(
+                identity.id,
+                bank.id,
+                numberCard,
+            );
+            try {
+                await this.redisService.set(verificationKey, "1", 600);
+            } catch {
+                throw new RpcException({
+                    statusCode: 503,
+                    message: "Không thể lưu kết quả xác nhận tài khoản. Vui lòng thử lại.",
+                });
+            }
+            return { accountName: result };
+        } catch (error: any) {
+            if (error instanceof RpcException) throw error;
+            throw new RpcException({
+                statusCode: 502,
+                message: "Không thể tra cứu tài khoản ngân hàng lúc này. Vui lòng thử lại.",
+            });
+        }
+    }
+
+    async lookupCustomerBankAccountLegacy(payload: {
+        customerId: string;
+        bankId: number;
+        numberCard: string;
+    }): Promise<{ accountName: string }> {
+        const numberCard = String(payload.numberCard ?? "").trim();
+        if (!/^\d{6,19}$/.test(numberCard)) {
+            throw new RpcException({
+                statusCode: 400,
+                message: "Số tài khoản phải gồm từ 6 đến 19 chữ số.",
+            });
+        }
+
+        const [identity, bank] = await Promise.all([
+            this.prisma.identity.findUnique({
+                where: { id: payload.customerId },
+                select: { id: true, status: true, role: { select: { name: true } } },
+            }),
+            this.prisma.bank.findUnique({
+                where: { id: payload.bankId },
+                select: { id: true, bin: true },
+            }),
+        ]);
+
+        if (!identity || identity.role.name !== "CUSTOMER" || identity.status !== "ACTIVE") {
+            throw new RpcException({
+                statusCode: 404,
+                message: "Không tìm thấy tài khoản khách hàng đang hoạt động.",
+            });
+        }
+        if (!bank || !/^\d{6}$/.test(bank.bin)) {
+            throw new RpcException({ statusCode: 400, message: "Ngân hàng không hợp lệ." });
+        }
+
+        const clientId = this.configService.get<string>("LOOKUP_CLIENT_ID");
+        const apiKey = this.configService.get<string>("LOOKUP_API_KEY");
+        if (!clientId || !apiKey) {
+            throw new RpcException({
+                statusCode: 503,
+                message: "Chưa cấu hình thông tin xác thực dịch vụ tra cứu tài khoản.",
+            });
+        }
+
+        let response: Response;
+        try {
+            response = await fetch(VIETQR_LEGACY_LOOKUP_URL, {
+                method: "POST",
+                headers: {
+                    "x-client-id": clientId,
+                    "x-api-key": apiKey,
+                    "Content-Type": "application/json",
+                },
+                body: JSON.stringify({ bin: Number(bank.bin), accountNumber: numberCard }),
+                signal: AbortSignal.timeout(10000),
+            });
+        } catch {
+            throw new RpcException({
+                statusCode: 502,
+                message: "Không thể kết nối dịch vụ tra cứu tài khoản ngân hàng.",
+            });
+        }
+
+        const body = await response.json().catch(() => null);
+        if (!response.ok) {
+            throw new RpcException({
+                statusCode: response.status === 400 ? 400 : 502,
+                message: body?.desc || "Dịch vụ tra cứu tài khoản ngân hàng đang gặp sự cố.",
+            });
+        }
+        if (body?.code !== "00") {
+            throw new RpcException({
+                statusCode: 422,
+                message: body?.desc || "Không tìm thấy tài khoản ngân hàng.",
+            });
+        }
+
+        const accountName = String(body?.data?.accountName ?? "").trim();
+        if (!accountName) {
+            throw new RpcException({
+                statusCode: 502,
+                message: "Dịch vụ tra cứu không trả về tên chủ tài khoản.",
+            });
+        }
+
+        const verificationKey = this.getVerifiedLookupKey(
+            identity.id,
+            bank.id,
+            numberCard,
+        );
+        try {
+            await this.redisService.set(verificationKey, "1", 600);
+        } catch {
+            throw new RpcException({
+                statusCode: 503,
+                message: "Không thể lưu kết quả xác nhận tài khoản. Vui lòng thử lại.",
+            });
+        }
+
+        return { accountName };
+    }
+
+    private async requestAccountLookup(bin: number, accountNumber: string): Promise<string> {
+        let token = await this.getCassoAccessToken();
+        let response = await this.callCassoLookup(token, bin, accountNumber);
+
+        // Token may have been revoked before its Redis TTL; refresh once on 401.
+        if (response.status === 401) {
+            await this.redisService.del(CASSO_LOOKUP_TOKEN_KEY).catch(() => undefined);
+            token = await this.getCassoAccessToken(true);
+            response = await this.callCassoLookup(token, bin, accountNumber);
+        }
+
+        const body = response.body;
+        console.log(response);
+        if (!response.ok) {
+            throw new RpcException({
+                statusCode: response.status === 400 ? 400 : 502,
+                message: body?.desc || "Dịch vụ tra cứu tài khoản ngân hàng đang gặp sự cố.",
+            });
+        }
+        if (body?.code !== "00") {
+            throw new RpcException({
+                statusCode: 422,
+                message: body?.desc || "Không tìm thấy tài khoản ngân hàng.",
+            });
+        }
+
+        const accountName = String(body?.data?.accountName ?? "").trim();
+        if (!accountName) {
+            throw new RpcException({
+                statusCode: 502,
+                message: "Dịch vụ tra cứu không trả về tên chủ tài khoản.",
+            });
+        }
+        return accountName;
+    }
+
+    private getVerifiedLookupKey(customerId: string, bankId: number, accountNumber: string) {
+        const accountHash = createHash("sha256").update(accountNumber).digest("hex");
+        return `lookup_verified:${customerId}:${bankId}:${accountHash}`;
+    }
+
+    private async getCassoAccessToken(forceRefresh = false): Promise<string> {
+        if (!forceRefresh) {
+            try {
+                const cachedToken = await this.redisService.get(CASSO_LOOKUP_TOKEN_KEY);
+                if (cachedToken) return cachedToken;
+            } catch {
+                // A Redis outage should not prevent a lookup; request a token directly.
+            }
+        }
+
+        const appId = this.configService.get<string>("CASSO_APP_ID");
+        const appSecret = this.configService.get<string>("CASSO_APP_SECRET");
+        if (!appId || !appSecret) {
+            throw new RpcException({
+                statusCode: 503,
+                message: "Chưa cấu hình thông tin xác thực Casso.",
+            });
+        }
+
+        let response: Response;
+        try {
+            response = await fetch(CASSO_TOKEN_URL, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
+                signal: AbortSignal.timeout(10000),
+            });
+        } catch {
+            throw new RpcException({
+                statusCode: 502,
+                message: "Không thể kết nối dịch vụ xác thực Casso.",
+            });
+        }
+
+        const body = await response.json().catch(() => null);
+        const accessToken = String(body?.access_token ?? "").trim();
+        if (!response.ok || !accessToken) {
+            throw new RpcException({
+                statusCode: 502,
+                message: body?.desc || "Casso không cấp được access token.",
+            });
+        }
+
+        // Token Casso có hiệu lực 15 phút; đặt TTL 14 phút 30 giây để tránh dùng sát hạn.
+        await this.redisService
+            .set(CASSO_LOOKUP_TOKEN_KEY, accessToken, 14 * 60 + 30)
+            .catch(() => undefined);
+        return accessToken;
+    }
+
+    private async callCassoLookup(
+        accessToken: string,
+        bin: number,
+        accountNumber: string,
+    ): Promise<{ status: number; ok: boolean; body: any }> {
+        let response: Response;
+        try {
+            response = await fetch(CASSO_LOOKUP_URL, {
+                method: "POST",
+                headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    "Content-Type": "application/json",
+                },
+                body: JSON.stringify({ bin, accountNumber }),
+                signal: AbortSignal.timeout(10000),
+            });
+        } catch {
+            throw new RpcException({
+                statusCode: 502,
+                message: "Không thể kết nối dịch vụ tra cứu tài khoản Casso.",
+            });
+        }
+
+        return {
+            status: response.status,
+            ok: response.ok,
+            body: await response.json().catch(() => null),
+        };
+    }
 
     async getCustomerRefundPayoutProfile(customerId: string) {
         const identity = await this.prisma.identity.findUnique({
@@ -223,6 +595,9 @@ export class CustomerIdentitiesService {
                 status: true,
                 isEkycVerified: true,
                 createdAt: true,
+                bin: true,
+                nameBank: true,
+                numberCard: true,
 
                 verifications: {
                     orderBy: {
@@ -303,6 +678,12 @@ export class CustomerIdentitiesService {
                 verification,
                 document,
             ),
+
+            bankAccount: {
+                bin: identity.bin,
+                nameBank: identity.nameBank,
+                numberCard: identity.numberCard,
+            },
         };
     }
 

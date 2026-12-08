@@ -41,6 +41,7 @@ model Service {
   roomType           RoomType?            @relation(fields: [roomTypeId], references: [id])
   images             ServiceImage[]
   prices             ServicePrice[]
+  service_report     service_report[]
   requiredBy         ServiceRequirement[] @relation("AdditionalService")
   requirements       ServiceRequirement[] @relation("MainService")
 
@@ -298,9 +299,38 @@ model InboxMessage {
   @@map("inbox_message")
 }
 
+model service_report {
+  id               String              @id @db.Uuid
+  reporter_id      String              @db.Uuid
+  service_id       String              @db.Uuid
+  reason           String
+  status           ServiceReportStatus @default(PENDING)
+  rejection_reason String?
+  reported_at      DateTime            @default(now())
+  handled_at       DateTime?
+  type             ServiceReportType   @default(CUSTOMER_CLOSE)
+  service          Service             @relation(fields: [service_id], references: [id], onDelete: Cascade)
+
+  @@index([reporter_id, service_id, type, status])
+  @@index([reporter_id, type, status])
+  @@index([service_id, status])
+}
+
+model toxic_training_data {
+  id      Int     @id @default(autoincrement())
+  text    String
+  label   Int
+  is_used Boolean @default(false)
+
+  @@index([is_used])
+}
+
 enum ServiceStatus {
   ACTIVE
   INACTIVE
+  REJECT
+  PENDING
+  REVIEW
 }
 
 enum CalculationMethod {
@@ -345,4 +375,15 @@ enum RoomStatus {
   ACTIVE
   MAINTENANCE
   INACTIVE
+}
+
+enum ServiceReportStatus {
+  PENDING
+  REJECTED
+  APPROVED
+}
+
+enum ServiceReportType {
+  CUSTOMER_CLOSE
+  PROVIDER_REOPEN
 }

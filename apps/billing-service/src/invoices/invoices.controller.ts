@@ -100,6 +100,11 @@ export class InvoicesController {
     await this.service.handleViolationFineImposedEvent(envelope);
   }
 
+  @EventPattern(ViolationEventPatterns.REFUND_REQUESTED)
+  async handleViolationRefundRequested(@Payload() envelope: EventEnvelope<any>) {
+    await this.service.handleViolationRefundRequestedEvent(envelope);
+  }
+
   @EventPattern(BillingEventPatterns.PENALTY_IMPOSED)
   async handlePenaltyImposed(@Payload() envelope: EventEnvelope<any>) {
     await this.domainEventsConsumer?.handlePenaltyImposed(envelope);
@@ -141,6 +146,8 @@ export class InvoicesController {
       status?: string;
       providerId?: string;
       customerId?: string;
+      contractId?: string;
+      purpose?: string;
       from?: string;
       to?: string;
       page?: number;
@@ -153,5 +160,21 @@ export class InvoicesController {
   @MessagePattern({ cmd: ProviderBillingPatterns.ADMIN_INVOICES_STATS })
   async adminGetStats() {
     return this.service.adminGetStats();
+  }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.ADMIN_RECURRING_INVOICE_RUNS })
+  async adminGetRecurringInvoiceRuns(@Payload() payload: { page?: number; limit?: number }) {
+    return this.service.adminGetRecurringInvoiceRuns(payload);
+  }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.ADMIN_VALIDATE_DISPUTE_REFUND })
+  async validateDisputeRefund(@Payload() payload: {
+    violationCaseId: string;
+    contractId: string;
+    invoiceId: string;
+    customerId: string;
+    amount: number;
+  }) {
+    return this.service.validateDisputeRefund(payload);
   }
 }

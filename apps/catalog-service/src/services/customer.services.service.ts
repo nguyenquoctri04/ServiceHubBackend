@@ -1263,9 +1263,10 @@ export class CustomerServicesService {
     async getServicePriceDetails(servicePriceIds: string[]) {
         if (servicePriceIds.length === 0) return [];
 
-        const prices = await this.prisma.servicePrice.findMany({
+        const pricesWithService = await this.prisma.servicePrice.findMany({
             where: { id: { in: servicePriceIds } },
             include: {
+                tiers: { orderBy: { fromValue: "asc" } },
                 service: {
                     include: {
                         category: true,
@@ -1276,10 +1277,15 @@ export class CustomerServicesService {
             },
         });
 
-        return prices.map((p) => ({
+        return pricesWithService.map((p) => ({
             servicePriceId: p.id,
             price: Number(p.price),
             unit: p.unit,
+            tiers: p.tiers.map((tier) => ({
+                fromValue: tier.fromValue === null ? null : Number(tier.fromValue),
+                toValue: tier.toValue === null ? null : Number(tier.toValue),
+                price: Number(tier.price),
+            })),
             effectiveFrom: p.effectiveFrom.toISOString(),
             effectiveTo: p.effectiveTo?.toISOString() ?? null,
             service: {

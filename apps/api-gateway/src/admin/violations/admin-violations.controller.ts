@@ -61,7 +61,14 @@ export class AdminViolationsController {
   @Patch(':id/action')
   async handleAction(
     @Param('id') id: string,
-    @Body() body: { action: 'FINE' | 'RESTRICT' | 'DISMISS'; reason: string },
+    @Body() body: {
+      action: 'FINE' | 'RESTRICT' | 'DISMISS';
+      reason: string;
+      amount?: number;
+      restrictionScope?: 'PLATFORM' | 'PROVIDER' | 'SERVICE';
+      restrictionDays?: number;
+      liablePartyType?: 'CUSTOMER' | 'PROVIDER';
+    },
     @CurrentUser('id') adminUserId: string,
   ) {
     const result = await this.proxy.send(
@@ -71,6 +78,10 @@ export class AdminViolationsController {
         violationCaseId: id,
         action: body.action,
         reason: body.reason,
+        amount: body.amount,
+        restrictionScope: body.restrictionScope,
+        restrictionDays: body.restrictionDays,
+        liablePartyType: body.liablePartyType,
         adminUserId,
       },
     );

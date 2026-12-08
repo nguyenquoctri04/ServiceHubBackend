@@ -56,6 +56,7 @@ export class ServicesEventPatterns {
 
 export class ViolationEventPatterns {
   public static readonly FINE_IMPOSED = 'violation.fine_imposed.v1';
+  public static readonly REFUND_REQUESTED = 'violation.refund_requested.v1';
   public static readonly CASE_CREATED = 'violation.case_created.v1';
   public static readonly APPEAL_RESOLVED = 'violation.appeal_resolved.v1';
   public static readonly CASE_RESOLVED = 'violation.case_resolved.v1';
@@ -141,6 +142,7 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [ServicesEventPatterns.BOOKING_CANCELLED]: [...CATALOG_SOURCES, ...CONTRACT_SOURCES],
 
   [ViolationEventPatterns.FINE_IMPOSED]: CONTRACT_SOURCES,
+  [ViolationEventPatterns.REFUND_REQUESTED]: CONTRACT_SOURCES,
   [ViolationEventPatterns.CASE_CREATED]: CONTRACT_SOURCES,
   [ViolationEventPatterns.APPEAL_RESOLVED]: CONTRACT_SOURCES,
   [ViolationEventPatterns.CASE_RESOLVED]: CONTRACT_SOURCES,

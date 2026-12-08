@@ -9,30 +9,36 @@ datasource db {
 }
 
 model Contract {
-  id                String             @id @default(uuid()) @db.Uuid
-  contractNumber    String             @unique @map("contract_number")
-  providerId        String             @map("provider_id") @db.Uuid
-  roomId            String?            @map("room_id") @db.Uuid
-  customerId        String             @map("customer_id") @db.Uuid
-  startDate         DateTime           @map("start_date") @db.Date
-  endDate           DateTime?          @map("end_date") @db.Date
-  status            ContractStatus
-  requireSignature  Boolean            @default(false) @map("require_signature")
-  signedAt          DateTime?          @map("signed_at")
-  createdAt         DateTime           @map("created_at")
-  updatedAt         DateTime           @map("updated_at")
-  revision          Int                @default(1)
-  depositAmount     Decimal?           @map("deposit_amount") @db.Decimal(18, 2)
-  isExecutionPaused Boolean            @default(false) @map("is_execution_paused")
-  termsParameters   Json?              @map("terms_parameters")
-  billingPeriods    BillingPeriod[]
-  files             ContractFile[]
-  revisions         ContractRevision[]
-  services          ContractService[]
-  terms             ContractTerm[]
-  legalHolds        LegalHold[]
-  triggerExecutions TriggerExecution[]
-  violationCases    ViolationCase[]
+  id                                                                                String                     @id @default(uuid()) @db.Uuid
+  contractNumber                                                                    String                     @unique @map("contract_number")
+  providerId                                                                        String                     @map("provider_id") @db.Uuid
+  roomId                                                                            String?                    @map("room_id") @db.Uuid
+  customerId                                                                        String                     @map("customer_id") @db.Uuid
+  startDate                                                                         DateTime                   @map("start_date") @db.Date
+  endDate                                                                           DateTime?                  @map("end_date") @db.Date
+  status                                                                            ContractStatus
+  requireSignature                                                                  Boolean                    @default(false) @map("require_signature")
+  signedAt                                                                          DateTime?                  @map("signed_at")
+  createdAt                                                                         DateTime                   @map("created_at")
+  updatedAt                                                                         DateTime                   @map("updated_at")
+  revision                                                                          Int                        @default(1)
+  depositAmount                                                                     Decimal?                   @map("deposit_amount") @db.Decimal(18, 2)
+  isExecutionPaused                                                                 Boolean                    @default(false) @map("is_execution_paused")
+  termsParameters                                                                   Json?                      @map("terms_parameters")
+  renewed_from_contract_id                                                          String?                    @unique @db.Uuid
+  settlement_status                                                                 ContractSettlementStatus   @default(NONE)
+  billingPeriods                                                                    BillingPeriod[]
+  contract                                                                          Contract?                  @relation("contractTocontract", fields: [renewed_from_contract_id], references: [id], onDelete: Restrict)
+  other_contract                                                                    Contract?                  @relation("contractTocontract")
+  files                                                                             ContractFile[]
+  contract_renewal_request_contract_renewal_request_contract_idTocontract           contract_renewal_request[] @relation("contract_renewal_request_contract_idTocontract")
+  contract_renewal_request_contract_renewal_request_resulting_contract_idTocontract contract_renewal_request?  @relation("contract_renewal_request_resulting_contract_idTocontract")
+  revisions                                                                         ContractRevision[]
+  services                                                                          ContractService[]
+  terms                                                                             ContractTerm[]
+  legalHolds                                                                        LegalHold[]
+  triggerExecutions                                                                 TriggerExecution[]
+  violationCases                                                                    ViolationCase[]
 
   @@index([providerId])
   @@index([customerId])
@@ -44,6 +50,7 @@ model Contract {
   @@index([status, updatedAt])
   @@index([status, createdAt])
   @@index([isExecutionPaused, status])
+  @@index([renewed_from_contract_id])
   @@map("contract")
 }
 
@@ -192,6 +199,10 @@ model ViolationAction {
   reason          String?
   amount          Decimal?            @db.Decimal(18, 2)
   createdAt       DateTime            @map("created_at")
+  invoice_id      String?             @db.Uuid
+  rate_percent    Decimal?            @db.Decimal(7, 4)
+  /// Vai trò/tài khoản bị áp dụng hành động; lưu để đối chiếu đúng người chịu trách nhiệm trong hợp đồng.
+  liablePartyType ViolationTargetType? @map("liable_party_type")
   restrictions    Restriction[]
   violationCase   ViolationCase       @relation(fields: [violationCaseId], references: [id])
 
@@ -233,6 +244,10 @@ model ViolationAppeal {
   status          AppealStatus
   reviewedAt      DateTime?     @map("reviewed_at")
   resolutionNote  String?       @map("resolution_note")
+  /// Kết luận sau khi admin xem xét cuộc tranh chấp; tách khỏi bước áp dụng chế tài.
+  finding         ViolationFinding?
+  /// Vai trò chịu trách nhiệm theo kết luận; CUSTOMER/PROVIDER, còn null khi không có vi phạm.
+  liablePartyType ViolationTargetType? @map("liable_party_type")
   createdAt       DateTime      @map("created_at")
   updatedAt       DateTime      @map("updated_at")
   violationCase   ViolationCase @relation(fields: [violationCaseId], references: [id])
@@ -445,17 +460,18 @@ model ClauseVersion {
 
 /// Bản lưu đóng băng bất biến của hợp đồng sau khi ký số (Frozen Snapshot)
 model ContractRevision {
-  id               String             @id @default(uuid()) @db.Uuid
-  contractId       String             @map("contract_id") @db.Uuid
-  revisionNumber   Int                @default(1) @map("revision_number")
-  renderedPdfHash  String             @map("rendered_pdf_hash") @db.VarChar(64)
-  signedPdfUrl     String?            @map("signed_pdf_url") @db.VarChar(500)
-  termsSnapshot    Json               @map("terms_snapshot")
-  triggersSnapshot Json               @map("triggers_snapshot")
-  signedAt         DateTime           @default(now()) @map("signed_at")
-  createdAt        DateTime           @default(now()) @map("created_at")
-  contract         Contract           @relation(fields: [contractId], references: [id])
-  executions       TriggerExecution[]
+  id                       String                     @id @default(uuid()) @db.Uuid
+  contractId               String                     @map("contract_id") @db.Uuid
+  revisionNumber           Int                        @default(1) @map("revision_number")
+  renderedPdfHash          String                     @map("rendered_pdf_hash") @db.VarChar(64)
+  signedPdfUrl             String?                    @map("signed_pdf_url") @db.VarChar(500)
+  termsSnapshot            Json                       @map("terms_snapshot")
+  triggersSnapshot         Json                       @map("triggers_snapshot")
+  signedAt                 DateTime                   @default(now()) @map("signed_at")
+  createdAt                DateTime                   @default(now()) @map("created_at")
+  contract_renewal_request contract_renewal_request[]
+  contract                 Contract                   @relation(fields: [contractId], references: [id])
+  executions               TriggerExecution[]
 
   @@unique([contractId, revisionNumber])
   @@index([renderedPdfHash])
@@ -480,6 +496,31 @@ model LegalHold {
   @@map("legal_hold")
 }
 
+model contract_renewal_request {
+  id                                                                String               @id @db.Uuid
+  contract_id                                                       String               @db.Uuid
+  customer_id                                                       String               @db.Uuid
+  provider_id                                                       String               @db.Uuid
+  current_end_date                                                  DateTime             @db.Date
+  requested_end_date                                                DateTime             @db.Date
+  expected_contract_revision                                        Int
+  expected_contract_revision_id                                     String?              @db.Uuid
+  status                                                            RenewalRequestStatus @default(PENDING)
+  resulting_contract_id                                             String?              @unique @db.Uuid
+  resulting_contract_revision                                       Int?
+  reviewed_at                                                       DateTime?            @db.Timestamptz(6)
+  decision_note                                                     String?              @db.VarChar(1000)
+  created_at                                                        DateTime             @default(now())
+  updated_at                                                        DateTime
+  contract_contract_renewal_request_contract_idTocontract           Contract             @relation("contract_renewal_request_contract_idTocontract", fields: [contract_id], references: [id])
+  contract_revision                                                 ContractRevision?    @relation(fields: [expected_contract_revision_id], references: [id], onDelete: Restrict)
+  contract_contract_renewal_request_resulting_contract_idTocontract Contract?            @relation("contract_renewal_request_resulting_contract_idTocontract", fields: [resulting_contract_id], references: [id], onDelete: Restrict)
+
+  @@index([contract_id, created_at(sort: Desc)])
+  @@index([customer_id, status, created_at(sort: Desc), id])
+  @@index([provider_id, status, created_at(sort: Desc), id])
+}
+
 enum ContractStatus {
   DRAFT
   PENDING_SIGNATURE
@@ -488,6 +529,7 @@ enum ContractStatus {
   TERMINATED
   CANCELLED
   PENDING_PAYMENT
+  WAIT
 }
 
 enum ContractTemplateStatus {
@@ -521,6 +563,7 @@ enum ViolationActionType {
   RESTRICT
   TERMINATE_CONTRACT
   NO_ACTION
+  REFUND
 }
 
 enum RestrictionScopeType {
@@ -534,6 +577,14 @@ enum AppealStatus {
   APPROVED
   REJECTED
   CANCELLED
+}
+
+/// Kết luận sự thật của tranh chấp, độc lập với hành động xử lý vi phạm của admin.
+enum ViolationFinding {
+  /// Có đủ căn cứ xác nhận hồ sơ vi phạm.
+  VIOLATION_CONFIRMED
+  /// Không đủ căn cứ xác nhận vi phạm.
+  NO_VIOLATION
 }
 
 enum TriggerClass {
@@ -580,4 +631,18 @@ enum ClauseVersionStatus {
 enum LegalHoldStatus {
   ACTIVE
   RELEASED
+}
+
+enum ContractSettlementStatus {
+  NONE
+  PENDING_SETTLEMENT
+  SETTLED
+}
+
+enum RenewalRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+  EXPIRED
 }

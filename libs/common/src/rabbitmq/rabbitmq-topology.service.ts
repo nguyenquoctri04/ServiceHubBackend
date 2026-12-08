@@ -46,6 +46,7 @@ export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
     ContractEventPatterns.WARRANTY_EXPIRED,
     ContractEventPatterns.CHANGE_ORDER_CANCELLED,
     ViolationEventPatterns.FINE_IMPOSED,
+    ViolationEventPatterns.REFUND_REQUESTED,
     BillingEventPatterns.PENALTY_IMPOSED,
     BillingEventPatterns.B2C_COMPENSATION_PROPOSED,
     BillingEventPatterns.ESCROW_RELEASE_REQUESTED,

@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
-import { ContractEventPatterns, NotificationPatterns, OutboxService, ProviderIdentityPatterns, SecureRpcService, ViolationEventPatterns } from "@app/common";
+import { ContractEventPatterns, NotificationPatterns, OutboxService, ProviderIdentityPatterns, ProviderBillingPatterns, SecureRpcService, ViolationEventPatterns } from "@app/common";
 import { AppealStatus, Prisma, ViolationActionType } from "@prisma/client-contract";
 import { PrismaService } from "../prisma/prisma.service";
 
@@ -13,6 +13,7 @@ export class CustomerViolationsService {
         @Inject("CATALOG_SERVICE") private readonly catalogClient: ClientProxy,
         @Inject("IDENTITY_SERVICE") private readonly identityClient: ClientProxy,
         @Inject("NOTIFICATION_SERVICE") private readonly notificationClient: ClientProxy,
+        @Inject("BILLING_SERVICE") private readonly billingClient: ClientProxy,
         private readonly secureRpc: SecureRpcService,
         private readonly outboxService: OutboxService,
     ) {}
@@ -351,7 +352,7 @@ export class CustomerViolationsService {
 
     async listAdminViolationAppeals() {
         const appeals = await this.prisma.violationAppeal.findMany({
-            where: { status: AppealStatus.PENDING, violationCase: { is: { status: "REPORTED" } } },
+            where: { status: { in: [AppealStatus.PENDING, AppealStatus.APPROVED, AppealStatus.REJECTED] } },
             include: {
                 violationCase: {
                     include: {
@@ -363,16 +364,42 @@ export class CustomerViolationsService {
             },
             orderBy: { createdAt: "asc" },
         });
-        const ids = [...new Set(appeals.flatMap((appeal) => [appeal.violationCase.reportedBy, appeal.appellantId]))];
-        const names = ids.length ? await this.secureRpc.send<Record<string, string>>(
+        const providerIds = [...new Set(appeals.map((appeal) => appeal.violationCase.contract.providerId))];
+        const providerProfiles = await Promise.all(providerIds.map((providerId) => this.secureRpc.send<any>(
             this.identityClient,
-            { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES },
-            { identityIds: ids },
-        ) : {};
+            { cmd: ProviderIdentityPatterns.GET_BY_ID },
+            providerId,
+        )));
+        const providerIdentityByProviderId = new Map(providerProfiles.filter((provider) => provider?.identityId).map((provider) => [provider.id, provider.identityId]));
+        const ids = [...new Set(appeals.flatMap((appeal) => [
+            appeal.violationCase.reportedBy,
+            appeal.appellantId,
+            appeal.violationCase.contract.customerId,
+            providerIdentityByProviderId.get(appeal.violationCase.contract.providerId),
+        ]).filter((id): id is string => Boolean(id)))];
+        const [names, identities] = ids.length ? await Promise.all([
+            this.secureRpc.send<Record<string, string>>(
+                this.identityClient,
+                { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES },
+                { identityIds: ids },
+            ),
+            this.secureRpc.send<Array<{ id: string; email: string }>>(
+                this.identityClient,
+                { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
+                { identityIds: ids },
+            ),
+        ]) : [{}, [] as Array<{ id: string; email: string }>];
+        const emails = new Map(identities.map((identity) => [identity.id, identity.email]));
         return appeals.map((appeal) => ({
             ...appeal,
             reporterName: names?.[appeal.violationCase.reportedBy] ?? "Người báo cáo",
             appellantName: names?.[appeal.appellantId] ?? "Người yêu cầu",
+            reporterEmail: emails.get(appeal.violationCase.reportedBy) ?? null,
+            appellantEmail: emails.get(appeal.appellantId) ?? null,
+            reporterRole: appeal.violationCase.reportedBy === appeal.violationCase.contract.customerId ? "CUSTOMER" : "PROVIDER",
+            appellantRole: appeal.appellantId === appeal.violationCase.contract.customerId ? "CUSTOMER" : "PROVIDER",
+            customerEmail: emails.get(appeal.violationCase.contract.customerId) ?? null,
+            providerEmail: emails.get(providerIdentityByProviderId.get(appeal.violationCase.contract.providerId)) ?? null,
         }));
     }
 
@@ -387,7 +414,7 @@ export class CustomerViolationsService {
         });
         if (!item) throw new RpcException({ statusCode: 404, message: "Không tìm thấy báo cáo vi phạm." });
         if (!item.appeals.length) throw new RpcException({ statusCode: 409, message: "Báo cáo chưa có yêu cầu tranh chấp được admin duyệt." });
-        const isFinalized = Boolean(item.appeals[0]?.resolutionNote);
+        const isFinalized = Boolean(item.appeals[0]?.finding || item.appeals[0]?.resolutionNote);
         if (item.status !== "REPORTED" && !(allowFinalized && isFinalized)) {
             throw new RpcException({ statusCode: 409, message: "Báo cáo đã được xử lý; không thể giải quyết tranh chấp này." });
         }
@@ -399,14 +426,21 @@ export class CustomerViolationsService {
         return {
             violationCase: {
                 id: item.id,
+                serviceId: item.serviceId,
                 status: item.status,
                 description: item.description,
                 violationRule: item.violationRule,
                 contract: item.contract,
             },
             approvedAppeal: item.appeals[0],
-            actionOptions: Object.values(ViolationActionType),
-            isFinalized: Boolean(item.appeals[0]?.resolutionNote),
+            accused: item.appeals[0]?.liablePartyType === "CUSTOMER"
+                ? { role: "CUSTOMER", userId: item.contract.customerId }
+                : item.appeals[0]?.liablePartyType === "PROVIDER"
+                    ? { role: "PROVIDER", userId: item.contract.providerId }
+                    : null,
+            isFinalized: Boolean(item.appeals[0]?.finding || item.appeals[0]?.resolutionNote),
+            finding: item.appeals[0]?.finding ?? null,
+            liablePartyType: item.appeals[0]?.liablePartyType ?? null,
             finalResolution: item.appeals[0]?.resolutionNote ?? null,
         };
     }
@@ -414,29 +448,27 @@ export class CustomerViolationsService {
     async resolveAdminDispute(data: {
         violationCaseId: string;
         adminId: string;
-        actionType: ViolationActionType;
+        finding: "VIOLATION_CONFIRMED" | "NO_VIOLATION";
+        liablePartyType?: "CUSTOMER" | "PROVIDER";
         reason: string;
-        amount?: number;
-        createRestriction?: boolean;
     }) {
         const reason = data.reason?.trim();
         if (!reason || reason.length > 4000) {
-            throw new RpcException({ statusCode: 400, message: "Vui lòng nhập lý do giải quyết tranh chấp, tối đa 4000 ký tự." });
+            throw new RpcException({ statusCode: 400, message: "Vui lòng nhập căn cứ kết luận tranh chấp, tối đa 4000 ký tự." });
         }
-        if (!Object.values(ViolationActionType).includes(data.actionType)) {
-            throw new RpcException({ statusCode: 400, message: "Giải pháp được chọn không hợp lệ." });
+        if (!["VIOLATION_CONFIRMED", "NO_VIOLATION"].includes(data.finding)) {
+            throw new RpcException({ statusCode: 400, message: "Kết luận tranh chấp không hợp lệ." });
         }
 
         const item = await this.getAdminDisputeCase(data.violationCaseId);
-        if (item.appeals[0]?.resolutionNote) {
-            throw new RpcException({ statusCode: 409, message: "Tranh chấp này đã được admin chốt giải pháp." });
-        }
-        if (data.actionType === ViolationActionType.FINE &&
-            (data.amount === undefined || !Number.isFinite(data.amount) || data.amount <= 0)) {
-            throw new RpcException({ statusCode: 400, message: "Giải pháp phạt tiền cần số tiền lớn hơn 0." });
-        }
-        if (data.actionType === ViolationActionType.TERMINATE_CONTRACT && item.contract.status !== "ACTIVE") {
-            throw new RpcException({ statusCode: 409, message: "Chỉ có thể chấm dứt hợp đồng đang hoạt động." });
+        const ruleTarget = item.violationRule.targetType;
+        const liablePartyType = data.finding === "NO_VIOLATION"
+            ? null
+            : ruleTarget === "BOTH"
+                ? data.liablePartyType
+                : ruleTarget;
+        if (data.finding === "VIOLATION_CONFIRMED" && !liablePartyType) {
+            throw new RpcException({ statusCode: 400, message: "Chọn bên chịu trách nhiệm theo kết luận tranh chấp." });
         }
 
         const now = new Date();
@@ -454,87 +486,19 @@ export class CustomerViolationsService {
             if (!latest || latest.status !== "REPORTED" || !latest.appeals.length) {
                 throw new RpcException({ statusCode: 409, message: "Báo cáo đã được xử lý hoặc tranh chấp không còn được duyệt." });
             }
-            if (latest.appeals[0].resolutionNote) {
+            if (latest.appeals[0].finding || latest.appeals[0].resolutionNote) {
                 throw new RpcException({ statusCode: 409, message: "Tranh chấp vừa được admin khác chốt giải pháp." });
             }
-
-            const action = await tx.violationAction.create({
-                data: {
-                    violationCaseId: item.id,
-                    performedBy: data.adminId,
-                    actionType: data.actionType,
-                    reason,
-                    amount: data.actionType === ViolationActionType.FINE ? new Prisma.Decimal(data.amount!) : null,
-                    createdAt: now,
-                },
-            });
-
-            if (data.actionType === ViolationActionType.FINE) {
-                await this.outboxService.publishLocal(tx, {
-                    aggregateType: "ViolationCase",
-                    aggregateId: item.id,
-                    aggregateRevision: 1,
-                    eventType: ViolationEventPatterns.FINE_IMPOSED,
-                    payload: {
-                        violationCaseId: item.id,
-                        contractId: item.contractId,
-                        providerId: item.providerId,
-                        customerId: item.contract.customerId,
-                        fineAmount: Number(data.amount),
-                        reason,
-                    },
-                });
-            }
-
-            if (data.actionType === ViolationActionType.TERMINATE_CONTRACT) {
-                const contract = await tx.contract.update({
-                    where: { id: item.contractId },
-                    data: { status: "TERMINATED", updatedAt: now, revision: { increment: 1 } },
-                });
-                await this.outboxService.publishLocal(tx, {
-                    aggregateType: "Contract",
-                    aggregateId: contract.id,
-                    aggregateRevision: contract.revision,
-                    eventType: ContractEventPatterns.TERMINATED,
-                    payload: {
-                        contractId: contract.id,
-                        contractNumber: contract.contractNumber,
-                        providerId: item.providerId,
-                        customerId: item.contract.customerId,
-                        roomId: contract.roomId,
-                        reason,
-                        violationCaseId: item.id,
-                    },
-                });
-            }
-
-            if (data.actionType === ViolationActionType.RESTRICT ||
-                (data.actionType === ViolationActionType.TERMINATE_CONTRACT && data.createRestriction)) {
-                await tx.restriction.create({
-                    data: {
-                        violationActionId: action.id,
-                        providerId: item.providerId,
-                        customerId: item.contract.customerId,
-                        scopeType: "PROVIDER",
-                        reason,
-                        startAt: now,
-                        createdBy: data.adminId,
-                        createdAt: now,
-                        updatedAt: now,
-                    },
-                });
-            }
-
-            const nextStatus = data.actionType === ViolationActionType.NO_ACTION ? "REJECTED" : "RESOLVED";
+            const nextStatus = data.finding === "NO_VIOLATION" ? "REJECTED" : "REPORTED";
             await tx.violationCase.update({
                 where: { id: item.id },
                 data: { status: nextStatus, updatedAt: now },
             });
             await tx.violationAppeal.update({
                 where: { id: latest.appeals[0].id },
-                data: { resolutionNote: data.actionType + ": " + reason, updatedAt: now },
+                data: { finding: data.finding, liablePartyType, resolutionNote: reason, updatedAt: now },
             });
-            return { action, status: nextStatus };
+            return { finding: data.finding, liablePartyType, status: nextStatus };
         }, { isolationLevel: "Serializable" });
 
         let conversationClosed = true;

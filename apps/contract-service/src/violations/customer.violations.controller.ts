@@ -76,10 +76,9 @@ export class CustomerViolationsController {
     async resolveAdminDispute(@Payload() payload: {
         violationCaseId: string;
         adminId: string;
-        actionType: import("@prisma/client-contract").ViolationActionType;
+        finding: "VIOLATION_CONFIRMED" | "NO_VIOLATION";
+        liablePartyType?: "CUSTOMER" | "PROVIDER";
         reason: string;
-        amount?: number;
-        createRestriction?: boolean;
     }) {
         return this.service.resolveAdminDispute(payload);
     }

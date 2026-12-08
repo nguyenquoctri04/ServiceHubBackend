@@ -119,6 +119,11 @@ export class CustomerContractsController {
         });
     }
 
+    @MessagePattern({ cmd: CustomerPatterns.GET_DUE_RECURRING_BILLING_PERIODS })
+    async getDueRecurringBillingPeriods() {
+        return this.service.getDueRecurringBillingPeriods();
+    }
+
     @MessagePattern({ cmd: CustomerPatterns.GET_USED_SERVICE_DETAIL })
     async getUsedServiceDetail(
         @Payload() payload: { customerId: string; contractId: string },

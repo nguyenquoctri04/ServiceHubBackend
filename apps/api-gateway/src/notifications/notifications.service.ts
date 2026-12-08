@@ -51,10 +51,9 @@ export class GatewayNotificationsService {
   }
 
   listAdmin(query: ListMyNotificationsDto, user: CurrentUser) {
-    return this.send(NotificationPatterns.USER_LIST, {
+    return this.send(NotificationPatterns.ADMIN_LIST_BROADCASTS, {
       ...query,
       userId: user.id,
-      adminView: true,
     });
   }
 
@@ -65,10 +64,11 @@ export class GatewayNotificationsService {
     });
   }
 
-  markRead(notificationId: string, user: CurrentUser) {
+  markRead(notificationId: string, user: CurrentUser, source?: string) {
     return this.send(NotificationPatterns.USER_MARK_READ, {
       notificationId,
       userId: user.id,
+      source,
     });
   }
 

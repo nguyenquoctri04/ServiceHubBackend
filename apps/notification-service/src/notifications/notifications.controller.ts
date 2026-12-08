@@ -86,6 +86,11 @@ export class NotificationsController {
     );
   }
 
+  @MessagePattern({ cmd: NotificationPatterns.ADMIN_LIST_BROADCASTS })
+  listAdminBroadcasts(@Payload() payload: ListNotificationsDto) {
+    return this.service.listAdminBroadcasts(payload);
+  }
+
   @MessagePattern({ cmd: NotificationPatterns.EVENT_CREATE })
   createEventNotification(@Payload() payload: CreateEventNotificationDto) {
     return this.service.createEventNotification(payload);

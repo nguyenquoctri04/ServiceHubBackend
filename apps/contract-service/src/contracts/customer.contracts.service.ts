@@ -17,6 +17,34 @@ import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { ContractRealtimeService } from "./contract-realtime.service";
 
+function addBillingInterval(start: Date, amount: number, unit: string): Date {
+    const result = new Date(start);
+    if (unit === "DAY") result.setUTCDate(result.getUTCDate() + amount);
+    else if (unit === "WEEK") result.setUTCDate(result.getUTCDate() + amount * 7);
+    else if (unit === "YEAR") result.setUTCFullYear(result.getUTCFullYear() + amount);
+    else {
+        const day = result.getUTCDate();
+        result.setUTCDate(1);
+        result.setUTCMonth(result.getUTCMonth() + amount);
+        const lastDay = new Date(Date.UTC(result.getUTCFullYear(), result.getUTCMonth() + 1, 0)).getUTCDate();
+        result.setUTCDate(Math.min(day, lastDay));
+    }
+    return result;
+}
+
+function currentBillingWindow(start: Date, now: Date, interval: number, unit: string) {
+    const safeInterval = Math.max(1, Math.min(3650, Math.floor(interval || 1)));
+    let periodStart = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate()));
+    let periodEnd = addBillingInterval(periodStart, safeInterval, unit);
+    let guard = 0;
+    while (periodEnd <= now && guard++ < 5000) {
+        periodStart = periodEnd;
+        periodEnd = addBillingInterval(periodStart, safeInterval, unit);
+    }
+    periodEnd.setUTCDate(periodEnd.getUTCDate() - 1);
+    return { periodStart, periodEnd };
+}
+
 @Injectable()
 export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
     private readonly logger = new Logger(CustomerContractsService.name);
@@ -94,6 +122,111 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             }))
             .sort((a, b) => b.count - a.count)
             .slice(0, limit);
+    }
+
+    /**
+     * Billing Service gọi RPC này để lấy kỳ định kỳ đến hạn. Contract Service
+     * là service duy nhất đọc/ghi BillingPeriod; không chia sẻ truy vấn DB.
+     */
+    async getDueRecurringBillingPeriods(now = new Date()) {
+        const contracts = await this.prisma.contract.findMany({
+            where: {
+                status: { in: ["ACTIVE", "EXPIRED"] },
+                isExecutionPaused: false,
+                startDate: { lte: now },
+            },
+            orderBy: { id: "asc" },
+            take: 2000,
+            include: { services: true },
+        });
+        const servicePriceIds = [...new Set(contracts.flatMap((contract) =>
+            contract.services.map((service) => service.servicePriceId),
+        ))];
+        if (servicePriceIds.length === 0) return [];
+
+        const priceDetails = await this.secureRpc.send<any[]>(
+            this.catalogClient,
+            { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
+            { servicePriceIds },
+        );
+        const priceMap = new Map((priceDetails ?? []).map((price) => [price.servicePriceId, price]));
+        const candidates: Array<Record<string, any>> = [];
+
+        for (const contract of contracts) {
+            const services = contract.services.map((service) => ({
+                servicePriceId: service.servicePriceId,
+                quantity: service.quantity ? Number(service.quantity) : 1,
+                detail: priceMap.get(service.servicePriceId),
+            }));
+            const recurring = services.filter((service) => service.detail?.service?.billingRule?.billingFrequency === "RECURRING");
+            if (recurring.length === 0) continue;
+
+            const cadence = recurring[0].detail.service.billingRule;
+            const incompatibleCadence = recurring.some((service) => {
+                const rule = service.detail.service.billingRule;
+                return rule.billingIntervalUnit !== cadence.billingIntervalUnit ||
+                    Number(rule.billingIntervalValue) !== Number(cadence.billingIntervalValue);
+            });
+            if (incompatibleCadence) {
+                this.logger.warn(`Bỏ qua phát hành hóa đơn định kỳ cho hợp đồng ${contract.id}: dịch vụ có chu kỳ không đồng nhất.`);
+                continue;
+            }
+
+            // Hợp đồng hết hạn vẫn cần được xuất hóa đơn cho kỳ cuối cùng.
+            const billingAnchor = contract.endDate && contract.endDate < now ? contract.endDate : now;
+            const currentWindow = currentBillingWindow(
+                contract.startDate,
+                billingAnchor,
+                Number(cadence.billingIntervalValue),
+                cadence.billingIntervalUnit,
+            );
+            const interval = Math.max(1, Number(cadence.billingIntervalValue) || 1);
+            // Materialize the current and next 11 periods in Contract DB so metered readings
+            // can be assigned to the period before Billing issues its invoice.
+            for (let offset = 0; offset < 12; offset++) {
+                const periodStart = addBillingInterval(currentWindow.periodStart, interval * offset, cadence.billingIntervalUnit);
+                const nextStart = addBillingInterval(periodStart, interval, cadence.billingIntervalUnit);
+                const rawEnd = new Date(nextStart);
+                rawEnd.setUTCDate(rawEnd.getUTCDate() - 1);
+                if (contract.endDate && periodStart > contract.endDate) break;
+                const periodEnd = contract.endDate && contract.endDate < rawEnd ? contract.endDate : rawEnd;
+                const existingPeriod = await this.prisma.billingPeriod.findFirst({
+                    where: {
+                        contractId: contract.id,
+                        periodStart: { lte: periodEnd },
+                        periodEnd: { gte: periodStart },
+                    },
+                    select: { id: true, periodStart: true, periodEnd: true },
+                    orderBy: { periodStart: "asc" },
+                });
+                if (!existingPeriod) {
+                    await this.prisma.billingPeriod.create({
+                        data: { contractId: contract.id, periodStart, periodEnd, createdAt: now, updatedAt: now },
+                    });
+                }
+            }
+
+            const duePeriods = await this.prisma.billingPeriod.findMany({
+                // periodEnd là ngày cuối kỳ dạng inclusive; chỉ xuất từ ngày kế tiếp.
+                where: {
+                    contractId: contract.id,
+                    periodEnd: { lt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())) },
+                },
+                orderBy: { periodStart: "asc" },
+                select: { id: true, periodStart: true, periodEnd: true },
+            });
+            for (const period of duePeriods) {
+                candidates.push({
+                    contractId: contract.id,
+                    contractNumber: contract.contractNumber,
+                    providerId: contract.providerId,
+                    customerId: contract.customerId,
+                    billingPeriod: period,
+                    services: recurring.map(({ detail: _detail, ...service }) => service),
+                });
+            }
+        }
+        return candidates;
     }
 
     async getMarketplaceRestrictions(params: {

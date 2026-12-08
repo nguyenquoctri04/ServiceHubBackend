@@ -31,4 +31,6 @@ export class ProviderBillingPatterns {
   // Admin Read-only
   public static readonly ADMIN_INVOICES_FIND = 'billing.admin.invoices.find';
   public static readonly ADMIN_INVOICES_STATS = 'billing.admin.invoices.stats';
+  public static readonly ADMIN_RECURRING_INVOICE_RUNS = 'billing.admin.recurringInvoices.runs';
+  public static readonly ADMIN_VALIDATE_DISPUTE_REFUND = 'billing.admin.disputeRefund.validate';
 }

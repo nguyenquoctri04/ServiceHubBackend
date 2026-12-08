@@ -1,9 +1,10 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
 import { AppealStatus, ViolationActionType, ViolationCaseStatus, Prisma } from '@prisma/client-contract';
 import {
   NotificationPatterns,
+  ProviderIdentityPatterns,
   SecureRpcService,
   ViolationType,
   OutboxService,
@@ -20,6 +21,7 @@ export class ViolationsService {
     @Inject('NOTIFICATION_SERVICE') private readonly notificationClient: ClientProxy,
     private readonly secureRpc: SecureRpcService,
     private readonly outboxService: OutboxService,
+    @Optional() @Inject('IDENTITY_SERVICE') private readonly identityClient?: ClientProxy,
   ) {}
 
   /**
@@ -798,7 +800,8 @@ export class ViolationsService {
       }),
     ]);
 
-    return { data: cases, total, page, limit, totalPages: Math.ceil(total / limit) };
+    const enriched = await this.addAdminIdentityEmails(cases);
+    return { data: enriched, total, page, limit, totalPages: Math.ceil(total / limit) };
   }
 
   // ─── Admin: chi tiết một vi phạm ─────────────────────────────────────────
@@ -816,7 +819,37 @@ export class ViolationsService {
     if (!violationCase) {
       throw new RpcException({ statusCode: 404, message: 'Không tìm thấy báo cáo vi phạm.' });
     }
-    return violationCase;
+    return (await this.addAdminIdentityEmails([violationCase]))[0];
+  }
+
+  private async addAdminIdentityEmails<T extends any[]>(cases: T): Promise<T> {
+    const identityClient = this.identityClient;
+    if (!identityClient) return cases;
+    const providerIds = [...new Set(cases.map((item: any) => item.contract?.providerId).filter(Boolean))];
+    const providers = await Promise.all(providerIds.map((providerId) => this.secureRpc.send<any>(
+      identityClient,
+      { cmd: ProviderIdentityPatterns.GET_BY_ID },
+      providerId,
+    )));
+    const providerIdentityByProviderId = new Map(providers.filter((provider) => provider?.identityId).map((provider) => [provider.id, provider.identityId]));
+    const ids = [...new Set(cases.flatMap((item: any) => [
+      item.reportedBy,
+      item.contract?.customerId,
+      providerIdentityByProviderId.get(item.contract?.providerId),
+    ]).filter((id): id is string => Boolean(id)))];
+    if (!ids.length) return cases;
+    const identities = await this.secureRpc.send<Array<{ id: string; email: string }>>(
+      identityClient,
+      { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
+      { identityIds: ids },
+    );
+    const byId = new Map(identities.map((identity) => [identity.id, identity.email]));
+    return cases.map((item: any) => ({
+      ...item,
+      reporterEmail: byId.get(item.reportedBy) ?? null,
+      customerEmail: byId.get(item.contract?.customerId) ?? null,
+      providerEmail: byId.get(providerIdentityByProviderId.get(item.contract?.providerId)) ?? null,
+    })) as T;
   }
 
   // ─── Admin: xử lý vi phạm (không lọc theo providerId) ────────────────────
@@ -824,14 +857,31 @@ export class ViolationsService {
     violationCaseId: string;
     action: 'FINE' | 'RESTRICT' | 'DISMISS';
     reason: string;
+    amount?: number;
+    restrictionScope?: 'PLATFORM' | 'PROVIDER' | 'SERVICE';
+    restrictionDays?: number;
+    liablePartyType?: 'CUSTOMER' | 'PROVIDER';
     adminUserId: string;
   }) {
+    const reason = data.reason?.trim();
+    if (!reason || reason.length > 4000) {
+      throw new RpcException({ statusCode: 400, message: 'Vui lòng nhập lý do xử lý, tối đa 4000 ký tự.' });
+    }
+    if (data.action === 'FINE' && (!Number.isFinite(data.amount) || Number(data.amount) <= 0)) {
+      throw new RpcException({ statusCode: 400, message: 'Nhập số tiền phạt lớn hơn 0.' });
+    }
+    const scope = data.restrictionScope ?? 'PLATFORM';
+    const restrictionDays = Math.floor(data.restrictionDays ?? 30);
+    if (data.action === 'RESTRICT' && (!['PLATFORM', 'PROVIDER', 'SERVICE'].includes(scope) || !Number.isFinite(restrictionDays) || restrictionDays < 1 || restrictionDays > 365)) {
+      throw new RpcException({ statusCode: 400, message: 'Phạm vi hoặc thời hạn hạn chế không hợp lệ (1–365 ngày).' });
+    }
     const now = new Date();
     return this.prisma.$transaction(async (tx) => {
       const violation = await tx.violationCase.findUnique({
         where: { id: data.violationCaseId },
         include: {
           contract: { select: { id: true, customerId: true, providerId: true, status: true } },
+          violationRule: { select: { targetType: true } },
         },
       });
       if (!violation) {
@@ -839,6 +889,42 @@ export class ViolationsService {
       }
       if (violation.status !== 'REPORTED') {
         throw new RpcException({ statusCode: 400, message: 'Chỉ có thể xử lý vi phạm ở trạng thái REPORTED.' });
+      }
+
+      const latestAppeal = await tx.violationAppeal.findFirst({
+        where: { violationCaseId: violation.id, status: AppealStatus.APPROVED },
+        orderBy: [{ reviewedAt: 'desc' }, { createdAt: 'desc' }],
+      });
+      if (latestAppeal && !latestAppeal.finding) {
+        throw new RpcException({ statusCode: 409, message: 'Tranh chấp chưa có kết luận. Hãy chốt kết luận trong cuộc trò chuyện trước.' });
+      }
+      if (latestAppeal?.finding === 'NO_VIOLATION') {
+        throw new RpcException({ statusCode: 409, message: 'Kết luận tranh chấp không xác nhận vi phạm; không thể áp dụng chế tài.' });
+      }
+      const ruleTarget = violation.violationRule.targetType;
+      const liablePartyType = latestAppeal?.finding === 'VIOLATION_CONFIRMED'
+        ? latestAppeal.liablePartyType
+        : ruleTarget === 'BOTH' ? data.liablePartyType : ruleTarget;
+      if (data.action !== 'DISMISS' && !liablePartyType) {
+        throw new RpcException({ statusCode: 400, message: 'Chọn đúng bên chịu trách nhiệm trước khi áp dụng chế tài.' });
+      }
+      if (data.action === 'FINE' && liablePartyType === 'PROVIDER') {
+        throw new RpcException({
+          statusCode: 409,
+          message: 'Chưa thể lập hóa đơn phạt nhà cung cấp: Billing hiện chỉ hỗ trợ hóa đơn phạt khách hàng. Không có hóa đơn nào được tạo để tránh tính nhầm cho khách hàng.',
+        });
+      }
+      if (latestAppeal?.finding === 'VIOLATION_CONFIRMED' && data.liablePartyType && data.liablePartyType !== latestAppeal.liablePartyType) {
+        throw new RpcException({ statusCode: 409, message: 'Đối tượng xử lý phải trùng với kết luận tranh chấp.' });
+      }
+      if (ruleTarget !== 'BOTH' && data.liablePartyType && data.liablePartyType !== ruleTarget) {
+        throw new RpcException({ statusCode: 400, message: 'Đối tượng xử lý không khớp với đối tượng của loại vi phạm.' });
+      }
+      const liablePartyId = liablePartyType === 'PROVIDER'
+        ? violation.contract.providerId
+        : violation.contract.customerId;
+      if (data.action === 'RESTRICT' && liablePartyType === 'PROVIDER' && scope === 'SERVICE') {
+        throw new RpcException({ statusCode: 400, message: 'Không thể áp dụng hạn chế dịch vụ lên tài khoản nhà cung cấp; chọn phạm vi nhà cung cấp hoặc toàn nền tảng.' });
       }
 
       // Kiểm tra DisputeFreeze trước khi áp dụng FINE
@@ -860,14 +946,56 @@ export class ViolationsService {
           violationCaseId: violation.id,
           performedBy: data.adminUserId,
           actionType,
-          reason: data.reason,
+          reason,
+          amount: data.action === 'FINE' ? new Prisma.Decimal(data.amount!) : null,
+          liablePartyType: liablePartyType as any,
           createdAt: now,
         },
       });
 
+      if (data.action === 'FINE') {
+        await this.outboxService.publishLocal(tx, {
+          aggregateType: 'ViolationCase',
+          aggregateId: violation.id,
+          aggregateRevision: 1,
+          eventType: ViolationEventPatterns.FINE_IMPOSED,
+          payload: {
+            violationCaseId: violation.id,
+            contractId: violation.contractId,
+            providerId: violation.contract.providerId,
+            customerId: violation.contract.customerId,
+            liablePartyType,
+            liablePartyId,
+            fineAmount: Number(data.amount),
+            reason,
+          },
+        });
+      }
+
+      if (data.action === 'RESTRICT') {
+        if (scope === 'SERVICE' && !(violation as any).serviceId) {
+          throw new RpcException({ statusCode: 400, message: 'Báo cáo này không gắn với dịch vụ cụ thể.' });
+        }
+        await tx.restriction.create({
+          data: {
+            violationActionId: action.id,
+            providerId: liablePartyType === 'PROVIDER' ? violation.contract.providerId : (scope === 'PROVIDER' ? violation.contract.providerId : null),
+            customerId: liablePartyType === 'CUSTOMER' ? violation.contract.customerId : null,
+            serviceId: scope === 'SERVICE' ? (violation as any).serviceId : null,
+            scopeType: scope as any,
+            reason,
+            startAt: now,
+            endAt: new Date(now.getTime() + restrictionDays * 24 * 60 * 60 * 1000),
+            createdBy: data.adminUserId,
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+      }
+
       await tx.violationCase.update({
         where: { id: violation.id },
-        data: { status: 'RESOLVED', updatedAt: now },
+        data: { status: data.action === 'DISMISS' ? 'REJECTED' : 'RESOLVED', updatedAt: now },
       });
 
       return {
@@ -876,6 +1004,8 @@ export class ViolationsService {
         contractId: violation.contractId,
         providerId: violation.contract?.providerId,
         customerId: violation.contract?.customerId,
+        liablePartyType,
+        liablePartyId,
       };
     }, { isolationLevel: 'Serializable' });
   }

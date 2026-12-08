@@ -66,8 +66,9 @@ export class GatewayNotificationsController {
   markRead(
     @Param("id") notificationId: string,
     @CurrentUser() user: CurrentUserPayload,
+    @Query("source") source?: string,
   ) {
-    return this.service.markRead(notificationId, user);
+    return this.service.markRead(notificationId, user, source);
   }
 
   @Patch("notifications/me/read-all")

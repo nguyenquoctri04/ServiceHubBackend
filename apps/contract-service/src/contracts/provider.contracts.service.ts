@@ -5,7 +5,7 @@ import { ClientProxy, RpcException } from '@nestjs/microservices';
 import { ContractStatus, Contract, ContractTemplate, Term, Prisma, RestrictionScopeType } from '@prisma/client-contract';
 import { CatalogPatterns, NotificationPatterns, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, OutboxService, InboxService, ContractEventPatterns, EventEnvelope, RedisService, tryAcquireRedisLock, releaseRedisLock } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { ContractPdfRendererService } from './contract-pdf-renderer.service';
 import { ContractRealtimeService } from './contract-realtime.service';
 import { PenaltyCapValidatorService } from '../triggers/validators/penalty-cap-validator.service';
@@ -99,6 +99,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     @Inject('CATALOG_SERVICE') private readonly catalogClient: ClientProxy,
     @Inject('NOTIFICATION_SERVICE') private readonly notificationClient: ClientProxy,
     @Inject('SIGNATURE_SERVICE') private readonly signatureClient: ClientProxy,
+    @Inject('BILLING_SERVICE') private readonly billingClient: ClientProxy,
     private readonly secureRpc: SecureRpcService,
     private readonly configService: ConfigService,
     private readonly pdfRenderer: ContractPdfRendererService,
@@ -130,6 +131,180 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
   onModuleDestroy() {
     if (this.signingExpiryTimeout) clearTimeout(this.signingExpiryTimeout);
     if (this.signingExpiryInterval) clearInterval(this.signingExpiryInterval);
+  }
+
+  async reviewRenewalRequest(input: {
+    providerId: string;
+    requestId: string;
+    decision: 'APPROVE' | 'REJECT';
+    decisionNote?: string;
+  }) {
+    if (!['APPROVE', 'REJECT'].includes(input.decision)) {
+      throw new RpcException({ statusCode: 400, message: 'Quyết định gia hạn không hợp lệ.' });
+    }
+    if (input.decision === 'REJECT' && !input.decisionNote?.trim()) {
+      throw new RpcException({ statusCode: 400, message: 'Vui lòng nhập lý do từ chối gia hạn.' });
+    }
+
+    const renewalRequest = await this.prisma.contractRenewalRequest.findFirst({
+      where: { id: input.requestId, providerId: input.providerId },
+      include: {
+        contract: {
+          include: {
+            services: true,
+            terms: { select: { termId: true } },
+          },
+        },
+      },
+    });
+    if (!renewalRequest) {
+      throw new RpcException({ statusCode: 404, message: 'Không tìm thấy yêu cầu gia hạn.' });
+    }
+    if (renewalRequest.status !== 'PENDING') {
+      throw new RpcException({ statusCode: 409, message: 'Yêu cầu gia hạn đã được xử lý.' });
+    }
+
+    if (input.decision === 'REJECT') {
+      const updated = await this.prisma.contractRenewalRequest.updateMany({
+        where: { id: input.requestId, providerId: input.providerId, status: 'PENDING' },
+        data: {
+          status: 'REJECTED',
+          reviewedAt: new Date(),
+          decisionNote: input.decisionNote!.trim(),
+        },
+      });
+      if (updated.count !== 1) {
+        throw new RpcException({ statusCode: 409, message: 'Yêu cầu gia hạn đã được xử lý.' });
+      }
+      return { requestId: input.requestId, status: 'REJECTED' };
+    }
+
+    const parent = renewalRequest.contract;
+    if (
+      parent.status !== ContractStatus.ACTIVE ||
+      parent.revision !== renewalRequest.expectedContractRevision ||
+      !parent.endDate ||
+      parent.endDate.getTime() !== renewalRequest.currentEndDate.getTime()
+    ) {
+      throw new RpcException({ statusCode: 409, message: 'Hợp đồng đã thay đổi nên không thể duyệt yêu cầu gia hạn này.' });
+    }
+
+    const overdueCheck = await this.secureRpc.send<{
+      hasOverdueInvoices: boolean;
+      overdueInvoiceCount: number;
+    }>(
+      this.billingClient,
+      { cmd: CustomerPatterns.CHECK_CONTRACT_OVERDUE_INVOICES },
+      { contractId: parent.id, customerId: renewalRequest.customerId },
+    );
+    if (overdueCheck?.hasOverdueInvoices) {
+      throw new RpcException({
+        statusCode: 409,
+        message: 'Khách hàng còn hóa đơn quá hạn; không thể duyệt yêu cầu gia hạn.',
+      });
+    }
+
+    const newStartDate = new Date(parent.endDate.getTime());
+    newStartDate.setUTCDate(newStartDate.getUTCDate() + 1);
+    if (renewalRequest.requestedEndDate.getTime() < newStartDate.getTime()) {
+      throw new RpcException({ statusCode: 400, message: 'Ngày kết thúc mới phải sau ngày bắt đầu gia hạn.' });
+    }
+
+    const now = new Date();
+    const contractNumber = `CTR-${Date.now()}-${randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+    const result = await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.contractRenewalRequest.updateMany({
+        where: {
+          id: renewalRequest.id,
+          providerId: input.providerId,
+          status: 'PENDING',
+          expectedContractRevision: parent.revision,
+        },
+        data: {
+          status: 'APPROVED',
+          reviewedAt: now,
+          decisionNote: input.decisionNote?.trim() || null,
+        },
+      });
+      if (claimed.count !== 1) {
+        throw new RpcException({ statusCode: 409, message: 'Yêu cầu gia hạn đã được xử lý.' });
+      }
+
+      const renewedContract = await tx.contract.create({
+        data: {
+          contractNumber,
+          providerId: parent.providerId,
+          customerId: parent.customerId,
+          roomId: parent.roomId,
+          startDate: newStartDate,
+          endDate: renewalRequest.requestedEndDate,
+          status: ContractStatus.PENDING_SIGNATURE,
+          requireSignature: parent.requireSignature,
+          depositAmount: parent.depositAmount,
+          termsParameters: parent.termsParameters ?? undefined,
+          renewedFromContractId: parent.id,
+          createdAt: now,
+          updatedAt: now,
+          services: {
+            create: parent.services.map((service) => ({
+              servicePriceId: service.servicePriceId,
+              quantity: service.quantity,
+              createdAt: now,
+            })),
+          },
+          terms: {
+            create: parent.terms.map((term) => ({ termId: term.termId, createdAt: now })),
+          },
+        },
+      });
+
+      await tx.contractRenewalRequest.update({
+        where: { id: renewalRequest.id },
+        data: { resultingContractId: renewedContract.id, resultingContractRevision: renewedContract.revision },
+      });
+      return renewedContract;
+    });
+
+    await this.createSigningFile(input.providerId, result.id).catch((error) => {
+      this.logger.warn(`Could not create contract PDF for renewal ${result.id}: ${error?.message || error}`);
+    });
+
+    return {
+      requestId: renewalRequest.id,
+      status: 'APPROVED',
+      resultingContractId: result.id,
+      resultingContractStatus: result.status,
+      startDate: result.startDate.toISOString().slice(0, 10),
+      endDate: result.endDate?.toISOString().slice(0, 10) ?? null,
+    };
+  }
+
+  async listRenewalRequests(providerId: string, status?: string) {
+    const allowedStatuses = ['PENDING', 'APPROVED', 'REJECTED'] as const;
+    const normalizedStatus = status && allowedStatuses.includes(status as (typeof allowedStatuses)[number])
+      ? status as (typeof allowedStatuses)[number]
+      : undefined;
+    const requests = await this.prisma.contractRenewalRequest.findMany({
+      where: { providerId, ...(normalizedStatus ? { status: normalizedStatus } : {}) },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      include: {
+        contract: {
+          select: { id: true, contractNumber: true, status: true, endDate: true },
+        },
+      },
+    });
+    return requests.map((request) => ({
+      id: request.id,
+      contractId: request.contractId,
+      contractNumber: request.contract.contractNumber,
+      customerId: request.customerId,
+      status: request.status,
+      currentEndDate: request.currentEndDate.toISOString().slice(0, 10),
+      requestedEndDate: request.requestedEndDate.toISOString().slice(0, 10),
+      decisionNote: request.decisionNote,
+      resultingContractId: request.resultingContractId,
+      createdAt: request.createdAt.toISOString(),
+    }));
   }
 
   private async reconcileBrokenContractFiles() {
@@ -2007,6 +2182,10 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
         return;
       }
+      if (contract.status === ContractStatus.WAIT) {
+        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+        return;
+      }
 
       // Kiểm tra chữ ký số nếu hợp đồng yêu cầu ký
       let fullySigned = true;
@@ -2026,6 +2205,42 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       }
 
       const now = new Date();
+      const today = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Ho_Chi_Minh',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(now);
+      const nextStatus = contract.startDate.toISOString().slice(0, 10) > today
+        ? ContractStatus.WAIT
+        : ContractStatus.ACTIVE;
+
+      if (nextStatus === ContractStatus.ACTIVE && contract.renewedFromContractId) {
+        const renewalCheck = await this.secureRpc.send<{
+          canActivate: boolean;
+          cancelled: boolean;
+        }>(
+          this.billingClient,
+          { cmd: CustomerPatterns.FINALIZE_CONTRACT_RENEWAL },
+          { renewalContractId: contract.id, previousContractId: contract.renewedFromContractId },
+          30_000,
+        );
+        if (!renewalCheck?.canActivate) {
+          const cancelled = await this.prisma.contract.updateMany({
+            where: { id: contract.id, status: { in: [ContractStatus.PENDING_PAYMENT, ContractStatus.WAIT] } },
+            data: { status: ContractStatus.CANCELLED, updatedAt: now, revision: { increment: 1 } },
+          });
+          if (cancelled.count) {
+            this.contractRealtime.emitStatusChanged({
+              contractId: contract.id,
+              status: ContractStatus.CANCELLED,
+              recipientUserIds: [contract.providerId, contract.customerId],
+            });
+          }
+          await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+          return;
+        }
+      }
 
       if (!fullySigned) {
         this.logger.warn(`[handleInvoicePaidEvent] Hợp đồng ${contractId} đã thanh toán nhưng chưa đủ chữ ký số.`);
@@ -2052,14 +2267,14 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         const c = await tx.contract.update({
           where: { id: contractId },
           data: {
-            status: ContractStatus.ACTIVE,
+            status: nextStatus,
             signedAt: contract.signedAt || now,
             updatedAt: now,
             revision: { increment: 1 },
           },
         });
 
-        await this.outboxService.publishLocal(tx, {
+        if (nextStatus === ContractStatus.ACTIVE) await this.outboxService.publishLocal(tx, {
           aggregateType: 'Contract',
           aggregateId: c.id,
           aggregateRevision: c.revision,
@@ -2081,12 +2296,12 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       // Phát Socket Invalidation Realtime cho hai bên giao diện
       this.contractRealtime.emitStatusChanged({
         contractId: updated.id,
-        status: ContractStatus.ACTIVE,
+        status: nextStatus,
         recipientUserIds: [updated.providerId, updated.customerId],
       });
 
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
-      this.logger.log(`[handleInvoicePaidEvent] Đã kích hoạt hợp đồng ${contractId} sang ACTIVE thành công qua Saga Outbox.`);
+      this.logger.log(`[handleInvoicePaidEvent] Đã cập nhật hợp đồng ${contractId} sang ${nextStatus} sau thanh toán.`);
     } catch (err: any) {
       this.logger.error(`[handleInvoicePaidEvent] Lỗi xử lý event ${envelope.id}: ${err?.message || err}`);
       await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);

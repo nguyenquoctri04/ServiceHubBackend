@@ -177,6 +177,33 @@ export class ProviderContractController {
     return result;
   }
 
+  @Post('contract-renewal-requests/:requestId/review')
+  async reviewContractRenewalRequest(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('requestId') requestId: string,
+    @Body() dto: { decision: 'APPROVE' | 'REJECT'; decisionNote?: string },
+  ) {
+    const providerId = await this.providerCache.resolveActiveProvider(user);
+    return this.proxy.send(
+      this.contractClient,
+      { cmd: ProviderContractPatterns.RENEWAL_REQUEST_REVIEW },
+      { providerId, requestId, decision: dto.decision, decisionNote: dto.decisionNote },
+    );
+  }
+
+  @Get('contract-renewal-requests')
+  async listRenewalRequests(
+    @CurrentUser() user: CurrentUserPayload,
+    @Query('status') status?: string,
+  ) {
+    const providerId = await this.providerCache.resolveActiveProvider(user);
+    return this.proxy.send(
+      this.contractClient,
+      { cmd: ProviderContractPatterns.RENEWAL_REQUEST_LIST },
+      { providerId, status },
+    );
+  }
+
   @Get('violations/rules')
   async getViolationRules(@Query('targetType') targetType?: 'CUSTOMER' | 'PROVIDER') {
     return this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.VIOLATIONS_RULES }, { targetType });

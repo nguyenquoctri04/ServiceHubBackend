@@ -6,6 +6,8 @@ import { UpdateProviderProfileDto } from './dto/update-provider-profile.dto';
 import { ProviderRpcSummary } from './dto/provider-rpc-summary.dto';
 import { CreateLegalDocumentDto } from './dto/create-legal-document.dto';
 import { CreateProviderDto } from './dto/create-provider.dto';
+import { RedisService } from '@app/common';
+import { createHash } from 'node:crypto';
 
 @Injectable()
 export class ProvidersService {
@@ -15,7 +17,87 @@ export class ProvidersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
+    private readonly redisService: RedisService,
   ) {}
+
+  async lookupBankAccount(payload: {
+    identityId: string;
+    providerId: string;
+    bankId: number;
+    numberCard: string;
+  }): Promise<{ accountName: string }> {
+    const numberCard = String(payload.numberCard ?? '').trim();
+    if (!/^\d{6,19}$/.test(numberCard)) {
+      throw new RpcException({ statusCode: 400, message: 'Sá»‘ tÃ i khoáº£n pháº£i gá»“m tá»« 6 Ä‘áº¿n 19 chá»¯ sá»‘.' });
+    }
+
+    const [provider, bank] = await Promise.all([
+      this.prisma.provider.findFirst({
+        where: { id: payload.providerId, identityId: payload.identityId },
+        select: {
+          id: true,
+          identity: { select: { status: true, role: { select: { name: true } } } },
+        },
+      }),
+      this.prisma.bank.findUnique({
+        where: { id: payload.bankId },
+        select: { id: true, bin: true },
+      }),
+    ]);
+
+    if (!provider || provider.identity.role.name !== 'PROVIDER' || provider.identity.status !== 'ACTIVE') {
+      throw new RpcException({ statusCode: 404, message: 'KhÃ´ng tÃ¬m tháº¥y há»“ sÆ¡ nhÃ  cung cáº¥p Ä‘ang hoáº¡t Ä‘á»™ng.' });
+    }
+    if (!bank || !/^\d{6}$/.test(bank.bin)) {
+      throw new RpcException({ statusCode: 400, message: 'NgÃ¢n hÃ ng khÃ´ng há»£p lá»‡.' });
+    }
+
+    const clientId = this.configService.get<string>('LOOKUP_CLIENT_ID');
+    const apiKey = this.configService.get<string>('LOOKUP_API_KEY');
+    if (!clientId || !apiKey) {
+      throw new RpcException({ statusCode: 503, message: 'ChÆ°a cáº¥u hÃ¬nh thÃ´ng tin tra cá»©u tÃ i khoáº£n ngÃ¢n hÃ ng.' });
+    }
+
+    let response: Response;
+    try {
+      response = await fetch('https://api.vietqr.io/v2/lookup', {
+        method: 'POST',
+        headers: {
+          'x-client-id': clientId,
+          'x-api-key': apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ bin: Number(bank.bin), accountNumber: numberCard }),
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch {
+      throw new RpcException({ statusCode: 502, message: 'KhÃ´ng thá»ƒ káº¿t ná»‘i dá»‹ch vá»¥ tra cá»©u tÃ i khoáº£n ngÃ¢n hÃ ng.' });
+    }
+
+    const body = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new RpcException({
+        statusCode: response.status === 400 ? 400 : 502,
+        message: body?.desc || 'Dá»‹ch vá»¥ tra cá»©u tÃ i khoáº£n ngÃ¢n hÃ ng Ä‘ang gáº·p sá»± cá»‘.',
+      });
+    }
+    if (body?.code !== '00') {
+      throw new RpcException({ statusCode: 422, message: body?.desc || 'KhÃ´ng tÃ¬m tháº¥y tÃ i khoáº£n ngÃ¢n hÃ ng.' });
+    }
+
+    const accountName = String(body?.data?.accountName ?? '').trim();
+    if (!accountName) {
+      throw new RpcException({ statusCode: 502, message: 'Dá»‹ch vá»¥ tra cá»©u khÃ´ng tráº£ vá» tÃªn chá»§ tÃ i khoáº£n.' });
+    }
+
+    try {
+      await this.redisService.set(this.getVerifiedBankLookupKey(provider.id, bank.id, numberCard), '1', 600);
+    } catch {
+      throw new RpcException({ statusCode: 503, message: 'KhÃ´ng thá»ƒ lÆ°u káº¿t quáº£ xÃ¡c minh tÃ i khoáº£n. Vui lÃ²ng thá»­ láº¡i.' });
+    }
+
+    return { accountName };
+  }
 
   /**
    * Get the entire Provider profile along with legal documents.
@@ -110,6 +192,53 @@ export class ProvidersService {
       });
     }
 
+    const selectedBank = dto.bankId
+      ? await this.prisma.bank.findUnique({
+          where: { id: dto.bankId },
+          select: { id: true, bin: true, name: true },
+        })
+      : null;
+    if (dto.bankId && !selectedBank) {
+      throw new RpcException({ statusCode: 400, message: 'Ngân hàng không hợp lệ.' });
+    }
+
+    const requestedNumberCard = dto.numberCard?.trim();
+    const bankDetailsChanged =
+      (dto.numberCard !== undefined && requestedNumberCard !== (existing.numberCard ?? '')) ||
+      (dto.nameBank !== undefined && dto.nameBank !== (existing.nameBank ?? '')) ||
+      (selectedBank !== null && selectedBank.bin !== (existing.bin ?? ''));
+
+    let verificationKey: string | undefined;
+    if (bankDetailsChanged) {
+      if (!selectedBank || !requestedNumberCard || !/^\d{6,19}$/.test(requestedNumberCard)) {
+        throw new RpcException({
+          statusCode: 400,
+          message: 'Hãy chọn ngân hàng và tra cứu số tài khoản trước khi cập nhật.',
+        });
+      }
+
+      verificationKey = this.getVerifiedBankLookupKey(
+        existing.id,
+        selectedBank.id,
+        requestedNumberCard,
+      );
+      let verified: string | null;
+      try {
+        verified = await this.redisService.get(verificationKey);
+      } catch {
+        throw new RpcException({
+          statusCode: 503,
+          message: 'Không thể xác minh trạng thái tài khoản. Vui lòng thử lại.',
+        });
+      }
+      if (verified !== '1') {
+        throw new RpcException({
+          statusCode: 409,
+          message: 'Vui lòng tra cứu tên chủ tài khoản trước khi lưu thay đổi.',
+        });
+      }
+    }
+
     const updated = await this.prisma.provider.update({
       where: { id: existing.id },
       data: {
@@ -126,8 +255,9 @@ export class ProvidersService {
         businessLicenseNumber: dto.businessLicenseNumber,
         representativeName: dto.representativeName,
         representativePosition: dto.representativePosition,
-        numberCard: dto.numberCard,
-        nameBank: dto.nameBank,
+        numberCard: requestedNumberCard ?? dto.numberCard,
+        nameBank: selectedBank?.name ?? dto.nameBank,
+        bin: selectedBank?.bin,
         updatedAt: new Date(),
       },
       include: {
@@ -136,6 +266,10 @@ export class ProvidersService {
         },
       },
     });
+
+    if (verificationKey) {
+      await this.redisService.del(verificationKey).catch(() => undefined);
+    }
 
     return updated;
   }
@@ -223,6 +357,11 @@ export class ProvidersService {
       .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase()
       .replace(/[^a-z0-9]/g, '');
+  }
+
+  private getVerifiedBankLookupKey(providerId: string, bankId: number, accountNumber: string) {
+    const accountHash = createHash('sha256').update(accountNumber).digest('hex');
+    return `provider:lookup_verified:${providerId}:${bankId}:${accountHash}`;
   }
 
   /**

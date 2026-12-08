@@ -43,6 +43,21 @@ export class ProviderContractsController {
     return this.providerContractsService.cancelContract(payload.providerId, payload.contractId, payload.dto?.reason);
   }
 
+  @MessagePattern({ cmd: ProviderContractPatterns.RENEWAL_REQUEST_REVIEW })
+  async reviewRenewalRequest(@Payload() payload: {
+    providerId: string;
+    requestId: string;
+    decision: 'APPROVE' | 'REJECT';
+    decisionNote?: string;
+  }) {
+    return this.providerContractsService.reviewRenewalRequest(payload);
+  }
+
+  @MessagePattern({ cmd: ProviderContractPatterns.RENEWAL_REQUEST_LIST })
+  listRenewalRequests(@Payload() payload: { providerId: string; status?: string }) {
+    return this.providerContractsService.listRenewalRequests(payload.providerId, payload.status);
+  }
+
   @MessagePattern({ cmd: ProviderContractPatterns.CUSTOMERS_FIND })
   async findCustomers(@Payload() payload: { providerId: string; query?: Record<string, unknown> }) {
     return this.providerContractsService.findContracts({ providerId: payload.providerId, limit: 2000, ...payload.query });

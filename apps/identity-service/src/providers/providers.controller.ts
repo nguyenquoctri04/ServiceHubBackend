@@ -43,6 +43,18 @@ export class ProvidersController {
     );
   }
 
+  @MessagePattern({ cmd: ProviderIdentityPatterns.LOOKUP_BANK_ACCOUNT })
+  async lookupBankAccount(
+    @Payload() payload: {
+      identityId: string;
+      providerId: string;
+      bankId: number;
+      numberCard: string;
+    },
+  ) {
+    return this.providersService.lookupBankAccount(payload);
+  }
+
   /**
    * RPC endpoint chuẩn cho cross-service validation.
    * Caller: Catalog Service, Contract Service

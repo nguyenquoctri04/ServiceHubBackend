@@ -27,6 +27,7 @@ const PAYOUT_RETRY_DONE_PREFIX = "payouts:retry:done:";
 const PAYOUT_RETRY_DEDUPE_TTL_SECONDS = 90 * 24 * 60 * 60;
 const PAYOUT_RETRY_DONE_TTL_SECONDS = 365 * 24 * 60 * 60;
 const CUSTOMER_REFUND_WORKER_LOCK_KEY = "billing:customer-refunds:daily-lock";
+const CUSTOMER_REFUND_PAGE_SIZE = 100;
 const PAYOUT_RETRY_LOCK_SECONDS = 15 * 60;
 const PAYOUT_RETRY_BATCH_SIZE = 10;
 const PAYOS_REQUEST_TIMEOUT_MS = 30_000;
@@ -415,6 +416,162 @@ export class PayoutsService {
         });
     }
 
+    /**
+     * Chỉ cho phép kích hoạt hợp đồng gia hạn khi hóa đơn của hợp đồng cũ đã tất toán.
+     * Nếu còn hóa đơn chưa trả, hợp đồng gia hạn bị hủy và các khoản cọc/trả trước đã thu
+     * được đưa vào hàng đợi hoàn tiền theo cơ chế Ledger hiện có.
+     */
+    async finalizeContractRenewal(input: {
+        renewalContractId: string;
+        previousContractId: string;
+    }): Promise<{ canActivate: boolean; cancelled: boolean; reason?: string }> {
+        const renewal = await this.prisma.invoice.findMany({
+            where: { contractId: input.renewalContractId },
+            include: { settlementPlan: true },
+        });
+        const oldUnpaidCount = await this.prisma.invoice.count({
+            where: {
+                contractId: input.previousContractId,
+                status: { not: "PAID" },
+            },
+        });
+        if (oldUnpaidCount === 0) return { canActivate: true, cancelled: false };
+
+        const paidUpfront = renewal.filter(
+            (invoice) => invoice.status === "PAID" &&
+                ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"].includes(invoice.purpose),
+        );
+        const customerIds = [...new Set(paidUpfront.map((invoice) => invoice.customerId).filter((id): id is string => Boolean(id)))];
+        const profiles = new Map<string, { bin: string | null; accountNumber: string | null }>();
+        for (const customerId of customerIds) {
+            const profile = await this.getCustomerRefundPayoutProfile(customerId).catch((error) => {
+                this.logger.warn(`No refund destination for renewal customer ${customerId}: ${this.errorMessage(error)}`);
+                return { bin: null, accountNumber: null };
+            });
+            profiles.set(customerId, profile);
+        }
+
+        await this.prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${input.renewalContractId}, 0)) IS NULL AS "lockResult"`;
+
+            const currentUnpaidCount = await tx.invoice.count({
+                where: {
+                    contractId: input.previousContractId,
+                    status: { not: "PAID" },
+                },
+            });
+            if (currentUnpaidCount === 0) return;
+
+            const currentPaidUpfront = await tx.invoice.findMany({
+                where: {
+                    contractId: input.renewalContractId,
+                    status: "PAID",
+                    purpose: { in: ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"] },
+                },
+                include: { settlementPlan: true },
+            });
+
+            for (const invoice of currentPaidUpfront) {
+                if (!invoice.customerId) {
+                    throw new Error(`Paid renewal invoice ${invoice.id} has no customerId; refusing to cancel without a refund destination owner.`);
+                }
+                const refundReference = `RENEWAL_REFUND:${input.renewalContractId}:${invoice.id}`;
+                if (await tx.ledger.findUnique({ where: { referenceId: refundReference }, select: { id: true } })) continue;
+
+                const sourceType = invoice.purpose === "CONTRACT_DEPOSIT" ? "DEPOSIT" : "INCOME";
+                const source = await tx.ledger.findFirst({
+                    where: { invoiceId: invoice.id, type: sourceType, status: "SUCCEEDED" },
+                    orderBy: { completedAt: "desc" },
+                });
+                if (!source) {
+                    throw new Error(`Paid renewal invoice ${invoice.id} has no successful ${sourceType} ledger; renewal cancellation was rolled back.`);
+                }
+                const amount = Number(source.amount);
+                if (!Number.isSafeInteger(amount) || amount <= 0) {
+                    throw new Error(`Paid renewal invoice ${invoice.id} has an invalid collected amount; renewal cancellation was rolled back.`);
+                }
+                if (invoice.purpose === "CONTRACT_PREPAYMENT" && !invoice.settlementPlan) {
+                    throw new Error(`Paid prepayment invoice ${invoice.id} has no settlement plan; renewal cancellation was rolled back.`);
+                }
+
+                let adjustmentId: string | undefined;
+                if (invoice.purpose === "CONTRACT_PREPAYMENT" && invoice.settlementPlan) {
+                    const priorProviderPayouts = await tx.ledger.aggregate({
+                        where: { invoiceId: invoice.id, type: "PAYOUT", status: "SUCCEEDED" },
+                        _sum: { amount: true },
+                    });
+                    const providerRecoveryAmount = Math.min(
+                        amount,
+                        Number(priorProviderPayouts._sum.amount ?? 0),
+                    );
+                    const adjustment = await tx.settlementAdjustment.create({
+                        data: {
+                            settlementPlanId: invoice.settlementPlan.id,
+                            invoiceId: invoice.id,
+                            providerId: invoice.providerId,
+                            type: "CUSTOMER_REFUND",
+                            basisAmount: amount,
+                            ratePercent: 100,
+                            amount,
+                            providerRecoveryAmount,
+                            providerRecoveredAmount: 0,
+                            status: providerRecoveryAmount > 0 ? "PENDING" : "SUCCEEDED",
+                            referenceId: `RENEWAL_REFUND_ADJUSTMENT:${input.renewalContractId}:${invoice.id}`,
+                            reason: `Hoàn tiền do hóa đơn hợp đồng cũ ${input.previousContractId} chưa được thanh toán.`,
+                            completedAt: providerRecoveryAmount > 0 ? null : new Date(),
+                        },
+                    });
+                    adjustmentId = adjustment.id;
+                    await tx.settlementTranche.updateMany({
+                        where: { settlementPlanId: invoice.settlementPlan.id, status: { in: ["SCHEDULED", "RESERVED"] } },
+                        data: { status: "CANCELLED", reservedAt: null },
+                    });
+                    await tx.settlementPlan.update({
+                        where: { id: invoice.settlementPlan.id },
+                        data: { status: "CANCELLED" },
+                    });
+                }
+
+                const profile = invoice.customerId ? profiles.get(invoice.customerId) : undefined;
+                await tx.ledger.create({
+                    data: {
+                        providerId: invoice.providerId,
+                        customerId: invoice.customerId,
+                        invoiceId: invoice.id,
+                        settlementAdjustmentId: adjustmentId,
+                        type: "REFUND",
+                        amount,
+                        currency: "VND",
+                        status: "PENDING",
+                        referenceId: refundReference,
+                        idempotencyKey: `renewal-refund:${input.renewalContractId}:${invoice.id}`,
+                        recipientBin: profile?.bin ?? null,
+                        recipientAccountNumber: profile?.accountNumber ?? null,
+                        errorMessage: `Hoàn tiền gia hạn: hóa đơn hợp đồng cũ ${input.previousContractId} chưa tất toán.`,
+                    },
+                });
+            }
+
+            await tx.invoice.updateMany({
+                where: {
+                    contractId: input.renewalContractId,
+                    status: { in: ["UNPAID", "OVERDUE"] },
+                },
+                data: { status: "CANCELLED", revision: { increment: 1 }, updatedAt: new Date() },
+            });
+            await tx.settlementPlan.updateMany({
+                where: { contractId: input.renewalContractId, status: "OPEN" },
+                data: { status: "CANCELLED" },
+            });
+        });
+
+        return {
+            canActivate: false,
+            cancelled: true,
+            reason: "Hóa đơn của hợp đồng cũ chưa được thanh toán; hợp đồng gia hạn đã bị hủy và khoản cọc/trả trước đã thanh toán được đưa vào xử lý hoàn tiền.",
+        };
+    }
+
     /** Chạy mỗi ngày lúc 02:00; các yêu cầu lỗi hoặc đang chờ sẽ được kiểm tra lại ở lượt sau. */
     @Cron("0 0 2 * * *", {
         name: "customer-refund-payout-daily",
@@ -426,24 +583,77 @@ export class PayoutsService {
         const acquired = await client.set(CUSTOMER_REFUND_WORKER_LOCK_KEY, token, "EX", 60 * 60 * 3, "NX");
         if (acquired !== "OK") return;
         try {
-            const refunds = await this.prisma.ledger.findMany({
-                where: {
-                    type: "REFUND",
-                    status: { in: ["PENDING", "PROCESSING", "UNKNOWN"] },
-                    OR: [
-                        { customerId: { not: null } },
-                        { invoice: { is: { customerId: { not: null } } } },
-                    ],
-                },
-                orderBy: { createdAt: "asc" },
-                take: 100,
-                select: { id: true },
-            });
-            for (const refund of refunds) {
+            // Đọc hết danh sách trước khi xử lý để không tạo một batch cho mỗi trang.
+            // Cursor theo id kết hợp thứ tự createdAt/id giúp phân trang ổn định.
+            const refunds: Array<{
+                id: string;
+                createdAt: Date;
+                payoutBatchId: string | null;
+                customerId: string | null;
+                invoice: { customerId: string | null } | null;
+            }> = [];
+            let cursorId: string | undefined;
+            while (true) {
+                const page = await this.prisma.ledger.findMany({
+                    where: {
+                        type: "REFUND",
+                        status: { in: ["PENDING", "PROCESSING", "UNKNOWN"] },
+                        OR: [
+                            { customerId: { not: null } },
+                            { invoice: { is: { customerId: { not: null } } } },
+                        ],
+                    },
+                    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+                    ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+                    take: CUSTOMER_REFUND_PAGE_SIZE,
+                    select: {
+                        id: true,
+                        createdAt: true,
+                        payoutBatchId: true,
+                        customerId: true,
+                        invoice: { select: { customerId: true } },
+                    },
+                });
+                refunds.push(...page);
+                if (page.length < CUSTOMER_REFUND_PAGE_SIZE) break;
+                cursorId = page[page.length - 1].id;
+            }
+
+            if (refunds.length === 0) return;
+            this.logger.log(`Loaded ${refunds.length} customer refund ledgers before grouping.`);
+
+            // Các batch đã có (ví dụ lần chạy trước bị gián đoạn) được đối soát một lần.
+            const existingBatchIds = new Set(
+                refunds.map((refund) => refund.payoutBatchId).filter((id): id is string => Boolean(id)),
+            );
+            for (const batchId of existingBatchIds) {
                 try {
-                    await this.processCustomerRefund(refund.id);
+                    await this.processCustomerRefundBatch(batchId);
                 } catch (error) {
-                    this.logger.error(`Customer refund ${refund.id} failed: ${this.errorMessage(error)}`);
+                    this.logger.error(`Customer refund batch ${batchId} failed: ${this.errorMessage(error)}`);
+                }
+            }
+
+            // Chỉ các khoản chưa gắn batch mới được gom theo khách hàng để tạo batch.
+            const refundsByCustomer = new Map<string, string[]>();
+            for (const refund of refunds) {
+                if (refund.payoutBatchId) continue;
+                const customerId = refund.customerId ?? refund.invoice?.customerId;
+                if (!customerId) {
+                    this.logger.warn(`Refund ledger ${refund.id} is missing customerId; skipped.`);
+                    continue;
+                }
+                const customerRefunds = refundsByCustomer.get(customerId) ?? [];
+                customerRefunds.push(refund.id);
+                refundsByCustomer.set(customerId, customerRefunds);
+            }
+
+            for (const [customerId, ledgerIds] of refundsByCustomer) {
+                try {
+                    const batchId = await this.createCustomerRefundBatch(customerId, ledgerIds);
+                    if (batchId) await this.processCustomerRefundBatch(batchId);
+                } catch (error) {
+                    this.logger.error(`Customer ${customerId} refund batch failed: ${this.errorMessage(error)}`);
                 }
             }
         } finally {
@@ -451,131 +661,170 @@ export class PayoutsService {
         }
     }
 
-    private async processCustomerRefund(ledgerId: string): Promise<void> {
-        let ledger = await this.prisma.ledger.findUnique({
-            where: { id: ledgerId },
-            include: { payoutBatch: true, invoice: { select: { customerId: true } } },
-        });
-        if (!ledger || ledger.type !== "REFUND" || ledger.status === "SUCCEEDED") return;
-        const customerId = ledger.customerId ?? ledger.invoice?.customerId;
-        if (!customerId) throw new Error("Refund ledger is missing customerId.");
-
-        let payoutId = ledger.payoutBatch?.batchId;
-        if (!payoutId) {
-            let bin = ledger.recipientBin;
-            let accountNumber = ledger.recipientAccountNumber;
-            if (!bin || !accountNumber) {
-                const profile = await this.getCustomerRefundPayoutProfile(customerId);
-                bin = profile.bin;
-                accountNumber = profile.accountNumber;
-                if (!bin || !accountNumber) {
-                    this.logger.warn(`Customer ${customerId} has not completed bank details; refund stays pending.`);
-                    return;
-                }
-                ledger = await this.prisma.ledger.update({
-                    where: { id: ledger.id },
-                    data: { customerId, recipientBin: bin, recipientAccountNumber: accountNumber },
-                    include: { payoutBatch: true, invoice: { select: { customerId: true } } },
-                });
-            }
-
-            const idempotencyKey = ledger.idempotencyKey ?? `customer-refund:${ledger.referenceId}:0`;
-            const request: PayoutBatchRequest = {
-                referenceId: ledger.referenceId,
-                validateDestination: true,
-                category: null,
-                payouts: [{
-                    referenceId: ledger.id,
-                    amount: Math.round(Number(ledger.amount)),
-                    description: "Hoan tien ServiceHub",
-                    toBin: bin,
-                    toAccountNumber: accountNumber,
-                }],
-            };
-            const created = await this.withTimeout(this.payOS.payouts.batch.create(request, idempotencyKey));
-            const batch = await this.prisma.$transaction(async (tx) => {
-                const existing = await tx.payoutBatch.findFirst({ where: { batchId: created.id } });
-                const payoutBatch = existing ?? await tx.payoutBatch.create({
-                    data: {
-                        batchId: created.id,
-                        status: created.approvalState as PayoutBatchStatus,
-                        createdAt: new Date(),
-                    },
-                });
-                await tx.ledger.update({
-                    where: { id: ledger!.id },
-                    data: {
-                        payoutBatchId: payoutBatch.id,
-                        idempotencyKey,
-                        status: "PROCESSING",
-                        updatedAt: new Date(),
-                    },
-                });
-                return payoutBatch;
-            });
-            payoutId = batch.batchId;
+    private async createCustomerRefundBatch(customerId: string, ledgerIds: string[]): Promise<string | null> {
+        const profile = await this.getCustomerRefundPayoutProfile(customerId);
+        if (!profile.bin || !profile.accountNumber) {
+            this.logger.warn(`Customer ${customerId} has not completed bank details; refunds stay pending.`);
+            return null;
         }
 
-        const result = await this.withTimeout(this.payOS.payouts.get(payoutId));
-        await this.persistCustomerRefundResult(ledger.id, result);
+        const requestReferenceId = randomUUID();
+        const idempotencyKey = randomUUID();
+        const localBatchId = await this.prisma.$transaction(async (tx) => {
+            const ledgers = await tx.ledger.findMany({
+                where: {
+                    id: { in: ledgerIds },
+                    type: "REFUND",
+                    payoutBatchId: null,
+                    status: { in: ["PENDING", "PROCESSING", "UNKNOWN"] },
+                },
+                select: { id: true },
+            });
+            if (ledgers.length === 0) return null;
+
+            const batch = await tx.payoutBatch.create({
+                data: {
+                    // Rỗng cho biết yêu cầu đã được lưu nhưng chưa nhận được ID từ PayOS.
+                    batchId: "",
+                    requestReferenceId,
+                    idempotencyKey,
+                    status: "DRAFTING",
+                    createdAt: new Date(),
+                },
+            });
+            await tx.ledger.updateMany({
+                where: { id: { in: ledgers.map((ledger) => ledger.id) }, payoutBatchId: null },
+                data: {
+                    customerId,
+                    payoutBatchId: batch.id,
+                    recipientBin: profile.bin,
+                    recipientAccountNumber: profile.accountNumber,
+                    status: "PROCESSING",
+                    updatedAt: new Date(),
+                },
+            });
+            return batch.id;
+        });
+
+        if (!localBatchId) {
+            const attached = await this.prisma.ledger.findFirst({
+                where: { id: { in: ledgerIds }, payoutBatch: { is: { requestReferenceId } } },
+                select: { payoutBatchId: true },
+            });
+            return attached?.payoutBatchId ?? null;
+        }
+        return localBatchId;
     }
 
-    private async persistCustomerRefundResult(ledgerId: string, result: Payout): Promise<void> {
-        await this.prisma.$transaction(async (tx) => {
-            const ledger = await tx.ledger.findUnique({
-                where: { id: ledgerId },
-                include: { payoutBatch: true },
+    private async processCustomerRefundBatch(localBatchId: string): Promise<void> {
+        const batch = await this.prisma.payoutBatch.findUnique({
+            where: { id: localBatchId },
+            include: {
+                ledgerEntries: {
+                    where: { type: "REFUND", status: { in: ["PENDING", "PROCESSING", "UNKNOWN"] } },
+                    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+                },
+            },
+        });
+        if (!batch || batch.ledgerEntries.length === 0) return;
+
+        let externalBatchId = batch.batchId;
+        if (!externalBatchId) {
+            if (!batch.requestReferenceId || !batch.idempotencyKey) {
+                throw new Error(`Refund batch ${batch.id} is missing its saved request keys.`);
+            }
+            const payouts = batch.ledgerEntries.map((ledger) => {
+                const amount = Math.round(Number(ledger.amount));
+                if (!Number.isSafeInteger(amount) || amount <= 0 || !ledger.recipientBin || !ledger.recipientAccountNumber) {
+                    throw new Error(`Refund ledger ${ledger.id} has an invalid amount or bank destination.`);
+                }
+                return {
+                    referenceId: ledger.id,
+                    amount,
+                    description: "Hoan tien ServiceHub",
+                    toBin: ledger.recipientBin,
+                    toAccountNumber: ledger.recipientAccountNumber,
+                };
             });
-            if (!ledger || ledger.type !== "REFUND") return;
-            if (ledger.payoutBatchId) {
-                await tx.payoutBatch.update({
-                    where: { id: ledger.payoutBatchId },
-                    data: { batchId: result.id, status: result.approvalState as PayoutBatchStatus },
-                });
-            }
+            const request: PayoutBatchRequest = {
+                referenceId: batch.requestReferenceId,
+                validateDestination: true,
+                category: null,
+                payouts,
+            };
+            const created = await this.withTimeout(this.payOS.payouts.batch.create(request, batch.idempotencyKey));
+            externalBatchId = created.id;
+            await this.prisma.payoutBatch.update({
+                where: { id: batch.id },
+                data: { batchId: externalBatchId, status: created.approvalState as PayoutBatchStatus },
+            });
+        }
 
-            const transaction = (result.transactions ?? []).find((item) => item.referenceId === ledger.id);
-            if (!transaction || Number(transaction.amount) !== Math.round(Number(ledger.amount))) {
-                await tx.ledger.update({
-                    where: { id: ledger.id },
-                    data: {
-                        status: "UNKNOWN",
-                        errorMessage: !transaction
-                            ? "PayOS response did not include this refund transaction."
-                            : `PayOS refund amount mismatch: expected ${ledger.amount}, received ${transaction.amount}.`,
-                        updatedAt: new Date(),
-                    },
-                });
-                return;
-            }
+        const result = await this.withTimeout(this.payOS.payouts.get(externalBatchId));
+        await this.persistCustomerRefundBatchResult(batch.id, result);
+    }
 
-            const status = this.mapTransactionStatus(transaction.state);
+    private async persistCustomerRefundBatchResult(batchId: string, result: Payout): Promise<void> {
+        await this.prisma.$transaction(async (tx) => {
+            const batch = await tx.payoutBatch.findUnique({ where: { id: batchId } });
+            if (!batch) throw new Error(`Refund payout batch ${batchId} not found.`);
+            await tx.payoutBatch.update({
+                where: { id: batchId },
+                data: { batchId: result.id, status: result.approvalState as PayoutBatchStatus },
+            });
+
+            const ledgers = await tx.ledger.findMany({
+                where: { payoutBatchId: batchId, type: "REFUND" },
+            });
+            const transactionsByReference = new Map(
+                (result.transactions ?? []).map((transaction) => [transaction.referenceId, transaction]),
+            );
             const now = new Date();
-            if (status === "FAILED" || status === "CANCELLED") {
+            for (const ledger of ledgers) {
+                // Không hạ trạng thái đã được xác nhận thành công bởi một luồng khác.
+                if (ledger.status === "SUCCEEDED") continue;
+                const transaction = transactionsByReference.get(ledger.id);
+                if (!transaction || Number(transaction.amount) !== Math.round(Number(ledger.amount))) {
+                    await tx.ledger.update({
+                        where: { id: ledger.id },
+                        data: {
+                            status: "UNKNOWN",
+                            errorMessage: !transaction
+                                ? "PayOS response did not include this refund transaction."
+                                : `PayOS refund amount mismatch: expected ${ledger.amount}, received ${transaction.amount}.`,
+                            updatedAt: now,
+                        },
+                    });
+                    continue;
+                }
+
+                const status = this.mapTransactionStatus(transaction.state);
+                if (status === "FAILED" || status === "CANCELLED") {
+                    await tx.ledger.update({
+                        where: { id: ledger.id },
+                        data: {
+                            status: "PENDING",
+                            payoutBatchId: null,
+                            idempotencyKey: `customer-refund:${ledger.referenceId}:retry:${now.getTime()}:${randomUUID()}`,
+                            externalTransactionId: transaction.id ?? undefined,
+                            errorMessage: transaction.errorMessage ?? `PayOS refund payout ${status.toLowerCase()}; retry next day.`,
+                            updatedAt: now,
+                        },
+                    });
+                    continue;
+                }
+
                 await tx.ledger.update({
                     where: { id: ledger.id },
                     data: {
-                        status: "PENDING",
-                        payoutBatchId: null,
-                        idempotencyKey: `${ledger.idempotencyKey ?? `customer-refund:${ledger.referenceId}`}:retry:${now.getTime()}`,
+                        status,
                         externalTransactionId: transaction.id ?? undefined,
-                        errorMessage: transaction.errorMessage ?? `PayOS refund payout ${status.toLowerCase()}; retry next day.`,
+                        errorMessage: transaction.errorMessage ?? null,
+                        completedAt: status === "SUCCEEDED" ? now : null,
                         updatedAt: now,
                     },
                 });
-                return;
             }
-
-            await tx.ledger.update({
-                where: { id: ledger.id },
-                data: {
-                    status,
-                    externalTransactionId: transaction.id ?? undefined,
-                    errorMessage: transaction.errorMessage ?? null,
-                    completedAt: status === "SUCCEEDED" ? now : null,
-                    updatedAt: now,
-                },
-            });
         });
     }
 

@@ -122,6 +122,20 @@ export class NotificationsGateway
       .emit("payment:completed", payload);
   }
 
+  emitBankAccountLookupResult(
+    userId: string,
+    payload: {
+      requestId: string;
+      bankId: number;
+      numberCard: string;
+      accountName: string;
+    },
+  ) {
+    this.server
+      .to(this.getUserRoom(userId))
+      .emit("bank:account-lookup-result", payload);
+  }
+
   emitSessionDisplaced(userId: string, payload: { ip?: string }) {
     this.server.to(this.getUserRoom(userId)).emit('session:displaced', payload);
   }

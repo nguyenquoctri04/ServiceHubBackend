@@ -13,6 +13,7 @@ import { ProviderContractsService } from "./provider.contracts.service";
 import { ContractPdfRendererService } from "./contract-pdf-renderer.service";
 import { ContractRealtimeService } from "./contract-realtime.service";
 import { ContractOutboxWorker } from "./contract-outbox.worker";
+import { ContractActivationWorker } from "./contract-activation.worker";
 import { TriggersModule } from "../triggers/triggers.module";
 
 const microserviceQueueMap: Record<string, string> = {
@@ -45,6 +46,7 @@ const clientProviders: ClientsModuleAsyncOptions = Object.entries(microserviceQu
     ContractPdfRendererService,
     ContractRealtimeService,
     ContractOutboxWorker,
+    ContractActivationWorker,
   ],
   exports: [ContractPdfRendererService, ContractRealtimeService],
 })

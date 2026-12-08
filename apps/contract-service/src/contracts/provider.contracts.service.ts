@@ -2131,6 +2131,10 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
         return;
       }
+      if (contract.status === ContractStatus.WAIT) {
+        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+        return;
+      }
 
       // Kiểm tra chữ ký số nếu hợp đồng yêu cầu ký
       let fullySigned = true;
@@ -2150,6 +2154,42 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       }
 
       const now = new Date();
+      const today = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Ho_Chi_Minh',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(now);
+      const nextStatus = contract.startDate.toISOString().slice(0, 10) > today
+        ? ContractStatus.WAIT
+        : ContractStatus.ACTIVE;
+
+      if (nextStatus === ContractStatus.ACTIVE && contract.renewedFromContractId) {
+        const renewalCheck = await this.secureRpc.send<{
+          canActivate: boolean;
+          cancelled: boolean;
+        }>(
+          this.billingClient,
+          { cmd: CustomerPatterns.FINALIZE_CONTRACT_RENEWAL },
+          { renewalContractId: contract.id, previousContractId: contract.renewedFromContractId },
+          30_000,
+        );
+        if (!renewalCheck?.canActivate) {
+          const cancelled = await this.prisma.contract.updateMany({
+            where: { id: contract.id, status: { in: [ContractStatus.PENDING_PAYMENT, ContractStatus.WAIT] } },
+            data: { status: ContractStatus.CANCELLED, updatedAt: now, revision: { increment: 1 } },
+          });
+          if (cancelled.count) {
+            this.contractRealtime.emitStatusChanged({
+              contractId: contract.id,
+              status: ContractStatus.CANCELLED,
+              recipientUserIds: [contract.providerId, contract.customerId],
+            });
+          }
+          await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+          return;
+        }
+      }
 
       if (!fullySigned) {
         this.logger.warn(`[handleInvoicePaidEvent] Hợp đồng ${contractId} đã thanh toán nhưng chưa đủ chữ ký số.`);
@@ -2176,14 +2216,14 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         const c = await tx.contract.update({
           where: { id: contractId },
           data: {
-            status: ContractStatus.ACTIVE,
+            status: nextStatus,
             signedAt: contract.signedAt || now,
             updatedAt: now,
             revision: { increment: 1 },
           },
         });
 
-        await this.outboxService.publishLocal(tx, {
+        if (nextStatus === ContractStatus.ACTIVE) await this.outboxService.publishLocal(tx, {
           aggregateType: 'Contract',
           aggregateId: c.id,
           aggregateRevision: c.revision,
@@ -2205,12 +2245,12 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       // Phát Socket Invalidation Realtime cho hai bên giao diện
       this.contractRealtime.emitStatusChanged({
         contractId: updated.id,
-        status: ContractStatus.ACTIVE,
+        status: nextStatus,
         recipientUserIds: [updated.providerId, updated.customerId],
       });
 
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
-      this.logger.log(`[handleInvoicePaidEvent] Đã kích hoạt hợp đồng ${contractId} sang ACTIVE thành công qua Saga Outbox.`);
+      this.logger.log(`[handleInvoicePaidEvent] Đã cập nhật hợp đồng ${contractId} sang ${nextStatus} sau thanh toán.`);
     } catch (err: any) {
       this.logger.error(`[handleInvoicePaidEvent] Lỗi xử lý event ${envelope.id}: ${err?.message || err}`);
       await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);

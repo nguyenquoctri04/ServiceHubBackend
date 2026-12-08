@@ -1,0 +1,140 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
+import { ClientProxy } from '@nestjs/microservices';
+import { ContractStatus } from '@prisma/client-contract';
+import { PrismaService } from '../prisma/prisma.service';
+import { SecureRpcService } from '@app/common';
+import { CustomerPatterns } from '@app/common/constants/customer.patterns';
+import { ContractRealtimeService } from './contract-realtime.service';
+
+@Injectable()
+export class ContractActivationWorker {
+  private readonly logger = new Logger(ContractActivationWorker.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject('BILLING_SERVICE') private readonly billingClient: ClientProxy,
+    private readonly secureRpc: SecureRpcService,
+    private readonly contractRealtime: ContractRealtimeService,
+  ) {}
+
+  @Cron('0 0 0 * * *', {
+    name: 'activate-waiting-contracts',
+    timeZone: 'Asia/Ho_Chi_Minh',
+  })
+  async activateWaitingContracts(): Promise<void> {
+    const today = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+    // Contract.startDate is a database DATE, so compare against midnight for the VN calendar day.
+    const todayStart = new Date(`${today}T00:00:00.000Z`);
+
+    try {
+      const waiting = await this.prisma.contract.findMany({
+        where: {
+          status: ContractStatus.WAIT,
+          startDate: { lte: todayStart },
+        },
+        select: { id: true, providerId: true, customerId: true, renewedFromContractId: true },
+      });
+
+      let activated = 0;
+      let cancelled = 0;
+      for (const contract of waiting) {
+        if (contract.renewedFromContractId) {
+          const result = await this.secureRpc.send<{
+            canActivate: boolean;
+            cancelled: boolean;
+            reason?: string;
+          }>(
+            this.billingClient,
+            { cmd: CustomerPatterns.FINALIZE_CONTRACT_RENEWAL },
+            { renewalContractId: contract.id, previousContractId: contract.renewedFromContractId },
+            30_000,
+          );
+          if (!result?.canActivate) {
+            const updated = await this.prisma.contract.updateMany({
+              where: { id: contract.id, status: ContractStatus.WAIT },
+              data: { status: ContractStatus.CANCELLED, updatedAt: new Date(), revision: { increment: 1 } },
+            });
+            if (updated.count) {
+              cancelled += 1;
+              this.contractRealtime.emitStatusChanged({
+                contractId: contract.id,
+                status: ContractStatus.CANCELLED,
+                recipientUserIds: [contract.providerId, contract.customerId],
+              });
+            }
+            continue;
+          }
+        }
+
+        const updated = await this.prisma.contract.updateMany({
+          where: { id: contract.id, status: ContractStatus.WAIT },
+          data: { status: ContractStatus.ACTIVE, updatedAt: new Date(), revision: { increment: 1 } },
+        });
+        if (updated.count) {
+          activated += 1;
+          this.contractRealtime.emitStatusChanged({
+            contractId: contract.id,
+            status: ContractStatus.ACTIVE,
+            recipientUserIds: [contract.providerId, contract.customerId],
+          });
+        }
+      }
+
+      if (activated || cancelled) {
+        this.logger.log(`Activated ${activated} waiting contract(s); cancelled ${cancelled} renewal(s) with unpaid prior invoices.`);
+      }
+    } catch (error) {
+      this.logger.error(
+        'Failed to activate waiting contracts.',
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
+  }
+
+  @Cron('0 0 0 * * *', {
+    name: 'cancel-expired-draft-contracts',
+    timeZone: 'Asia/Ho_Chi_Minh',
+  })
+  async cancelDraftContractsPastStartDate(): Promise<void> {
+    const today = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+    // startDate là kiểu DATE: chỉ hủy khi ngày bắt đầu nhỏ hơn ngày hiện tại.
+    const todayStart = new Date(`${today}T00:00:00.000Z`);
+    const now = new Date();
+
+    try {
+      const result = await this.prisma.contract.updateMany({
+        where: {
+          status: ContractStatus.DRAFT,
+          startDate: { lt: todayStart },
+        },
+        data: {
+          status: ContractStatus.CANCELLED,
+          updatedAt: now,
+          revision: { increment: 1 },
+        },
+      });
+
+      if (result.count > 0) {
+        this.logger.log(
+          `Cancelled ${result.count} draft contract(s) with startDate before ${today}.`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(
+        'Failed to cancel draft contracts past their start date.',
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
+  }
+}

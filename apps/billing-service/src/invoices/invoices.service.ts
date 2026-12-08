@@ -75,6 +75,7 @@ export class InvoicesService {
         .reduce((value, row) => value + Number(row._sum.amount ?? 0), 0);
 
     const collected = sum('INCOME', ['SUCCEEDED']);
+    const heldDeposit = sum('DEPOSIT', ['SUCCEEDED']);
     const sent = sum('PAYOUT', ['SUCCEEDED']);
     const refunded = sum('REFUND', ['SUCCEEDED']);
     const reserved = sum('PAYOUT', ['PENDING', 'PROCESSING', 'UNKNOWN']);
@@ -83,6 +84,7 @@ export class InvoicesService {
     return {
       currency: 'VND',
       totalCollected: collected,
+      heldDeposit,
       totalSent: sent,
       totalRefunded: refunded,
       pendingRefund,

@@ -1,4 +1,5 @@
-import { IsEmail, IsOptional, IsString, IsUrl } from 'class-validator';
+import { Type } from 'class-transformer';
+import { IsEmail, IsInt, IsOptional, IsString, IsUrl, Min } from 'class-validator';
 
 export class UpdateProviderProfileDto {
   @IsOptional()
@@ -56,6 +57,12 @@ export class UpdateProviderProfileDto {
   @IsOptional()
   @IsString()
   numberCard?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  bankId?: number;
 
   @IsOptional()
   @IsString()

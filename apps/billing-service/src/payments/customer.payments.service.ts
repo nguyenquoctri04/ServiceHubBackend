@@ -457,7 +457,7 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             where: { paymentLinkId },
             include: { invoice: true },
         });
-        const settlementContext = payment?.invoice.contractId
+        const settlementContext = payment?.invoice.contractId && payment.invoice.purpose !== "CONTRACT_DEPOSIT"
             ? await this.getSettlementContractContext(
                   payment.invoice.customerId,
                   payment.invoice.contractId,
@@ -495,6 +495,21 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             return false;
         }
 
+        if (
+            payment.invoice.contractId &&
+            ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"].includes(payment.invoice.purpose)
+        ) {
+            // Serialize payments for the same contract so two simultaneous invoice payments
+            // cannot both miss the final all-paid condition.
+            await tx.$queryRaw<Array<{ id: string }>>`
+                SELECT id::text AS id
+                FROM invoice
+                WHERE contract_id = ${payment.invoice.contractId}::uuid
+                ORDER BY id
+                FOR UPDATE
+            `;
+        }
+
         let transitionedToPaid = false;
         if (payment.invoice.status !== "PAID") {
             const invoiceUpdate = await tx.invoice.updateMany({
@@ -522,24 +537,46 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
         });
 
         // Ghi Outbox để kích hoạt Hợp đồng và phát tán sự kiện (Saga)
-        if (transitionedToPaid && payment.invoice.contractId) {
-            await this.outboxService.publishLocal(tx, {
-                eventType: BillingEventPatterns.INVOICE_PAID,
-                aggregateType: 'INVOICE',
-                aggregateId: invoiceId,
-                aggregateRevision: (payment.invoice.revision || 1) + 1,
-                orderingKey: payment.invoice.contractId,
-                payload: {
-                    invoiceId,
-                    invoiceNumber: payment.invoice.invoiceNumber,
+        if (
+            transitionedToPaid &&
+            payment.invoice.contractId &&
+            ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"].includes(payment.invoice.purpose)
+        ) {
+            const requiredInvoices = await tx.invoice.aggregate({
+                where: {
                     contractId: payment.invoice.contractId,
-                    customerId: payment.invoice.customerId,
-                    providerId: payment.invoice.providerId,
-                    amount: Number(payment.invoice.total),
-                    paymentMethod: 'TRANSFER',
-                    paidAt,
+                    purpose: { in: ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"] },
+                },
+                _max: { requiredPaymentCount: true },
+            });
+            const paidRequiredInvoiceCount = await tx.invoice.count({
+                where: {
+                    contractId: payment.invoice.contractId,
+                    purpose: { in: ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"] },
+                    status: "PAID",
                 },
             });
+            const expectedPaymentCount = requiredInvoices._max.requiredPaymentCount ?? 1;
+            // Chỉ phát sự kiện kích hoạt khi tất cả hóa đơn bắt buộc (cọc/trả trước) đã thanh toán.
+            if (paidRequiredInvoiceCount >= expectedPaymentCount) {
+                await this.outboxService.publishLocal(tx, {
+                    eventType: BillingEventPatterns.INVOICE_PAID,
+                    aggregateType: 'INVOICE',
+                    aggregateId: invoiceId,
+                    aggregateRevision: (payment.invoice.revision || 1) + 1,
+                    orderingKey: payment.invoice.contractId,
+                    payload: {
+                        invoiceId,
+                        invoiceNumber: payment.invoice.invoiceNumber,
+                        contractId: payment.invoice.contractId,
+                        customerId: payment.invoice.customerId,
+                        providerId: payment.invoice.providerId,
+                        amount: Number(payment.invoice.total),
+                        paymentMethod: 'TRANSFER',
+                        paidAt,
+                    },
+                });
+            }
         }
 
         // One credit record per invoice makes repeated webhooks/retries idempotent.
@@ -552,7 +589,7 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             create: {
                 providerId: payment.invoice.providerId,
                 invoiceId: payment.invoice.id,
-                type: "INCOME",
+                type: payment.invoice.purpose === "CONTRACT_DEPOSIT" ? "DEPOSIT" : "INCOME",
                 amount: amountPaid,
                 currency: "VND",
                 status: "SUCCEEDED",
@@ -569,13 +606,15 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             },
         });
 
-        await this.ensureSettlementPlan(
-            tx,
-            payment,
-            amountPaid,
-            payment.paidAt ?? paidAt,
-            settlementContext,
-        );
+        if (payment.invoice.purpose !== "CONTRACT_DEPOSIT") {
+            await this.ensureSettlementPlan(
+                tx,
+                payment,
+                amountPaid,
+                payment.paidAt ?? paidAt,
+                settlementContext,
+            );
+        }
 
         return transitionedToPaid;
     }

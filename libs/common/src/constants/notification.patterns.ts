@@ -38,6 +38,7 @@ export class NotificationPatterns {
   public static readonly ADMIN_CREATE = "notifications.admin.create";
   public static readonly EVENT_CREATE = "notifications.event.create";
   public static readonly USER_LIST = "notifications.user.list";
+  public static readonly USER_DETAIL = "notifications.user.detail";
   public static readonly USER_MARK_READ = "notifications.user.mark-read";
   public static readonly USER_MARK_ALL_READ =
     "notifications.user.mark-all-read";
@@ -60,6 +61,8 @@ export class NotificationPatterns {
   public static readonly PAYMENT_COMPLETED =
     "notifications.payment.completed";
   public static readonly SESSION_DISPLACED = 'notification.session_displaced';
+  public static readonly BANK_ACCOUNT_LOOKUP_RESULT =
+    'notification.bank-account-lookup-result';
   public static readonly OPEN_DISPUTE_CONVERSATION =
     "notifications.conversations.open-dispute";
   public static readonly CLOSE_DISPUTE_CONVERSATION =

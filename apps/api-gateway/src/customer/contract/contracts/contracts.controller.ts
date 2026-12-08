@@ -70,6 +70,20 @@ export class CustomerContractsController {
     }
 
     @UseGuards(JwtAuthGuard)
+    @Post(CUSTOMER_CONTRACT_ENDPOINT.REQUEST_CONTRACT_RENEWAL)
+    async requestContractRenewal(
+        @CurrentUser("id") customerId: string,
+        @Param("contractId") contractId: string,
+        @Body() body: { requestedEndDate: string },
+    ) {
+        return this.service.requestContractRenewal(
+            customerId,
+            contractId,
+            body.requestedEndDate,
+        );
+    }
+
+    @UseGuards(JwtAuthGuard)
     @Get(CUSTOMER_CONTRACT_ENDPOINT.VIEW_CONTRACT)
     async viewContract(
         @Param("contractId") contractId: string,

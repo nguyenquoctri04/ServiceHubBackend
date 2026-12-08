@@ -26,12 +26,12 @@ model Contract {
   isExecutionPaused     Boolean                  @default(false) @map("is_execution_paused")
   termsParameters       Json?                    @map("terms_parameters")
   /// (mới) Id hợp đồng ban đầu
-  renewedFromContractId String?                  @unique @map("renewed_from_contract_id") @db.Uuid
+  renewedFromContractId String?                  @map("renewed_from_contract_id") @db.Uuid
   /// (mới) Trạng thái tất toán của hợp đồng
   settlementStatus      ContractSettlementStatus @default(NONE) @map("settlement_status")
   billingPeriods        BillingPeriod[]
   renewedFromContract   Contract?                @relation("ContractRenewalChain", fields: [renewedFromContractId], references: [id], onDelete: Restrict)
-  renewedToContract     Contract?                @relation("ContractRenewalChain")
+  renewedToContracts    Contract[]                @relation("ContractRenewalChain")
   files                 ContractFile[]
   renewalRequests       ContractRenewalRequest[]
   renewalResult         ContractRenewalRequest?  @relation("RenewalResultContract")

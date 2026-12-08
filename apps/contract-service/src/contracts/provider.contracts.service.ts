@@ -436,7 +436,12 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
   /**
    * Updates an existing draft contract.
    */
-  async updateContract(providerId: string, contractId: string, dto: UpdateContractPayload): Promise<ContractWithRelations & { hasChanges?: boolean }> {
+  async updateContract(
+    providerId: string,
+    contractId: string,
+    dto: UpdateContractPayload,
+    providerType?: 'PROPERTY_MANAGER' | 'EXTERNAL_SERVICE',
+  ): Promise<ContractWithRelations & { hasChanges?: boolean }> {
     this.logger.log(`Updating contract: ${contractId}`);
     await this.assertProviderNotRestricted(providerId);
     const existing = await this.prisma.contract.findFirst({
@@ -451,12 +456,35 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       throw new RpcException({ statusCode: 400, message: 'Chỉ có thể chỉnh sửa hợp đồng ở trạng thái bản nháp hoặc chờ ký.' });
     }
 
+    const resolvedRoomId = dto.roomId !== undefined ? dto.roomId : existing.roomId;
+    if (providerType === 'PROPERTY_MANAGER' && !resolvedRoomId) {
+      throw new RpcException({ statusCode: 400, message: 'Nhà cung cấp quản lý bất động sản bắt buộc phải chọn phòng.' });
+    }
+
     if (dto.roomId) {
-      const rooms = await this.secureRpc.send<{ id: string }[]>(
+      const rooms = await this.secureRpc.send<Array<{
+        id: string;
+        status?: string;
+        floorStatus?: string;
+        blockStatus?: string;
+        propertyStatus?: string;
+      }>>(
         this.catalogClient, { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER }, { providerId, roomIds: [dto.roomId] },
       );
       if (rooms.length !== 1) throw new RpcException({ statusCode: 400, message: 'Phòng không thuộc nhà cung cấp.' });
+      const targetRoom = rooms[0];
+      if (targetRoom.status && targetRoom.status !== 'ACTIVE') {
+        throw new RpcException({ statusCode: 400, message: 'Phòng đã chọn không ở trạng thái hoạt động hoặc đang bảo trì.' });
+      }
+      if (
+        (targetRoom.floorStatus && targetRoom.floorStatus !== 'ACTIVE') ||
+        (targetRoom.blockStatus && targetRoom.blockStatus !== 'ACTIVE') ||
+        (targetRoom.propertyStatus && targetRoom.propertyStatus !== 'ACTIVE')
+      ) {
+        throw new RpcException({ statusCode: 400, message: 'Bất động sản, khu nhà hoặc tầng của phòng không ở trạng thái hoạt động.' });
+      }
 
+      const excludedIds = [contractId, (existing as any).renewedFromContractId].filter(Boolean) as string[];
       const effectiveStartDate = dto.startDate ? new Date(dto.startDate) : existing.startDate;
       const effectiveEndDate = dto.endDate !== undefined
         ? (dto.endDate ? new Date(dto.endDate) : null)
@@ -466,7 +494,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         where: {
           providerId,
           roomId: dto.roomId,
-          id: { not: contractId },
+          id: { notIn: excludedIds },
           status: {
             in: [
               ContractStatus.DRAFT,
@@ -1654,11 +1682,21 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     }));
   }
 
-  async findActiveContractsByRoomIds(providerId: string, roomIds: string[]) {
+  async findActiveContractsByRoomIds(providerId: string, roomIds: string[], includePending = false) {
     if (roomIds.length === 0) return [];
+    const statuses: ContractStatus[] = includePending
+      ? [
+          ContractStatus.ACTIVE,
+          ContractStatus.DRAFT,
+          ContractStatus.PENDING_PAYMENT,
+          ContractStatus.PENDING_SIGNATURE,
+          ContractStatus.WAIT,
+        ]
+      : [ContractStatus.ACTIVE];
     const contracts = await this.prisma.contract.findMany({
-      where: { providerId, status: ContractStatus.ACTIVE, roomId: { in: roomIds } },
-      select: { id: true, contractNumber: true, roomId: true, customerId: true, status: true, services: true },
+      where: { providerId, status: { in: statuses }, roomId: { in: roomIds } },
+      select: { id: true, contractNumber: true, roomId: true, customerId: true, status: true, endDate: true, services: true, createdAt: true },
+      orderBy: { createdAt: 'desc' },
     });
     const customerIds = [...new Set(contracts.map((c) => c.customerId))];
     const identities = customerIds.length > 0
@@ -1678,6 +1716,41 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         customerPhone: customer?.phone || '',
       };
     });
+  }
+
+  async findOccupiedRoomIds(providerId: string, roomIds: string[], excludeContractId?: string): Promise<string[]> {
+    if (roomIds.length === 0) return [];
+    const excludedIds: string[] = [];
+    if (excludeContractId) {
+      excludedIds.push(excludeContractId);
+      const currentContract = await this.prisma.contract.findFirst({
+        where: { id: excludeContractId, providerId },
+        select: { renewedFromContractId: true },
+      });
+      if (currentContract?.renewedFromContractId) {
+        excludedIds.push(currentContract.renewedFromContractId);
+      }
+    }
+
+    const contracts = await this.prisma.contract.findMany({
+      where: {
+        providerId,
+        roomId: { in: roomIds },
+        ...(excludedIds.length > 0 ? { id: { notIn: excludedIds } } : {}),
+        status: {
+          in: [
+            ContractStatus.ACTIVE,
+            ContractStatus.DRAFT,
+            ContractStatus.PENDING_PAYMENT,
+            ContractStatus.PENDING_SIGNATURE,
+            ContractStatus.WAIT,
+          ],
+        },
+      },
+      select: { roomId: true },
+      distinct: ['roomId'],
+    });
+    return contracts.map((c) => c.roomId).filter((id): id is string => Boolean(id));
   }
 
   async hasRoomReferences(providerId: string, roomId: string) {

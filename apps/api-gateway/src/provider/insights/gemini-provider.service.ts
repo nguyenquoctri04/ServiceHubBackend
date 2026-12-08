@@ -448,14 +448,19 @@ export class GeminiProviderService implements OnModuleDestroy {
       ? 'Doanh nghiệp Dịch vụ Tiện ích Cư dân (EXTERNAL_SERVICE)'
       : 'Đơn vị Quản lý Cơ sở Lưu trú / Tòa nhà (PROPERTY_MANAGER)';
 
-    const emptyRooms = snapshot.occupancy
-      ? Math.max(0, snapshot.occupancy.totalRooms - snapshot.occupancy.occupiedRooms)
-      : 0;
+    const emptyRooms =
+      snapshot.occupancy?.vacantRooms ??
+      (snapshot.occupancy
+        ? Math.max(0, snapshot.occupancy.totalRooms - snapshot.occupancy.occupiedRooms)
+        : 0);
+    const reservedRooms = snapshot.occupancy?.reservedRooms ?? 0;
     const pendingViolations =
       snapshot.violations?.pendingCount ??
       snapshot.contracts?.pendingViolationCount ??
       snapshot.contracts?.violationCount ??
       0;
+    const providerComplaintsCount =
+      snapshot.violations?.providerComplaintsCount ?? 0;
     const expiringWithViolation = (snapshot.contracts?.topExpiring || []).filter(
       (c) => Boolean(c.hasViolation),
     );
@@ -484,7 +489,7 @@ export class GeminiProviderService implements OnModuleDestroy {
 Bạn đang cung cấp bản chẩn đoán điều hành chuyên sâu (Diagnostic & Prescriptive Insights) cho ${focusType} trong kỳ ${snapshot.period}.
 
 NHẮC LẠI NGUYÊN TẮC SỐNG CÒN:
-Các thẻ KPI trên màn hình đã hiển thị rõ: Doanh thu (${snapshot.revenue.currentMonth.toLocaleString('vi-VN')} đ), Nợ cước (${(snapshot.revenue.unpaidAmount || 0).toLocaleString('vi-VN')} đ), ${isExternal ? '' : `Phòng trống (${emptyRooms} phòng), `}Số vụ vi phạm (${pendingViolations} vụ).
+Các thẻ KPI trên màn hình đã hiển thị rõ: Doanh thu (${snapshot.revenue.currentMonth.toLocaleString('vi-VN')} đ), Nợ cước (${(snapshot.revenue.unpaidAmount || 0).toLocaleString('vi-VN')} đ), ${isExternal ? '' : `Phòng trống thực tế (${emptyRooms} phòng${reservedRooms > 0 ? `, đang giữ chỗ ${reservedRooms} phòng` : ''}), `}Vi phạm của khách (${pendingViolations} vụ${providerComplaintsCount > 0 ? `, khiếu nại nhắm vào Bạn ${providerComplaintsCount} vụ` : ''}).
 TUYỆT ĐỐI KHÔNG ĐỌC LẠI CÁC SỐ LIỆU ĐÓ NHƯ BẢN THỐNG KÊ THÔ!
 
 YÊU CẦU ĐẶC BIỆT CHO ĐOẠN TÓM TẮT (summary):

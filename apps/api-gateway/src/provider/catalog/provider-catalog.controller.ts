@@ -164,18 +164,23 @@ export class ProviderCatalogController {
 
     const allRoomIds = properties.flatMap((p: any) => (p.rooms || []).map((r: any) => r.id));
     const activeContractsByRoomId = new Set<string>();
+    const occupiedOrReservedByRoomId = new Set<string>();
 
     if (allRoomIds.length > 0) {
       try {
-        const activeContracts = await this.proxy.send<any[]>(
+        const roomContracts = await this.proxy.send<any[]>(
           this.contractClient,
           { cmd: ProviderContractPatterns.FIND_ACTIVE_BY_ROOM_IDS },
-          { providerId, roomIds: allRoomIds },
+          { providerId, roomIds: allRoomIds, includePending: true },
         );
-        if (Array.isArray(activeContracts)) {
-          activeContracts.forEach((c: any) => {
-            if (c.roomId && c.status === 'ACTIVE') {
+        if (Array.isArray(roomContracts)) {
+          roomContracts.forEach((c: any) => {
+            if (!c.roomId) return;
+            if (c.status === 'ACTIVE') {
               activeContractsByRoomId.add(c.roomId);
+            }
+            if (['ACTIVE', 'DRAFT', 'PENDING_SIGNATURE', 'PENDING_PAYMENT', 'WAIT'].includes(c.status)) {
+              occupiedOrReservedByRoomId.add(c.roomId);
             }
           });
         }
@@ -185,10 +190,24 @@ export class ProviderCatalogController {
     }
 
     return properties.map((p: any) => {
-      const rooms: Array<{ id: string; status: string }> = p.rooms || [];
+      const rooms: Array<{
+        id: string;
+        status: string;
+        floorStatus?: string;
+        blockStatus?: string;
+        propertyStatus?: string;
+      }> = p.rooms || [];
       const occupiedRooms = rooms.filter((r) => activeContractsByRoomId.has(r.id)).length;
+      const reservedRooms = rooms.filter(
+        (r) => !activeContractsByRoomId.has(r.id) && occupiedOrReservedByRoomId.has(r.id),
+      ).length;
       const emptyRooms = rooms.filter(
-        (r) => r.status === 'ACTIVE' && !activeContractsByRoomId.has(r.id),
+        (r) =>
+          r.status === 'ACTIVE' &&
+          (r.propertyStatus ?? p.status) === 'ACTIVE' &&
+          (r.blockStatus ?? 'ACTIVE') === 'ACTIVE' &&
+          (r.floorStatus ?? 'ACTIVE') === 'ACTIVE' &&
+          !occupiedOrReservedByRoomId.has(r.id),
       ).length;
 
       const { rooms: _discard, ...rest } = p;
@@ -197,6 +216,7 @@ export class ProviderCatalogController {
         totalRooms: rooms.length,
         emptyRooms,
         occupiedRooms,
+        reservedRooms,
       };
     });
   }
@@ -479,6 +499,69 @@ export class ProviderCatalogController {
     return result;
   }
 
+  private async filterAndMapAvailableRooms(
+    providerId: string,
+    rooms: any[],
+    excludeContractId?: string,
+  ) {
+    const activeRooms = (rooms || []).filter(
+      (room: any) =>
+        room.status === 'ACTIVE' &&
+        room.floor?.status === 'ACTIVE' &&
+        room.floor?.block?.status === 'ACTIVE' &&
+        room.floor?.block?.property?.status === 'ACTIVE',
+    );
+    if (activeRooms.length === 0) return [];
+
+    const validExcludeContractId =
+      excludeContractId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(excludeContractId)
+        ? excludeContractId
+        : undefined;
+
+    const occupiedRoomIds = await this.proxy.send<string[]>(
+      this.contractClient,
+      { cmd: ProviderContractPatterns.FIND_OCCUPIED_ROOM_IDS },
+      {
+        providerId,
+        roomIds: activeRooms.map((room: any) => room.id),
+        excludeContractId: validExcludeContractId,
+      },
+    );
+
+    const occupiedSet = new Set(Array.isArray(occupiedRoomIds) ? occupiedRoomIds : []);
+    return activeRooms
+      .filter((room: any) => !occupiedSet.has(room.id))
+      .map((room: any) => ({
+        id: room.id,
+        roomNumber: room.roomNumber,
+        status: room.status,
+        roomTypeId: room.roomTypeId,
+        roomType: room.roomType ? { id: room.roomType.id, typeName: room.roomType.typeName } : undefined,
+        rentStatus: 'EMPTY',
+        debtAmount: 0,
+        floorId: room.floorId ?? room.floor?.id,
+        floorName: room.floor?.floorName,
+        blockId: room.floor?.block?.id,
+        blockName: room.floor?.block?.blockName,
+        propertyId: room.floor?.block?.property?.id,
+        propertyName: room.floor?.block?.property?.propertyName,
+      }));
+  }
+
+  @Get('rooms/available')
+  async getAvailableRoomsForProvider(
+    @CurrentUser() user: CurrentUserPayload,
+    @Query('excludeContractId') excludeContractId?: string,
+  ) {
+    const providerId = await this.providerCache.resolveActiveProvider(user);
+    const rooms = await this.proxy.send<any[]>(
+      this.catalogClient,
+      { cmd: CatalogPatterns.ROOMS_FIND_BY_PROVIDER },
+      { providerId },
+    );
+    return this.filterAndMapAvailableRooms(providerId, rooms || [], excludeContractId);
+  }
+
   @Get('rooms')
   async getRoomsForProvider(@CurrentUser() user: CurrentUserPayload) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
@@ -532,13 +615,23 @@ export class ProviderCatalogController {
   }
 
   @Get('floors/:id/rooms')
-  async getRoomsByFloor(@CurrentUser() user: CurrentUserPayload, @Param('id') floorId: string) {
+  async getRoomsByFloor(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('id') floorId: string,
+    @Query('availableOnly') availableOnly?: string,
+    @Query('excludeContractId') excludeContractId?: string,
+  ) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
-    const rooms = await this.proxy.send(
+    const rooms = await this.proxy.send<any[]>(
       this.catalogClient,
       { cmd: CatalogPatterns.ROOMS_FIND_BY_FLOOR },
       { providerId, floorId },
     );
+
+    if (availableOnly === 'true') {
+      return this.filterAndMapAvailableRooms(providerId, rooms || [], excludeContractId);
+    }
+
     return this.providerBffService.aggregateRoomData(providerId, rooms || []);
   }
 }

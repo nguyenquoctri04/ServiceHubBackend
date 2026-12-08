@@ -55,7 +55,7 @@ export class AdminViolationAppealsController {
     return result;
   }
 
-  @Post("cases/:caseId/ai-dossier")
+  @Post("api/admin/violations/cases/:caseId/ai-dossier")
   async triggerAiDossier(
     @CurrentUser("id") adminId: string,
     @Param("caseId", new ParseUUIDPipe()) caseId: string,
@@ -84,7 +84,7 @@ export class AdminViolationAppealsController {
     return result;
   }
 
-  @Post("cases/:caseId/ai-dossier/draft-resolution")
+  @Post("api/admin/violations/cases/:caseId/ai-dossier/draft-resolution")
   @HttpCode(HttpStatus.OK)
   async draftAiResolution(
     @CurrentUser("id") adminId: string,
@@ -105,7 +105,7 @@ export class AdminViolationAppealsController {
     return result;
   }
 
-  @Post("cases/:caseId/ai-dossier/dismiss")
+  @Post("api/admin/violations/cases/:caseId/ai-dossier/dismiss")
   @HttpCode(HttpStatus.OK)
   async dismissAiDossier(
     @CurrentUser("id") adminId: string,

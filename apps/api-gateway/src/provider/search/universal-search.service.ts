@@ -17,6 +17,12 @@ export { EntityVault, tokenizePiiWithVault, normalizeVietnamese };
 import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
 import { AuditEmitterService } from '../../shared/audit-emitter.service';
 import { ProviderWorkspaceType } from '../provider-cache.service';
+import {
+  classifyProviderRooms,
+  classifyViolationDirection,
+  isRoomHierarchyActive,
+  RoomOccupancyBreakdown,
+} from '../provider-analytics.helper';
 import { GeminiProviderService } from '../insights/gemini-provider.service';
 import {
   buildSearchAgentSystemInstruction,
@@ -427,6 +433,7 @@ export class UniversalSearchService implements OnModuleDestroy {
     providerId: string,
     dto: UniversalSearchQueryDto,
     providerType?: ProviderWorkspaceType,
+    actorId?: string,
   ): Promise<UniversalSearchResponse> {
     const rawQuery = (dto.q || '').trim();
     const limit = dto.limit || 10;
@@ -450,6 +457,7 @@ export class UniversalSearchService implements OnModuleDestroy {
       rawQuery,
       limit,
       providerType,
+      actorId,
     );
 
     // 3. Determine whether to trigger Semantic AI
@@ -462,6 +470,7 @@ export class UniversalSearchService implements OnModuleDestroy {
         rawQuery,
         fastResults,
         providerType,
+        actorId,
       );
     }
 
@@ -470,6 +479,54 @@ export class UniversalSearchService implements OnModuleDestroy {
       fastResults,
       quickActions,
       aiSummary,
+    };
+  }
+
+  private async resolveRoomOccupancy(
+    providerId: string,
+    rooms: any[] | null | undefined,
+    fallbackTotalRooms: number,
+    fallbackActiveContracts: number,
+  ): Promise<RoomOccupancyBreakdown & { fromCatalogList: boolean }> {
+    const validRooms = Array.isArray(rooms) ? rooms : [];
+    if (validRooms.length > 0) {
+      const roomIds = validRooms.map((r: any) => r.id).filter(Boolean);
+      const roomContracts =
+        roomIds.length > 0
+          ? await this.sendBoundedRpc<any[]>(
+              this.contractClient,
+              { cmd: ProviderContractPatterns.FIND_ACTIVE_BY_ROOM_IDS },
+              { providerId, roomIds, includePending: true },
+              this.snapshotRpcTimeoutMs,
+            ).catch(() => [])
+          : [];
+      const breakdown = classifyProviderRooms(validRooms, roomContracts);
+      return { ...breakdown, fromCatalogList: true };
+    }
+
+    const totalRooms = Math.max(0, Number(fallbackTotalRooms || 0));
+    const occupiedRooms = Math.min(
+      Math.max(0, Number(fallbackActiveContracts || 0)),
+      totalRooms,
+    );
+    const vacantRooms = Math.max(0, totalRooms - occupiedRooms);
+    return {
+      totalRooms,
+      occupiedRooms,
+      reservedRooms: 0,
+      vacantRooms,
+      maintenanceRooms: 0,
+      inactiveRooms: 0,
+      unavailableRooms: 0,
+      occupancyRate:
+        totalRooms > 0 ? Number(((occupiedRooms / totalRooms) * 100).toFixed(1)) : 0,
+      vacantRoomNumbers: [],
+      reservedRoomNumbers: [],
+      occupiedRoomNumbers: [],
+      maintenanceRoomNumbers: [],
+      inactiveRoomNumbers: [],
+      classifiedRooms: [],
+      fromCatalogList: false,
     };
   }
 
@@ -558,6 +615,7 @@ export class UniversalSearchService implements OnModuleDestroy {
     query: string,
     limit: number,
     providerType?: ProviderWorkspaceType,
+    actorId?: string,
   ): Promise<FastResultItem[]> {
     const boundedLimit = Math.min(Math.max(limit, 1), 20);
     const searchProperties = providerType !== 'EXTERNAL_SERVICE';
@@ -607,7 +665,7 @@ export class UniversalSearchService implements OnModuleDestroy {
       this.sendBoundedRpc<any[]>(
         this.contractClient,
         { cmd: ProviderContractPatterns.VIOLATIONS_SEARCH },
-        { providerId, query, limit: boundedLimit },
+        { providerId, query, limit: boundedLimit, ...(actorId ? { actorId } : {}) },
         this.lexicalRpcTimeoutMs,
       ),
     ]);
@@ -791,15 +849,42 @@ export class UniversalSearchService implements OnModuleDestroy {
       }
     }
 
-    // Cross-entity room -> contract -> invoice lookup
-    if (matchedRoomIds.length > 0 && contractItems.length === 0) {
+    // Cross-entity room -> contract -> invoice lookup (includePending=true for RESERVED status sync)
+    if (matchedRoomIds.length > 0) {
       const roomContracts = await this.sendBoundedRpc<any[]>(
         this.contractClient,
         { cmd: ProviderContractPatterns.FIND_ACTIVE_BY_ROOM_IDS },
-        { providerId, roomIds: matchedRoomIds.slice(0, 5) },
+        { providerId, roomIds: matchedRoomIds.slice(0, 5), includePending: true },
         Math.min(700, this.lexicalRpcTimeoutMs),
       ).catch(() => []);
-      if (Array.isArray(roomContracts)) {
+
+      if (Array.isArray(roomContracts) && roomsResult.status === 'fulfilled' && Array.isArray(roomsResult.value)) {
+        const roomBreakdown = classifyProviderRooms(roomsResult.value, roomContracts);
+        const rentalMap = new Map(roomBreakdown.classifiedRooms.map((r) => [r.roomId, r]));
+        const rentalLabelMap: Record<string, string> = {
+          OCCUPIED: 'Đang thuê',
+          RESERVED: 'Đã giữ chỗ',
+          MAINTENANCE: 'Bảo trì',
+          INACTIVE: 'Ngừng khai thác',
+          VACANT: 'Còn trống',
+        };
+        for (const item of roomItems) {
+          const classified = rentalMap.get(item.id);
+          if (classified) {
+            const label = rentalLabelMap[classified.rentalState] || 'Còn trống';
+            const roomMeta = roomsResult.value.find((r: any) => r.id === item.id);
+            const rawPrice = roomMeta?.roomType?.basePrice ?? roomMeta?.price;
+            const priceStr =
+              rawPrice !== undefined && rawPrice !== null
+                ? ' · ' + new Intl.NumberFormat('vi-VN').format(Number(rawPrice)) + ' đ'
+                : '';
+            const roomTypeLabel = roomMeta?.roomType?.typeName || roomMeta?.roomType?.name || '';
+            item.subtitle = `${label}${roomTypeLabel ? ' · ' + roomTypeLabel : ''}${priceStr}`;
+          }
+        }
+      }
+
+      if (Array.isArray(roomContracts) && contractItems.length === 0) {
         for (const c of roomContracts) {
           contractItems.push(mapContractItem(c));
         }
@@ -855,6 +940,7 @@ export class UniversalSearchService implements OnModuleDestroy {
     query: string,
     fastResults: FastResultItem[],
     providerType?: ProviderWorkspaceType,
+    actorId?: string,
   ): Promise<AiSummaryResult> {
     const startTime = Date.now();
 
@@ -942,6 +1028,7 @@ export class UniversalSearchService implements OnModuleDestroy {
         providerId,
         fastResults,
         providerType,
+        actorId,
       );
 
       // 6. Call Gemini LLM (Primary & Failover) with Vault
@@ -952,6 +1039,7 @@ export class UniversalSearchService implements OnModuleDestroy {
         providerType,
         vault,
         providerId,
+        actorId,
       );
 
       if (callOutcome?.result) {
@@ -1109,6 +1197,7 @@ export class UniversalSearchService implements OnModuleDestroy {
     providerId: string,
     fastResults: FastResultItem[],
     providerType?: ProviderWorkspaceType,
+    actorId?: string,
   ): Promise<{ boundedContextJson: string; vault: EntityVault }> {
     const isPropertyManager = providerType !== 'EXTERNAL_SERVICE';
 
@@ -1123,6 +1212,7 @@ export class UniversalSearchService implements OnModuleDestroy {
       statusDistResult,
       unpaidInvoicesResult,
       roomsCountResult,
+      roomsListResult,
       meterStatsResult,
       violationsCountResult,
       customerViolationsCountResult,
@@ -1166,6 +1256,14 @@ export class UniversalSearchService implements OnModuleDestroy {
         )
         : Promise.resolve(0),
       isPropertyManager
+        ? this.sendBoundedRpc<any[]>(
+          this.catalogClient,
+          { cmd: CatalogPatterns.ROOMS_FIND_BY_PROVIDER },
+          { providerId },
+          this.snapshotRpcTimeoutMs,
+        )
+        : Promise.resolve([]),
+      isPropertyManager
         ? this.sendBoundedRpc<any>(
           this.billingClient,
           { cmd: ProviderBillingPatterns.METERS_DASHBOARD_STATS },
@@ -1176,25 +1274,25 @@ export class UniversalSearchService implements OnModuleDestroy {
       this.sendBoundedRpc<number>(
         this.contractClient,
         { cmd: ProviderContractPatterns.VIOLATIONS_COUNT },
-        { providerId, status: 'REPORTED' },
+        { providerId, status: 'REPORTED', ...(actorId ? { actorId } : {}) },
         this.snapshotRpcTimeoutMs,
       ),
       this.sendBoundedRpc<number>(
         this.contractClient,
         { cmd: ProviderContractPatterns.VIOLATIONS_COUNT },
-        { providerId, status: 'REPORTED', type: 'REPORTED_BY_ME' },
+        { providerId, status: 'REPORTED', type: 'REPORTED_BY_ME', ...(actorId ? { actorId } : {}) },
         this.snapshotRpcTimeoutMs,
       ),
       this.sendBoundedRpc<number>(
         this.contractClient,
         { cmd: ProviderContractPatterns.VIOLATIONS_COUNT },
-        { providerId, status: 'REPORTED', type: 'REPORTED_AGAINST_ME' },
+        { providerId, status: 'REPORTED', type: 'REPORTED_AGAINST_ME', ...(actorId ? { actorId } : {}) },
         this.snapshotRpcTimeoutMs,
       ),
       this.sendBoundedRpc<any[]>(
         this.contractClient,
         { cmd: ProviderContractPatterns.VIOLATIONS_SEARCH },
-        { providerId, query: '', limit: 10 },
+        { providerId, query: '', limit: 10, ...(actorId ? { actorId } : {}) },
         this.snapshotRpcTimeoutMs,
       ),
       this.sendBoundedRpc<any[]>(
@@ -1335,23 +1433,31 @@ export class UniversalSearchService implements OnModuleDestroy {
       });
     }
 
-    // 3. Occupancy Summary (Property Manager)
+    // 3. Occupancy Summary (Property Manager — đồng bộ logic ACTIVE hierarchy & loại RESERVED/MAINTENANCE/INACTIVE)
     if (isPropertyManager && roomsCountResult.status === 'fulfilled') {
-      const totalRooms = Number(roomsCountResult.value || 0);
-      const activeContracts =
+      const totalRoomsFallback = Number(roomsCountResult.value || 0);
+      const activeContractsFallback =
         statusDistResult.status === 'fulfilled' && statusDistResult.value
           ? Number(statusDistResult.value.ACTIVE || 0)
           : 0;
-      const occupiedRooms = Math.min(activeContracts, totalRooms);
-      const vacantRooms = Math.max(0, totalRooms - occupiedRooms);
-      const occupancyRatePercent =
-        totalRooms > 0 ? Number(((occupiedRooms / totalRooms) * 100).toFixed(1)) : 0;
+      const catalogRooms =
+        roomsListResult.status === 'fulfilled' && Array.isArray(roomsListResult.value)
+          ? roomsListResult.value
+          : null;
+      const occupancy = await this.resolveRoomOccupancy(
+        providerId,
+        catalogRooms,
+        totalRoomsFallback,
+        activeContractsFallback,
+      );
 
       snapshot.occupancySummary = {
-        totalRooms,
-        occupiedRooms,
-        vacantRooms,
-        occupancyRatePercent,
+        totalRooms: occupancy.totalRooms,
+        occupiedRooms: occupancy.occupiedRooms,
+        reservedRooms: occupancy.reservedRooms,
+        vacantRooms: occupancy.vacantRooms,
+        unavailableRooms: occupancy.unavailableRooms,
+        occupancyRatePercent: occupancy.occupancyRate,
       };
     }
 
@@ -1480,11 +1586,7 @@ export class UniversalSearchService implements OnModuleDestroy {
         });
         vault.tokenToName.set(tenantToken, realCustName);
 
-        const ruleTarget = v.violationRule?.targetType;
-        const isCustomer =
-          v.isCustomerViolation !== undefined
-            ? v.isCustomerViolation
-            : ruleTarget === 'CUSTOMER' || (ruleTarget !== 'PROVIDER' && Boolean(v.isAutoGenerated));
+        const isCustomer = classifyViolationDirection(v, actorId);
         const ruleName = v.violationRule?.name || 'Vi phạm hợp đồng';
         const cleanDesc = (v.description || ruleName).split(/\.\s+(?:Căn cứ|Hệ thống)/i)[0].trim();
 
@@ -1619,6 +1721,7 @@ export class UniversalSearchService implements OnModuleDestroy {
     providerType?: ProviderWorkspaceType,
     vault?: EntityVault,
     providerId?: string,
+    actorId?: string,
   ): Promise<{ result?: AiSummaryResult; model?: string; skipCircuitPenalty?: boolean } | null> {
     const models = [...new Set([this.primaryModel, this.failoverModel].filter(Boolean))];
     let onlyClientPromptErrors = true;
@@ -1640,6 +1743,7 @@ export class UniversalSearchService implements OnModuleDestroy {
           providerType,
           vault,
           providerId,
+          actorId,
         );
         if (result) return { result, model };
         onlyClientPromptErrors = false;
@@ -1747,6 +1851,7 @@ export class UniversalSearchService implements OnModuleDestroy {
     providerType?: ProviderWorkspaceType,
     vault?: EntityVault,
     providerId?: string,
+    actorId?: string,
   ): Promise<AiSummaryResult | null> {
     const url = `${this.baseUrl}/${model}:generateContent`;
     const rawCleanQuery = query.slice(0, 200).replace(/[\r\n\t<>]+/g, ' ').trim();
@@ -1842,6 +1947,7 @@ ${sanitizedQuery}
             vault,
             providerType,
             rawCleanQuery,
+            actorId,
           );
 
           this.logger.log(
@@ -2028,6 +2134,7 @@ ${sanitizedQuery}
     vault?: EntityVault,
     providerType?: ProviderWorkspaceType,
     userQuery?: string,
+    actorId?: string,
   ): Promise<Record<string, any>> {
     try {
       // 1. Atomic Tool: Customer Active Services & Contracts
@@ -2043,6 +2150,7 @@ ${sanitizedQuery}
           vault,
           providerType,
           userQuery,
+          actorId,
         );
         if (contractsRes?.isServiceUnavailable) {
           return contractsRes;
@@ -2092,6 +2200,7 @@ ${sanitizedQuery}
           vault,
           providerType,
           userQuery,
+          actorId,
         );
         if (violRes?.isServiceUnavailable) {
           return violRes;
@@ -2149,6 +2258,7 @@ ${sanitizedQuery}
           vault,
           providerType,
           userQuery,
+          actorId,
         );
         if (billRes?.isServiceUnavailable) {
           return billRes;
@@ -2200,6 +2310,7 @@ ${sanitizedQuery}
           vault,
           providerType,
           userQuery,
+          actorId,
         );
         if (roomRes?.isServiceUnavailable) {
           return roomRes;
@@ -2552,7 +2663,7 @@ ${sanitizedQuery}
             }
 
             if (queryType === 'STATISTICS') {
-              const [roomsCountRpc, statusDistRpc, allRoomsRpc, activeContractsRpc, propertiesRpc] = await Promise.all([
+              const [roomsCountRpc, statusDistRpc, allRoomsRpc, propertiesRpc] = await Promise.all([
                 this.safeBoundedRpc<number>(
                   this.catalogClient,
                   { cmd: CatalogPatterns.ROOMS_COUNT_BY_PROVIDER },
@@ -2569,12 +2680,6 @@ ${sanitizedQuery}
                   this.catalogClient,
                   { cmd: CatalogPatterns.ROOMS_FIND_BY_PROVIDER },
                   { providerId },
-                  this.snapshotRpcTimeoutMs,
-                ),
-                this.safeBoundedRpc<any[]>(
-                  this.contractClient,
-                  { cmd: ProviderContractPatterns.FIND },
-                  { providerId, status: 'ACTIVE', limit: 100 },
                   this.snapshotRpcTimeoutMs,
                 ),
                 this.safeBoundedRpc<any[]>(
@@ -2596,37 +2701,91 @@ ${sanitizedQuery}
               const roomsCount = roomsCountRpc.data;
               const statusDist = statusDistRpc.data;
               const allRooms = allRoomsRpc.data;
-              const activeContracts = activeContractsRpc.data;
               const properties = propertiesRpc.data;
               const distMap = (statusDist || {}) as Record<string, number>;
-              const totalRooms = Number(roomsCount || 0);
-              const occupiedRooms = Math.min(Number(distMap.ACTIVE || 0), totalRooms);
-              const vacantRooms = Math.max(0, totalRooms - occupiedRooms);
 
-              const activeRoomIds = new Set(
-                (Array.isArray(activeContracts)
-                  ? activeContracts
-                  : (activeContracts as any)?.data || []
-                )
-                  .map((c: any) => c.roomId)
-                  .filter(Boolean),
+              let rawRoomsList: any[] = Array.isArray(allRooms) ? allRooms : [];
+              // Fallback for partial mocks/snapshots where ROOMS_FIND_BY_PROVIDER isn't populated but PROPERTIES_FIND_BY_PROVIDER has nested blocks/floors/rooms
+              if (rawRoomsList.length === 0 && Array.isArray(properties)) {
+                rawRoomsList = properties.flatMap((p: any) =>
+                  Array.isArray(p.blocks)
+                    ? p.blocks.flatMap((b: any) =>
+                        Array.isArray(b.floors)
+                          ? b.floors.flatMap((f: any) =>
+                              (Array.isArray(f.rooms) ? f.rooms : []).map((r: any) => ({
+                                ...r,
+                                propertyId: p.id,
+                                floor: {
+                                  ...f,
+                                  block: {
+                                    ...b,
+                                    property: { id: p.id, propertyName: p.propertyName, status: p.status },
+                                  },
+                                },
+                              })),
+                            )
+                          : [],
+                      )
+                    : Array.isArray(p.rooms)
+                      ? p.rooms.map((r: any) => ({ ...r, propertyId: p.id }))
+                      : [],
+                );
+              }
+
+              const roomIds = rawRoomsList.map((r: any) => r.id).filter(Boolean);
+              let roomContracts: any[] = [];
+              if (roomIds.length > 0) {
+                const byIds = await this.sendBoundedRpc<any[]>(
+                  this.contractClient,
+                  { cmd: ProviderContractPatterns.FIND_ACTIVE_BY_ROOM_IDS },
+                  { providerId, roomIds, includePending: true },
+                  this.snapshotRpcTimeoutMs,
+                ).catch(() => null);
+                if (Array.isArray(byIds) && byIds.length > 0) {
+                  roomContracts = byIds;
+                } else {
+                  const activeFallback = await this.sendBoundedRpc<any[]>(
+                    this.contractClient,
+                    { cmd: ProviderContractPatterns.FIND },
+                    { providerId, status: 'ACTIVE', limit: 200 },
+                    this.snapshotRpcTimeoutMs,
+                  ).catch(() => []);
+                  roomContracts = Array.isArray(activeFallback)
+                    ? activeFallback
+                    : (activeFallback as any)?.data || [];
+                }
+              }
+
+              const occupancy = classifyProviderRooms(rawRoomsList, roomContracts);
+              const totalRooms =
+                rawRoomsList.length > 0
+                  ? occupancy.totalRooms
+                  : Number(roomsCount || 0);
+              const occupiedRooms =
+                rawRoomsList.length > 0
+                  ? occupancy.occupiedRooms
+                  : Math.min(Number(distMap.ACTIVE || 0), totalRooms);
+              const reservedRooms = rawRoomsList.length > 0 ? occupancy.reservedRooms : 0;
+              const vacantRooms =
+                rawRoomsList.length > 0
+                  ? occupancy.vacantRooms
+                  : Math.max(0, totalRooms - occupiedRooms);
+              const unavailableRooms = rawRoomsList.length > 0 ? occupancy.unavailableRooms : 0;
+              const occupancyRatePercent =
+                totalRooms > 0 ? Number(((occupiedRooms / totalRooms) * 100).toFixed(1)) : 0;
+
+              const classifiedByRoomId = new Map(
+                occupancy.classifiedRooms.map((item) => [item.roomId, item]),
               );
 
-              const vacantRoomNumbers = (Array.isArray(allRooms) ? allRooms : [])
-                .filter((r: any) => r.id && !activeRoomIds.has(r.id))
-                .map((r: any) => r.roomNumber)
-                .filter(Boolean);
-
-              const occupiedRoomNumbers = (Array.isArray(allRooms) ? allRooms : [])
-                .filter((r: any) => r.id && activeRoomIds.has(r.id))
-                .map((r: any) => r.roomNumber)
-                .filter(Boolean);
-
               const propertiesList = (Array.isArray(properties) ? properties : []).map((p: any) => {
-                const pRooms = Array.isArray(p.rooms) ? p.rooms : [];
-                const pTotal = p.totalRooms ?? pRooms.length;
-                const pOccupied = pRooms.filter((r: any) => activeRoomIds.has(r.id)).length;
-                const pVacant = Math.max(0, pTotal - pOccupied);
+                const pRooms = rawRoomsList.filter((r: any) => {
+                  const pid = r.propertyId || r.floor?.block?.property?.id || r.roomType?.propertyId;
+                  return pid === p.id;
+                });
+                const pSourceRooms = pRooms.length > 0 ? pRooms : (Array.isArray(p.rooms) ? p.rooms : []);
+                const pBreakdown = classifyProviderRooms(pSourceRooms, roomContracts);
+                const pTotal = pSourceRooms.length > 0 ? pBreakdown.totalRooms : Number(p.totalRooms || 0);
                 return {
                   id: p.id,
                   propertyName: p.propertyName,
@@ -2634,24 +2793,37 @@ ${sanitizedQuery}
                   status: p.status,
                   blocksCount: Array.isArray(p.blocks) ? p.blocks.length : 0,
                   totalRooms: pTotal,
-                  occupiedRooms: pOccupied,
-                  vacantRooms: pVacant,
-                  occupancyRatePercent: pTotal > 0 ? Number(((pOccupied / pTotal) * 100).toFixed(1)) : 0,
+                  occupiedRooms: pBreakdown.occupiedRooms,
+                  reservedRooms: pBreakdown.reservedRooms,
+                  vacantRooms: pBreakdown.vacantRooms,
+                  unavailableRooms: pBreakdown.unavailableRooms,
+                  occupancyRatePercent:
+                    pTotal > 0 ? Number(((pBreakdown.occupiedRooms / pTotal) * 100).toFixed(1)) : 0,
                 };
               });
 
-              const roomTypeMap = new Map<string, { name: string; totalRooms: number; occupiedRooms: number; vacantRooms: number; price?: number }>();
-              for (const r of (Array.isArray(allRooms) ? allRooms : [])) {
-                const rtName = r.roomType?.name || 'Phòng tiêu chuẩn';
+              const roomTypeMap = new Map<string, { name: string; totalRooms: number; occupiedRooms: number; reservedRooms: number; vacantRooms: number; price?: number }>();
+              for (const r of rawRoomsList) {
+                const rtName = r.roomType?.typeName || r.roomType?.name || 'Phòng tiêu chuẩn';
                 let rt = roomTypeMap.get(rtName);
                 if (!rt) {
-                  rt = { name: rtName, totalRooms: 0, occupiedRooms: 0, vacantRooms: 0, price: r.roomType?.price ? Number(r.roomType.price) : undefined };
+                  rt = {
+                    name: rtName,
+                    totalRooms: 0,
+                    occupiedRooms: 0,
+                    reservedRooms: 0,
+                    vacantRooms: 0,
+                    price: r.roomType?.basePrice ? Number(r.roomType.basePrice) : r.roomType?.price ? Number(r.roomType.price) : undefined,
+                  };
                   roomTypeMap.set(rtName, rt);
                 }
                 rt.totalRooms += 1;
-                if (activeRoomIds.has(r.id)) {
+                const state = classifiedByRoomId.get(r.id)?.rentalState;
+                if (state === 'OCCUPIED') {
                   rt.occupiedRooms += 1;
-                } else {
+                } else if (state === 'RESERVED') {
+                  rt.reservedRooms += 1;
+                } else if (state === 'VACANT') {
                   rt.vacantRooms += 1;
                 }
               }
@@ -2661,15 +2833,29 @@ ${sanitizedQuery}
               })).sort((a, b) => b.occupiedRooms - a.occupiedRooms);
               const mostPopularRoomType = roomTypeBreakdown[0];
 
+              const summaryParts: string[] = [
+                `Bạn có ${propertiesList.length} bất động sản, tổng ${totalRooms} phòng: ${occupiedRooms} phòng đang thuê (tỷ lệ lấp đầy ${occupancyRatePercent}%)`,
+                `${vacantRooms} phòng trống sẵn sàng cho thuê`,
+              ];
+              if (reservedRooms > 0) {
+                summaryParts.push(`${reservedRooms} phòng đang giữ chỗ chờ hoàn tất hợp đồng (${occupancy.reservedRoomNumbers.slice(0, 10).join(', ')})`);
+              }
+              if (unavailableRooms > 0) {
+                summaryParts.push(`${unavailableRooms} phòng đang bảo trì/ngừng khai thác`);
+              }
+
               return {
                 domain: 'PROPERTIES_ROOMS',
                 totalProperties: propertiesList.length,
                 propertiesList,
                 totalRooms,
                 occupiedRooms,
+                reservedRooms,
                 vacantRooms,
-                vacantRoomNumbers: vacantRoomNumbers.slice(0, 10),
-                occupiedRoomNumbers: occupiedRoomNumbers.slice(0, 10),
+                unavailableRooms,
+                vacantRoomNumbers: occupancy.vacantRoomNumbers.slice(0, 10),
+                reservedRoomNumbers: occupancy.reservedRoomNumbers.slice(0, 10),
+                occupiedRoomNumbers: occupancy.occupiedRoomNumbers.slice(0, 10),
                 roomTypeBreakdown,
                 mostPopularRoomType: mostPopularRoomType ? {
                   name: mostPopularRoomType.name,
@@ -2677,37 +2863,37 @@ ${sanitizedQuery}
                   totalRooms: mostPopularRoomType.totalRooms,
                   occupancyRatePercent: mostPopularRoomType.occupancyRatePercent,
                 } : undefined,
-                occupancyRatePercent:
-                  totalRooms > 0 ? Number(((occupiedRooms / totalRooms) * 100).toFixed(1)) : 0,
+                occupancyRatePercent,
                 targetRoute: '/provider/properties',
                 summary:
-                  vacantRooms > 0
-                    ? `Bạn có ${propertiesList.length} bất động sản, tổng ${totalRooms} phòng, hiện có ${vacantRooms} phòng trống (tỷ lệ lấp đầy ${totalRooms > 0 ? ((occupiedRooms / totalRooms) * 100).toFixed(1) : 0}%)${mostPopularRoomType ? `, loại phòng '${mostPopularRoomType.name}' được thuê nhiều nhất (${mostPopularRoomType.occupiedRooms}/${mostPopularRoomType.totalRooms} phòng)` : ''}${vacantRoomNumbers.length > 0
-                      ? `, gồm các phòng trống: ${vacantRoomNumbers.slice(0, 10).join(', ')}`
-                      : ''
-                    }${occupiedRoomNumbers.length > 0
-                      ? `; các phòng đang có khách: ${occupiedRoomNumbers.slice(0, 10).join(', ')}`
-                      : ''
-                    }.`
-                    : `Toàn bộ ${totalRooms} phòng thuộc ${propertiesList.length} bất động sản đều đang được thuê (tỷ lệ lấp đầy 100%).`,
+                  `${summaryParts.join(', ')}${mostPopularRoomType ? `, loại phòng '${mostPopularRoomType.name}' được thuê nhiều nhất (${mostPopularRoomType.occupiedRooms}/${mostPopularRoomType.totalRooms} phòng)` : ''}${occupancy.vacantRoomNumbers.length > 0
+                    ? `; danh sách phòng trống sẵn sàng: ${occupancy.vacantRoomNumbers.slice(0, 10).join(', ')}`
+                    : ''
+                  }${occupancy.occupiedRoomNumbers.length > 0
+                    ? `; phòng đang có khách: ${occupancy.occupiedRoomNumbers.slice(0, 10).join(', ')}`
+                    : ''
+                  }.`,
                 guidance: {
                   hierarchy: 'Property (Tòa nhà / Bất động sản) -> Block (Khối nhà) -> Floor (Tầng) -> RoomType (Loại phòng) -> Room (Phòng cụ thể)',
                   technicalStatuses: {
                     ACTIVE: 'Hạ tầng kỹ thuật phòng hoạt động bình thường',
-                    MAINTENANCE: 'Đang bảo dưỡng / sửa chữa thiết bị',
-                    INACTIVE: 'Tạm ngừng khai thác',
+                    MAINTENANCE: 'Đang bảo dưỡng / sửa chữa thiết bị (không phải phòng trống)',
+                    INACTIVE: 'Tạm ngừng khai thác (không phải phòng trống)',
                   },
                   rentalStatuses: {
                     OCCUPIED: 'Đang có khách thuê (có hợp đồng ACTIVE hiệu lực)',
-                    AVAILABLE: 'Phòng trống, sẵn sàng cho thuê (hạ tầng ACTIVE và không có HĐ ACTIVE nào)',
+                    RESERVED: 'Đang giữ chỗ / chờ hoàn tất (có hợp đồng DRAFT, PENDING_PAYMENT, PENDING_SIGNATURE hoặc WAIT — không được tính là phòng trống)',
+                    AVAILABLE: 'Phòng trống sẵn sàng cho thuê (phòng và toàn bộ Property/Block/Floor đều ACTIVE, không gắn hợp đồng hiệu lực hoặc chờ hoàn tất)',
                   },
                   businessRules: [
-                    'Phòng trống: Phòng không có hợp đồng ACTIVE nào gắn với nó (vacantRooms).',
-                    'Phòng đang cho thuê: Phòng có hợp đồng ACTIVE (occupiedRooms).',
+                    'Phòng trống (vacantRooms / vacantRoomNumbers): Chỉ tính các phòng có hạ tầng ACTIVE ở cả 4 cấp (Property -> Block -> Floor -> Room) và KHÔNG gắn hợp đồng ACTIVE, DRAFT, PENDING_PAYMENT, PENDING_SIGNATURE, WAIT.',
+                    'Phòng đang giữ chỗ (reservedRooms / reservedRoomNumbers): Phòng gắn hợp đồng DRAFT, PENDING_PAYMENT, PENDING_SIGNATURE hoặc WAIT.',
+                    'Phòng đang cho thuê (occupiedRooms): Phòng có hợp đồng ACTIVE.',
                     'Tỷ lệ lấp đầy: occupiedRooms / totalRooms * 100%.',
                     'mostPopularRoomType: Loại phòng có số lượng phòng đang được thuê nhiều nhất.',
                   ],
                   answeringRules: [
+                    'Khi người dùng hỏi còn bao nhiêu phòng trống hoặc phòng nào trống: BẮT BUỘC dùng vacantRooms và vacantRoomNumbers; KHÔNG tính nhầm phòng giữ chỗ (reservedRooms), bảo trì hay ngừng khai thác thành phòng trống.',
                     'Khi người dùng hỏi loại phòng nào được thuê nhiều nhất hoặc tỷ lệ lấp đầy: BẮT BUỘC dùng mostPopularRoomType và roomTypeBreakdown để trả lời cụ thể số lượng phòng đang thuê và tổng số phòng.',
                   ],
                 },
@@ -2843,33 +3029,38 @@ ${sanitizedQuery}
 
               let tenantToken: string | undefined;
               let contractRouteToken: string | undefined;
+              let matchedContracts: any[] = [];
 
               if (room.id) {
-                const activeContracts = await this.sendBoundedRpc<any[]>(
+                matchedContracts = await this.sendBoundedRpc<any[]>(
                   this.contractClient,
                   { cmd: ProviderContractPatterns.FIND_ACTIVE_BY_ROOM_IDS },
-                  { providerId, roomIds: [room.id] },
+                  { providerId, roomIds: [room.id], includePending: true },
                   this.snapshotRpcTimeoutMs,
                 ).catch(() => []);
+              }
 
-                if (Array.isArray(activeContracts) && activeContracts.length > 0) {
-                  const contract = activeContracts[0];
-                  tenantToken = `[[TENANT_ROOM_${room.id}]]`;
-                  contractRouteToken = `[[ROUTE_CTR_ROOM_${room.id}]]`;
-                  const realCustName =
-                    contract.customerName ||
-                    contract.customer?.name ||
-                    contract.tenantName ||
-                    'Khách đang thuê';
-                  const realContractRoute = `/provider/contracts/${contract.id}`;
+              const singleBreakdown = classifyProviderRooms([room], matchedContracts);
+              const singleClassified = singleBreakdown.classifiedRooms[0];
+              const targetContract =
+                singleClassified?.activeContract || singleClassified?.reservedContract;
 
-                  if (vault) {
-                    vault.tokenToName.set(tenantToken, realCustName);
-                    vault.tokenToRoute.set(contractRouteToken, {
-                      route: realContractRoute,
-                      title: `Hợp đồng phòng ${room.roomNumber}`,
-                    });
-                  }
+              if (targetContract) {
+                tenantToken = `[[TENANT_ROOM_${room.id}]]`;
+                contractRouteToken = `[[ROUTE_CTR_ROOM_${room.id}]]`;
+                const realCustName =
+                  targetContract.customerName ||
+                  targetContract.customer?.name ||
+                  targetContract.tenantName ||
+                  'Khách thuê';
+                const realContractRoute = `/provider/contracts/${targetContract.id}`;
+
+                if (vault) {
+                  vault.tokenToName.set(tenantToken, realCustName);
+                  vault.tokenToRoute.set(contractRouteToken, {
+                    route: realContractRoute,
+                    title: `Hợp đồng phòng ${room.roomNumber}`,
+                  });
                 }
               }
 
@@ -2889,18 +3080,23 @@ ${sanitizedQuery}
                 .filter(Boolean)
                 .join(' -> ');
 
-              const isOccupied = Boolean(tenantToken);
-              const isMaintenance = room.status === 'MAINTENANCE';
-              const rentalStatus = isOccupied
-                ? 'OCCUPIED'
-                : isMaintenance
-                  ? 'MAINTENANCE'
-                  : 'AVAILABLE';
+              const rentalState = singleClassified?.rentalState || 'VACANT';
+              const isOccupied = rentalState === 'OCCUPIED';
+              const isReserved = rentalState === 'RESERVED';
+              const isMaintenance = rentalState === 'MAINTENANCE';
+              const isInactive = rentalState === 'INACTIVE';
+              const hierarchyActive = singleClassified?.hierarchyActive ?? isRoomHierarchyActive(room);
+              const rentalStatus =
+                rentalState === 'VACANT' ? 'AVAILABLE' : rentalState;
               const rentalStatusLabel = isOccupied
                 ? 'Đang có khách thuê'
-                : isMaintenance
-                  ? 'Đang bảo trì kỹ thuật'
-                  : 'Phòng trống, sẵn sàng cho thuê';
+                : isReserved
+                  ? 'Đang giữ chỗ (chờ hoàn tất hợp đồng)'
+                  : isMaintenance
+                    ? 'Đang bảo trì kỹ thuật'
+                    : isInactive
+                      ? 'Ngừng khai thác'
+                      : 'Phòng trống, sẵn sàng cho thuê';
 
               const roomTypeLabel = roomTypeName ? `loại ${roomTypeName}${area ? `, ${area}m²` : ''}` : '';
               const propertyLabel = propLabel ? `thuộc ${propLabel}` : '';
@@ -2908,7 +3104,13 @@ ${sanitizedQuery}
 
               const summaryText = isOccupied
                 ? `Phòng ${room.roomNumber} ${descPart} (vị trí: ${hierarchyBreadcrumb}) hiện đang có khách thuê (${tenantToken})${maxOccupancy ? `, sức chứa tối đa ${maxOccupancy} người` : ''}${rentPrice ? `, giá tham khảo ${rentPrice.toLocaleString('vi-VN')} đ/${rentUnit}` : ''}.`
-                : `Phòng ${room.roomNumber} ${descPart} (vị trí: ${hierarchyBreadcrumb}) hiện đang trống, sẵn sàng cho thuê${isMaintenance ? ' (đang bảo trì)' : ''}${maxOccupancy ? `, sức chứa tối đa ${maxOccupancy} người` : ''}${rentPrice ? `, giá tham khảo ${rentPrice.toLocaleString('vi-VN')} đ/${rentUnit}` : ''}.`;
+                : isReserved
+                  ? `Phòng ${room.roomNumber} ${descPart} (vị trí: ${hierarchyBreadcrumb}) hiện đang giữ chỗ cho khách (${tenantToken}) theo hợp đồng trạng thái ${formatStatusLabel(targetContract?.status, CONTRACT_STATUS_LABELS, 'Chờ hoàn tất')}, KHÔNG phải phòng trống${maxOccupancy ? `, sức chứa tối đa ${maxOccupancy} người` : ''}${rentPrice ? `, giá tham khảo ${rentPrice.toLocaleString('vi-VN')} đ/${rentUnit}` : ''}.`
+                  : isMaintenance
+                    ? `Phòng ${room.roomNumber} ${descPart} (vị trí: ${hierarchyBreadcrumb}) hiện đang bảo trì kỹ thuật, chưa sẵn sàng cho thuê.`
+                    : isInactive
+                      ? `Phòng ${room.roomNumber} ${descPart} (vị trí: ${hierarchyBreadcrumb}) hiện đang ngừng khai thác${!hierarchyActive ? ' (tầng/block/tòa nhà chưa kích hoạt)' : ''}, chưa sẵn sàng cho thuê.`
+                      : `Phòng ${room.roomNumber} ${descPart} (vị trí: ${hierarchyBreadcrumb}) hiện đang trống, sẵn sàng cho thuê${maxOccupancy ? `, sức chứa tối đa ${maxOccupancy} người` : ''}${rentPrice ? `, giá tham khảo ${rentPrice.toLocaleString('vi-VN')} đ/${rentUnit}` : ''}.`;
 
               return {
                 domain: 'PROPERTIES_ROOMS',
@@ -2924,8 +3126,10 @@ ${sanitizedQuery}
                 referenceRentPrice: rentPrice || undefined,
                 rentUnit,
                 technicalStatus: room.status,
+                hierarchyActive,
                 rentalStatus,
                 rentalStatusLabel,
+                ...(targetContract?.status ? { contractStatus: targetContract.status } : {}),
                 hierarchyBreadcrumb,
                 targetRoomRouteToken: roomRouteToken,
                 ...(tenantToken ? { currentTenantRef: tenantToken } : {}),
@@ -2935,17 +3139,22 @@ ${sanitizedQuery}
                   hierarchy: 'Property (Tòa nhà / Bất động sản) -> Block (Khối nhà) -> Floor (Tầng) -> RoomType (Loại phòng) -> Room (Phòng cụ thể)',
                   technicalStatuses: {
                     ACTIVE: 'Hạ tầng kỹ thuật phòng hoạt động bình thường',
-                    MAINTENANCE: 'Đang bảo dưỡng / sửa chữa thiết bị',
-                    INACTIVE: 'Tạm ngừng khai thác',
+                    MAINTENANCE: 'Đang bảo dưỡng / sửa chữa thiết bị (không cho thuê)',
+                    INACTIVE: 'Tạm ngừng khai thác (không cho thuê)',
                   },
                   rentalStatuses: {
                     OCCUPIED: 'Đang có khách thuê (có hợp đồng ACTIVE hiệu lực)',
-                    AVAILABLE: 'Phòng trống, sẵn sàng cho thuê (hạ tầng ACTIVE và không có HĐ ACTIVE nào)',
+                    RESERVED: 'Đang giữ chỗ / chờ hoàn tất (có hợp đồng DRAFT, PENDING_PAYMENT, PENDING_SIGNATURE hoặc WAIT — không phải phòng trống)',
+                    MAINTENANCE: 'Đang bảo trì kỹ thuật',
+                    INACTIVE: 'Phòng hoặc tầng/block/tòa nhà ngừng khai thác',
+                    AVAILABLE: 'Phòng trống, sẵn sàng cho thuê (cả 4 cấp ACTIVE và không gắn hợp đồng hiệu lực hoặc chờ hoàn tất)',
                   },
                   businessRules: [
                     'Nêu đầy đủ vị trí phân cấp của phòng: Tòa nhà -> Block -> Tầng -> Loại phòng -> Phòng.',
-                    'Nếu có currentTenantRef: Phòng đang có khách thuê theo hợp đồng có hiệu lực (rentalStatus = OCCUPIED).',
-                    'Nếu không có currentTenantRef và technicalStatus = ACTIVE: Phòng trống, sẵn sàng cho thuê (rentalStatus = AVAILABLE).',
+                    'Nếu rentalStatus = OCCUPIED: Phòng đang có khách thuê theo hợp đồng ACTIVE.',
+                    'Nếu rentalStatus = RESERVED: Phòng đang giữ chỗ theo hợp đồng DRAFT/PENDING_PAYMENT/PENDING_SIGNATURE/WAIT, tuyệt đối không trả lời là phòng trống.',
+                    'Nếu rentalStatus = MAINTENANCE hoặc INACTIVE: Phòng không khả dụng để cho thuê.',
+                    'Nếu rentalStatus = AVAILABLE: Phòng trống, sẵn sàng cho thuê (4 cấp ACTIVE và không có hợp đồng gắn kèm).',
                   ],
                 },
               };
@@ -3427,17 +3636,30 @@ ${sanitizedQuery}
 
           case 'VIOLATIONS_DISPUTES': {
             if (queryType === 'STATISTICS') {
-              const [countRpc, recentViolationsRpc] = await Promise.all([
+              const effectiveStatus = statusFilter || 'REPORTED';
+              const [countRpc, byMeCountRpc, againstMeCountRpc, recentViolationsRpc] = await Promise.all([
                 this.safeBoundedRpc<number>(
                   this.contractClient,
                   { cmd: ProviderContractPatterns.VIOLATIONS_COUNT },
-                  { providerId, status: statusFilter || 'REPORTED' },
+                  { providerId, status: effectiveStatus, ...(actorId ? { actorId } : {}) },
+                  this.snapshotRpcTimeoutMs,
+                ),
+                this.safeBoundedRpc<number>(
+                  this.contractClient,
+                  { cmd: ProviderContractPatterns.VIOLATIONS_COUNT },
+                  { providerId, status: effectiveStatus, type: 'REPORTED_BY_ME', ...(actorId ? { actorId } : {}) },
+                  this.snapshotRpcTimeoutMs,
+                ),
+                this.safeBoundedRpc<number>(
+                  this.contractClient,
+                  { cmd: ProviderContractPatterns.VIOLATIONS_COUNT },
+                  { providerId, status: effectiveStatus, type: 'REPORTED_AGAINST_ME', ...(actorId ? { actorId } : {}) },
                   this.snapshotRpcTimeoutMs,
                 ),
                 this.safeBoundedRpc<any[]>(
                   this.contractClient,
                   { cmd: ProviderContractPatterns.VIOLATIONS_SEARCH },
-                  { providerId, query: '' },
+                  { providerId, query: '', limit: 20, ...(actorId ? { actorId } : {}) },
                   this.snapshotRpcTimeoutMs,
                 ),
               ]);
@@ -3452,7 +3674,9 @@ ${sanitizedQuery}
 
               const count = Number(countRpc.data || 0);
               const recentViolations = recentViolationsRpc.data || [];
-              const rawList = Array.isArray(recentViolations) ? recentViolations : [];
+              const rawList = (Array.isArray(recentViolations) ? recentViolations : []).filter(
+                (v: any) => !statusFilter || v.status === statusFilter,
+              );
               const violCustomerIds = rawList
                 .map((v: any) => v.contract?.customerId || v.customerId)
                 .filter(Boolean);
@@ -3486,9 +3710,7 @@ ${sanitizedQuery}
                 const hasAppeal = Array.isArray(v.appeals) && v.appeals.length > 0;
                 const appealStatus = hasAppeal ? v.appeals[0]?.status : undefined;
 
-                const ruleTarget = v.violationRule?.targetType || 'CUSTOMER';
-                const isCustomerViolation =
-                  ruleTarget === 'CUSTOMER' || (ruleTarget !== 'PROVIDER' && Boolean(v.isAutoGenerated));
+                const isCustomerViolation = classifyViolationDirection(v, actorId);
                 const violatorParty = isCustomerViolation ? 'CUSTOMER' : 'PROVIDER';
                 const direction = isCustomerViolation
                   ? 'CUSTOMER_VIOLATION'
@@ -3523,6 +3745,21 @@ ${sanitizedQuery}
                 (i: any) => i.violatorParty === 'PROVIDER',
               );
 
+              const hasByMeCount =
+                byMeCountRpc.data !== null &&
+                byMeCountRpc.data !== undefined &&
+                (Number(byMeCountRpc.data) > 0 || customerViolations.length === 0);
+              const hasAgainstMeCount =
+                againstMeCountRpc.data !== null &&
+                againstMeCountRpc.data !== undefined &&
+                (Number(againstMeCountRpc.data) > 0 || providerComplaints.length === 0);
+              const accurateCustomerCount = hasByMeCount
+                ? Number(byMeCountRpc.data)
+                : customerViolations.length;
+              const accurateProviderComplaintsCount = hasAgainstMeCount
+                ? Number(againstMeCountRpc.data)
+                : providerComplaints.length;
+
               const reportTypeArg = args?.filters?.reportType || args?.type;
               const isProviderReportQuery =
                 reportTypeArg === 'REPORTED_AGAINST_ME' ||
@@ -3538,13 +3775,15 @@ ${sanitizedQuery}
 
               let statSummary = '';
               let itemsToReturn = violItems;
+              let reportedTotal = count || violItems.length;
               let targetRoute = '/provider/violations?status=REPORTED';
 
               if (isProviderReportQuery) {
                 itemsToReturn = providerComplaints;
+                reportedTotal = accurateProviderComplaintsCount;
                 statSummary =
-                  providerComplaints.length > 0
-                    ? `Bạn hiện đang có ${providerComplaints.length} khiếu nại/báo cáo từ khách hàng: ` +
+                  reportedTotal > 0
+                    ? `Bạn hiện đang có ${reportedTotal} khiếu nại/báo cáo từ khách hàng: ` +
                     providerComplaints
                       .map(
                         (i: any) =>
@@ -3555,9 +3794,10 @@ ${sanitizedQuery}
                 targetRoute = '/provider/violations?type=REPORTED_AGAINST_ME';
               } else if (isCustomerViolationQuery) {
                 itemsToReturn = customerViolations;
+                reportedTotal = accurateCustomerCount;
                 statSummary =
-                  customerViolations.length > 0
-                    ? `Có ${customerViolations.length} khách hàng có vi phạm quy định: ` +
+                  reportedTotal > 0
+                    ? `Có ${reportedTotal} khách hàng có vi phạm quy định: ` +
                     customerViolations
                       .map(
                         (i: any) =>
@@ -3567,12 +3807,14 @@ ${sanitizedQuery}
                     : 'Hiện không có khách hàng nào có vi phạm quy định.';
                 targetRoute = '/provider/violations?type=REPORTED_BY_ME';
               } else if (count === 0 && violItems.length === 0) {
+                reportedTotal = 0;
                 statSummary = 'Hiện không có vi phạm hay khiếu nại nào cần xử lý.';
               } else {
+                reportedTotal = accurateCustomerCount + accurateProviderComplaintsCount || count || violItems.length;
                 const parts: string[] = [];
-                if (customerViolations.length > 0) {
+                if (accurateCustomerCount > 0 || customerViolations.length > 0) {
                   parts.push(
-                    `Có ${customerViolations.length} khách hàng có vi phạm: ` +
+                    `Có ${accurateCustomerCount} khách hàng có vi phạm: ` +
                     customerViolations
                       .map(
                         (i: any) =>
@@ -3582,9 +3824,9 @@ ${sanitizedQuery}
                       .join('; '),
                   );
                 }
-                if (providerComplaints.length > 0) {
+                if (accurateProviderComplaintsCount > 0 || providerComplaints.length > 0) {
                   parts.push(
-                    `Bạn hiện đang có ${providerComplaints.length} khiếu nại/báo cáo từ khách hàng: ` +
+                    `Bạn hiện đang có ${accurateProviderComplaintsCount} khiếu nại/báo cáo từ khách hàng: ` +
                     providerComplaints
                       .map(
                         (i: any) =>
@@ -3613,17 +3855,17 @@ ${sanitizedQuery}
 
               return {
                 domain: 'VIOLATIONS_DISPUTES',
-                totalViolations: itemsToReturn.length,
-                violationsCount: itemsToReturn.length,
-                customerViolationsCount: isProviderReportQuery ? 0 : customerViolations.length,
-                providerComplaintsCount: isCustomerViolationQuery ? 0 : providerComplaints.length,
+                totalViolations: reportedTotal,
+                violationsCount: reportedTotal,
+                customerViolationsCount: isProviderReportQuery ? 0 : accurateCustomerCount,
+                providerComplaintsCount: isCustomerViolationQuery ? 0 : accurateProviderComplaintsCount,
                 customerViolations: isProviderReportQuery ? undefined : customerViolations,
                 providerComplaints: isCustomerViolationQuery ? undefined : providerComplaints,
                 totalFinesVnd: isProviderReportQuery ? 0 : totalFinesVnd,
                 mostCommonViolationRule: isProviderReportQuery ? undefined : mostCommonViolationRule,
-                status: statusFilter || 'REPORTED',
+                status: effectiveStatus,
                 items: itemsToReturn,
-                count: itemsToReturn.length,
+                count: reportedTotal,
                 summary: statSummary,
                 targetRoute,
                 guidance: {
@@ -3631,9 +3873,9 @@ ${sanitizedQuery}
                     'customerViolations là vi phạm do khách hàng gây ra (customerViolationsCount). providerComplaints là khiếu nại/báo cáo từ khách hàng nhắm vào Bạn (providerComplaintsCount).',
                   answeringRules: [
                     isProviderReportQuery
-                      ? `Người hỏi xưng 'Tôi' chính là Bạn (Provider). Hiện tại Bạn CHỈ CÓ ${providerComplaints.length} báo cáo/khiếu nại từ khách hàng nhắm vào Bạn. BẮT BUỘC trả lời có ${providerComplaints.length} báo cáo. TUYỆT ĐỐI không tính các vi phạm do khách hàng gây ra vào đây và TUYỆT ĐỐI không trả lời 5 vi phạm.`
+                      ? `Người hỏi xưng 'Tôi' chính là Bạn (Provider). Hiện tại Bạn CHỈ CÓ ${accurateProviderComplaintsCount} báo cáo/khiếu nại từ khách hàng nhắm vào Bạn. BẮT BUỘC trả lời có ${accurateProviderComplaintsCount} báo cáo. TUYỆT ĐỐI không tính các vi phạm do khách hàng gây ra vào đây.`
                       : isCustomerViolationQuery
-                        ? `Hiện tại có ĐÚNG ${customerViolations.length} khách hàng có vi phạm quy định. BẮT BUỘC trả lời có ${customerViolations.length} khách hàng vi phạm. TUYỆT ĐỐI không tính khiếu nại của khách nhắm vào Bạn thành vi phạm của khách và không gộp thành 5 vi phạm.`
+                        ? `Hiện tại có ĐÚNG ${accurateCustomerCount} khách hàng có vi phạm quy định. BẮT BUỘC trả lời có ${accurateCustomerCount} khách hàng vi phạm. TUYỆT ĐỐI không tính khiếu nại của khách nhắm vào Bạn thành vi phạm của khách.`
                         : 'Phân định rõ vi phạm do khách hàng gây ra vs phản ánh/khiếu nại của khách nhắm vào Bạn.',
                   ],
                 },
@@ -3643,7 +3885,7 @@ ${sanitizedQuery}
             const violListRpc = await this.safeBoundedRpc<any[]>(
               this.contractClient,
               { cmd: ProviderContractPatterns.VIOLATIONS_SEARCH },
-              { providerId, query: keyword || '' },
+              { providerId, query: keyword || '', ...(actorId ? { actorId } : {}) },
               this.snapshotRpcTimeoutMs,
             );
 
@@ -3691,9 +3933,7 @@ ${sanitizedQuery}
               const hasAppeal = Array.isArray(v.appeals) && v.appeals.length > 0;
               const appealStatus = hasAppeal ? v.appeals[0]?.status : undefined;
 
-              const ruleTarget = v.violationRule?.targetType || 'CUSTOMER';
-              const isCustomerViolation =
-                ruleTarget === 'CUSTOMER' || (ruleTarget !== 'PROVIDER' && Boolean(v.isAutoGenerated));
+              const isCustomerViolation = classifyViolationDirection(v, actorId);
               const violatorParty = isCustomerViolation ? 'CUSTOMER' : 'PROVIDER';
               const direction = isCustomerViolation
                 ? 'CUSTOMER_VIOLATION'

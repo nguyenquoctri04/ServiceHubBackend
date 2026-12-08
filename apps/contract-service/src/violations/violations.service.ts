@@ -88,6 +88,8 @@ export class ViolationsService {
         isCustomerViolation = true;
       } else if (targetType === 'PROVIDER') {
         isCustomerViolation = false;
+      } else if (c.contract?.customerId && c.reportedBy === c.contract.customerId) {
+        isCustomerViolation = false;
       } else {
         isCustomerViolation = !actorId || c.reportedBy === actorId;
       }
@@ -173,6 +175,8 @@ export class ViolationsService {
         isCustomerViolation = true;
       } else if (targetType === 'PROVIDER') {
         isCustomerViolation = false;
+      } else if (c.contract?.customerId && c.reportedBy === c.contract.customerId) {
+        isCustomerViolation = false;
       } else {
         isCustomerViolation = c.reportedBy === actorId;
       }
@@ -198,6 +202,7 @@ export class ViolationsService {
         contractNumber: c.contract?.contractNumber || '',
         roomId: c.contract?.roomId,
         customerId: c.contract?.customerId,
+        serviceId: c.serviceId ?? null,
         violationType: c.violationRule?.name || ViolationType.OTHER,
         description: c.description,
         status: c.status,
@@ -251,6 +256,7 @@ export class ViolationsService {
       where,
       include: {
         violationRule: true,
+        contract: { select: { customerId: true } },
       },
     });
 
@@ -262,6 +268,8 @@ export class ViolationsService {
       } else if (targetType === 'CUSTOMER') {
         isCustomerViolation = true;
       } else if (targetType === 'PROVIDER') {
+        isCustomerViolation = false;
+      } else if (c.contract?.customerId && c.reportedBy === c.contract.customerId) {
         isCustomerViolation = false;
       } else {
         isCustomerViolation = !actorId || c.reportedBy === actorId;

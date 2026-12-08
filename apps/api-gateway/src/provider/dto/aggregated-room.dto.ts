@@ -28,6 +28,10 @@ export class ContractDto {
 
   @IsString()
   endDate: string;
+
+  @IsString()
+  @IsOptional()
+  status?: string;
 }
 
 export class AggregatedRoomResponseDto {
@@ -74,4 +78,7 @@ export class AggregatedRoomResponseDto {
   @IsString()
   @IsOptional()
   blockName?: string;
+
+  @IsOptional()
+  hierarchyActive?: boolean;
 }

@@ -41,7 +41,12 @@ describe('UniversalSearchController', () => {
     const result = await controller.universalSearch(user, query);
 
     expect(mockProviderCache.resolveActiveProvider).toHaveBeenCalledWith(user);
-    expect(mockSearchService.search).toHaveBeenCalledWith('provider-uuid-123', query);
+    expect(mockSearchService.search).toHaveBeenCalledWith(
+      'provider-uuid-123',
+      query,
+      undefined,
+      'user-1',
+    );
     expect(result.query).toBe('302');
   });
 });

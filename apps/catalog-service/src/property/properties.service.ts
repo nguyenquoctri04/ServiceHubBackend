@@ -434,14 +434,22 @@ export class PropertiesService {
             floorName: f.floorName,
             status: f.status,
             roomCount: f.rooms.length,
+            rooms: f.rooms.map((r) => ({ id: r.id, status: r.status })),
           })),
         })),
         totalRooms: rooms.length,
 
-        rooms: rooms.map(room => ({
-          id: room.id,
-          status: room.status,
-        })),
+        rooms: blocks.flatMap((b) =>
+          b.floors.flatMap((f) =>
+            f.rooms.map((room) => ({
+              id: room.id,
+              status: room.status,
+              floorStatus: f.status,
+              blockStatus: b.status,
+              propertyStatus: property.status,
+            })),
+          ),
+        ),
 
         emptyRooms: rooms.filter(
           room => room.status === 'ACTIVE'
@@ -471,13 +479,23 @@ export class PropertiesService {
       select: { 
         id: true, 
         roomNumber: true,
+        status: true,
+        floorId: true,
         floor: {
           select: {
+            id: true,
+            floorName: true,
+            status: true,
             block: {
               select: {
+                id: true,
+                blockName: true,
+                status: true,
                 property: {
                   select: {
-                    propertyName: true
+                    id: true,
+                    propertyName: true,
+                    status: true,
                   }
                 }
               }
@@ -488,7 +506,9 @@ export class PropertiesService {
           select: {
             property: {
               select: {
-                propertyName: true
+                id: true,
+                propertyName: true,
+                status: true,
               }
             }
           }
@@ -497,6 +517,15 @@ export class PropertiesService {
     }).then(rooms => rooms.map(room => ({
       id: room.id,
       roomNumber: room.roomNumber,
+      status: room.status,
+      floorId: room.floorId ?? room.floor?.id ?? null,
+      floorName: room.floor?.floorName ?? null,
+      floorStatus: room.floor?.status ?? null,
+      blockId: room.floor?.block?.id ?? null,
+      blockName: room.floor?.block?.blockName ?? null,
+      blockStatus: room.floor?.block?.status ?? null,
+      propertyId: room.floor?.block?.property?.id ?? room.roomType?.property?.id ?? null,
+      propertyStatus: room.floor?.block?.property?.status ?? room.roomType?.property?.status ?? null,
       property: {
         propertyName: room.floor?.block?.property?.propertyName || room.roomType?.property?.propertyName || ''
       }
@@ -524,7 +553,26 @@ export class PropertiesService {
           },
         },
       },
-      include: { roomType: true },
+      include: {
+        roomType: true,
+        floor: {
+          select: {
+            id: true,
+            floorName: true,
+            status: true,
+            block: {
+              select: {
+                id: true,
+                blockName: true,
+                status: true,
+                property: {
+                  select: { id: true, propertyName: true, status: true },
+                },
+              },
+            },
+          },
+        },
+      },
     });
   }
 
@@ -538,12 +586,14 @@ export class PropertiesService {
           select: {
             id: true,
             floorName: true,
+            status: true,
             block: {
               select: {
                 id: true,
                 blockName: true,
+                status: true,
                 property: {
-                  select: { id: true, propertyName: true },
+                  select: { id: true, propertyName: true, status: true },
                 },
               },
             },
@@ -704,7 +754,15 @@ export class PropertiesService {
       },
       include: {
         floor: {
-          include: { block: true },
+          include: {
+            block: {
+              include: {
+                property: {
+                  select: { id: true, propertyName: true, status: true },
+                },
+              },
+            },
+          },
         },
         roomType: true
       }

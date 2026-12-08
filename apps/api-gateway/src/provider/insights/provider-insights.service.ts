@@ -61,6 +61,7 @@ export class ProviderInsightsService implements OnModuleDestroy {
     period?: string,
     propertyId?: string,
     serviceId?: string,
+    actorId?: string,
   ): Promise<ProviderInsight | null> {
     const startTime = Date.now();
     this.logger.debug(
@@ -82,6 +83,7 @@ export class ProviderInsightsService implements OnModuleDestroy {
       period,
       propertyId,
       serviceId,
+      actorId,
     );
 
     const cacheKey = `sh:insight:v5:${providerId}:${snapshot.period}:${snapshot.snapshotHash}`;
@@ -341,7 +343,9 @@ export class ProviderInsightsService implements OnModuleDestroy {
       const occupancy = snapshot.occupancy.occupancyRate;
       const totalRooms = snapshot.occupancy.totalRooms;
       const occupiedRooms = snapshot.occupancy.occupiedRooms;
-      const emptyRooms = Math.max(0, totalRooms - occupiedRooms);
+      const reservedRooms = snapshot.occupancy.reservedRooms ?? 0;
+      const emptyRooms =
+        snapshot.occupancy.vacantRooms ?? Math.max(0, totalRooms - occupiedRooms);
       const churnNote =
         snapshot.contracts.churnPercent && snapshot.contracts.churnPercent > 0
           ? ` (tỷ lệ thanh lý/hết hạn kỳ trước ${snapshot.contracts.churnPercent}%)`
@@ -356,7 +360,7 @@ export class ProviderInsightsService implements OnModuleDestroy {
       );
 
       if (rev.deltaPercent < -15 && emptyRooms > 0) {
-        diagnosis = `Điểm nghẽn lấp đầy và tắc nghẽn thanh khoản: Doanh thu kỳ ${snapshot.period} đạt ${currentFmt} VNĐ (${deltaSign}${rev.deltaPercent}%), hụt dòng tiền chủ yếu do còn ${emptyRooms}/${totalRooms} phòng trống chưa khai thác, kết hợp ${unpaidFmt} VNĐ nợ cước quá hạn làm đóng băng dòng tiền thực thu. Cần tái cấu trúc chính sách cọc và đóng gói tiện ích từ Catalog để kích cầu lấp đầy phòng thay vì hạ giá niêm yết.${topExpiringViolation}`;
+        diagnosis = `Điểm nghẽn lấp đầy và tắc nghẽn thanh khoản: Doanh thu kỳ ${snapshot.period} đạt ${currentFmt} VNĐ (${deltaSign}${rev.deltaPercent}%), hụt dòng tiền chủ yếu do còn ${emptyRooms}/${totalRooms} phòng trống sẵn sàng chưa khai thác${reservedRooms > 0 ? ` (${reservedRooms} phòng khác đang giữ chỗ chờ hoàn tất hợp đồng)` : ''}, kết hợp ${unpaidFmt} VNĐ nợ cước quá hạn làm đóng băng dòng tiền thực thu. Cần tái cấu trúc chính sách cọc và đóng gói tiện ích từ Catalog để kích cầu lấp đầy phòng thay vì hạ giá niêm yết.${topExpiringViolation}`;
       } else if (snapshot.contracts.topExpiring?.[0]?.hasViolation) {
         diagnosis = `Cảnh báo rủi ro an ninh và tái ký hợp đồng: Doanh thu kỳ ${snapshot.period} đạt ${currentFmt} VNĐ (${deltaSign}${rev.deltaPercent}%). Cơ sở cần tập trung xử lý ${unpaidFmt} VNĐ nợ cước${pendingViolations > 0 ? ` và ${pendingViolations} vụ vi phạm hợp đồng` : ''}.${topExpiringViolation}`;
       } else if (unpaidAmount > 0 || pendingViolations > 0) {

@@ -119,8 +119,8 @@ export class ProviderContractController {
 
   @Put('contracts/:id')
   async updateContract(@CurrentUser() user: CurrentUserPayload, @Param('id') contractId: string, @Body() dto: UpdateContractDto) {
-    const providerId = await this.providerCache.resolveActiveProvider(user);
-    const result = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.UPDATE }, { providerId, contractId, dto });
+    const { providerId, providerType } = await this.providerCache.resolveActiveProviderContext(user);
+    const result = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.UPDATE }, { providerId, providerType, contractId, dto });
     this.auditEmitter.emit({
       userId: user.id,
       serviceName: 'contract-service',

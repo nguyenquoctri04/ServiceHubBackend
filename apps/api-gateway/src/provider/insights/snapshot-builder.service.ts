@@ -7,6 +7,7 @@ import {
   ProviderContractPatterns,
 } from '@app/common';
 import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
+import { classifyProviderRooms } from '../provider-analytics.helper';
 import { ProviderInsightSnapshot } from './dto/provider-insight.dto';
 
 @Injectable()
@@ -28,6 +29,7 @@ export class SnapshotBuilderService {
     period?: string,
     propertyId?: string,
     serviceId?: string,
+    actorId?: string,
   ): Promise<ProviderInsightSnapshot> {
     const currentPeriod = period || this.getCurrentPeriod();
 
@@ -38,7 +40,9 @@ export class SnapshotBuilderService {
       expiringContractsResult,
       violationCountResult,
       pendingViolationCountResult,
+      providerComplaintsCountResult,
       roomsCountResult,
+      roomsListResult,
       meterStatsResult,
       statusDistributionResult,
       violationsListResult,
@@ -66,16 +70,26 @@ export class SnapshotBuilderService {
       this.proxy.send(
         this.contractClient,
         { cmd: ProviderContractPatterns.VIOLATIONS_COUNT },
-        { providerId, status: 'REPORTED' },
+        { providerId, status: 'REPORTED', ...(actorId ? { actorId } : {}) },
       ),
       this.proxy.send(
         this.contractClient,
         { cmd: ProviderContractPatterns.VIOLATIONS_COUNT },
-        { providerId, status: 'REPORTED', type: 'REPORTED_BY_ME' },
+        { providerId, status: 'REPORTED', type: 'REPORTED_BY_ME', ...(actorId ? { actorId } : {}) },
+      ),
+      this.proxy.send(
+        this.contractClient,
+        { cmd: ProviderContractPatterns.VIOLATIONS_COUNT },
+        { providerId, status: 'REPORTED', type: 'REPORTED_AGAINST_ME', ...(actorId ? { actorId } : {}) },
       ),
       this.proxy.send(
         this.catalogClient,
         { cmd: CatalogPatterns.ROOMS_COUNT_BY_PROVIDER },
+        { providerId },
+      ),
+      this.proxy.send(
+        this.catalogClient,
+        { cmd: CatalogPatterns.ROOMS_FIND_BY_PROVIDER },
         { providerId },
       ),
       this.proxy.send(
@@ -91,7 +105,7 @@ export class SnapshotBuilderService {
       this.proxy.send(
         this.contractClient,
         { cmd: ProviderContractPatterns.VIOLATIONS_FIND },
-        { providerId, status: 'REPORTED' },
+        { providerId, status: 'REPORTED', ...(actorId ? { actorId } : {}) },
       ),
     ]);
 
@@ -212,16 +226,52 @@ export class SnapshotBuilderService {
         ? Number(pendingViolationCountResult.value || 0)
         : violationCount;
 
-    // 3. Facts Phòng / Công suất
-    const totalRooms =
+    const providerComplaintsCount =
+      providerComplaintsCountResult.status === 'fulfilled'
+        ? Number(providerComplaintsCountResult.value || 0)
+        : Math.max(0, violationCount - pendingViolationCount);
+
+    // 3. Facts Phòng / Công suất (đồng bộ logic ACTIVE hierarchy + loại RESERVED/MAINTENANCE/INACTIVE)
+    const activeContracts = Number(contractStats.activeContracts || 0);
+    const catalogRooms =
+      roomsListResult.status === 'fulfilled' && Array.isArray(roomsListResult.value)
+        ? roomsListResult.value
+        : null;
+
+    let totalRooms =
       roomsCountResult.status === 'fulfilled'
         ? Number(roomsCountResult.value || 0)
         : 0;
-
-    const activeContracts = Number(contractStats.activeContracts || 0);
-    const occupiedRooms = Math.min(activeContracts, totalRooms);
-    const occupancyRate =
+    let occupiedRooms = Math.min(activeContracts, totalRooms);
+    let reservedRooms = 0;
+    let vacantRooms = Math.max(0, totalRooms - occupiedRooms);
+    let unavailableRooms = 0;
+    let occupancyRate =
       totalRooms > 0 ? Number(((occupiedRooms / totalRooms) * 100).toFixed(1)) : 0;
+
+    if (catalogRooms && catalogRooms.length > 0) {
+      const roomIds = catalogRooms.map((r: any) => r.id).filter(Boolean);
+      const roomContracts =
+        roomIds.length > 0
+          ? await this.proxy
+              .send<any[]>(
+                this.contractClient,
+                { cmd: ProviderContractPatterns.FIND_ACTIVE_BY_ROOM_IDS },
+                { providerId, roomIds, includePending: true },
+              )
+              .catch(() => [])
+          : [];
+
+      const breakdown = classifyProviderRooms(catalogRooms, roomContracts, {
+        propertyId,
+      });
+      totalRooms = breakdown.totalRooms;
+      occupiedRooms = breakdown.occupiedRooms;
+      reservedRooms = breakdown.reservedRooms;
+      vacantRooms = breakdown.vacantRooms;
+      unavailableRooms = breakdown.unavailableRooms;
+      occupancyRate = breakdown.occupancyRate;
+    }
 
     // 4. Facts Đồng hồ đo (Meters)
     const meterStats =
@@ -268,11 +318,16 @@ export class SnapshotBuilderService {
       occupancy: {
         totalRooms,
         occupiedRooms,
+        reservedRooms,
+        vacantRooms,
+        unavailableRooms,
         occupancyRate,
       },
       violations: {
         reportedCount: violationCount,
         pendingCount: pendingViolationCount,
+        customerViolationsCount: pendingViolationCount,
+        providerComplaintsCount,
         recentViolations,
       },
       meters: {

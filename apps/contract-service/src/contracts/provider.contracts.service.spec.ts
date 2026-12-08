@@ -432,4 +432,116 @@ describe('ProviderContractsService', () => {
       ).rejects.toThrow(RpcException);
     });
   });
+
+  describe('updateContract room active & property-manager validation', () => {
+    it('requires roomId when providerType is PROPERTY_MANAGER', async () => {
+      const prisma = {
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'contract-1',
+            providerId: 'provider-1',
+            contractNumber: 'CTR-001',
+            status: 'DRAFT',
+            roomId: null,
+            services: [],
+            terms: [],
+            files: [],
+          }),
+        },
+      };
+      const service = createService(prisma);
+
+      await expect(
+        service.updateContract('provider-1', 'contract-1', { services: [{ servicePriceId: 'sp-1', quantity: 1 }] }, 'PROPERTY_MANAGER'),
+      ).rejects.toThrow(RpcException);
+    });
+
+    it('rejects room in MAINTENANCE or under INACTIVE floor/block/property', async () => {
+      const prisma = {
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'contract-1',
+            providerId: 'provider-1',
+            contractNumber: 'CTR-001',
+            status: 'DRAFT',
+            roomId: null,
+            services: [],
+            terms: [],
+            files: [],
+          }),
+        },
+      };
+      const secureRpc = {
+        send: jest.fn().mockResolvedValue([{
+          id: 'room-1',
+          status: 'MAINTENANCE',
+          floorStatus: 'ACTIVE',
+          blockStatus: 'ACTIVE',
+          propertyStatus: 'ACTIVE',
+        }]),
+      };
+      const service = createService(prisma, secureRpc);
+
+      await expect(
+        service.updateContract('provider-1', 'contract-1', { roomId: 'room-1' }, 'PROPERTY_MANAGER'),
+      ).rejects.toThrow(RpcException);
+    });
+  });
+
+  describe('findOccupiedRoomIds', () => {
+    it('queries occupied roomIds across ACTIVE, DRAFT, PENDING_PAYMENT, PENDING_SIGNATURE, WAIT excluding current contract', async () => {
+      const prisma = {
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({ renewedFromContractId: null }),
+          findMany: jest.fn().mockResolvedValue([{ roomId: 'room-2' }]),
+        },
+      };
+      const service = createService(prisma);
+
+      const occupied = await service.findOccupiedRoomIds('provider-1', ['room-1', 'room-2'], 'contract-1');
+
+      expect(occupied).toEqual(['room-2']);
+      expect(prisma.contract.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            providerId: 'provider-1',
+            roomId: { in: ['room-1', 'room-2'] },
+            id: { notIn: ['contract-1'] },
+            status: {
+              in: ['ACTIVE', 'DRAFT', 'PENDING_PAYMENT', 'PENDING_SIGNATURE', 'WAIT'],
+            },
+          }),
+        }),
+      );
+    });
+  });
+
+  describe('findActiveContractsByRoomIds', () => {
+    it('queries only ACTIVE by default and includes pending statuses when includePending is true', async () => {
+      const prisma = {
+        contract: {
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+      };
+      const service = createService(prisma);
+
+      await service.findActiveContractsByRoomIds('provider-1', ['room-1']);
+      expect(prisma.contract.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: { in: ['ACTIVE'] },
+          }),
+        }),
+      );
+
+      await service.findActiveContractsByRoomIds('provider-1', ['room-1'], true);
+      expect(prisma.contract.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: { in: ['ACTIVE', 'DRAFT', 'PENDING_PAYMENT', 'PENDING_SIGNATURE', 'WAIT'] },
+          }),
+        }),
+      );
+    });
+  });
 });

@@ -61,6 +61,7 @@ describe('ProviderInsightsController', () => {
         '2026-11',
         undefined,
         undefined,
+        'user-1',
       );
       expect(result.summary).toContain('Doanh thu tháng 11');
     });

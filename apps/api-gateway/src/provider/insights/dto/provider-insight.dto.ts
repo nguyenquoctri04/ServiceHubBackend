@@ -177,11 +177,16 @@ export interface ProviderInsightSnapshot {
   occupancy: {
     totalRooms: number;
     occupiedRooms: number;
+    reservedRooms?: number;
+    vacantRooms?: number;
+    unavailableRooms?: number;
     occupancyRate: number;
   };
   violations: {
     reportedCount: number;
     pendingCount?: number;
+    customerViolationsCount?: number;
+    providerComplaintsCount?: number;
     recentViolations?: Array<{
       id?: string;
       contractId?: string;

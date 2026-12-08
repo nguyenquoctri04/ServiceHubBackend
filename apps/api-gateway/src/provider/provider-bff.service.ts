@@ -19,39 +19,57 @@ export class ProviderBffService {
   async aggregateRoomData(providerId: string, rooms: any[]): Promise<AggregatedRoomResponseDto[]> {
     if (!rooms || rooms.length === 0) return [];
 
-    const contracts = await this.proxy.send(
+    const contracts = await this.proxy.send<any[]>(
       this.contractClient,
       { cmd: ProviderContractPatterns.FIND_ACTIVE_BY_ROOM_IDS },
-      { providerId, roomIds: rooms.map((room: any) => room.id) },
+      { providerId, roomIds: rooms.map((room: any) => room.id), includePending: true },
     ).catch((err) => {
       this.logger.warn(`[aggregateRoomData] Contract Service offline: ${err?.message || err}`);
       return [];
     });
-    const contractIds = (contracts || []).map((contract: any) => contract.id);
+    const activeContracts = (contracts || []).filter((c: any) => c.status === 'ACTIVE');
+    const activeContractIds = activeContracts.map((contract: any) => contract.id);
+    const allCustomerIds = [...new Set((contracts || []).map((c: any) => c.customerId).filter(Boolean))];
     const [outstandingTotals, violations, identities] = await Promise.all([
-      contractIds.length === 0
+      activeContractIds.length === 0
         ? Promise.resolve({})
-        : this.proxy.send(this.billingClient, { cmd: ProviderBillingPatterns.INVOICES_OUTSTANDING_TOTALS }, { providerId, contractIds })
+        : this.proxy.send(this.billingClient, { cmd: ProviderBillingPatterns.INVOICES_OUTSTANDING_TOTALS }, { providerId, contractIds: activeContractIds })
             .catch((err) => {
               this.logger.warn(`[aggregateRoomData] Billing Service offline: ${err?.message || err}`);
               return {};
             }),
-      contractIds.length === 0
+      activeContractIds.length === 0
         ? Promise.resolve([])
-        : this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.VIOLATIONS_FIND }, { providerId, contractIds })
+        : this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.VIOLATIONS_FIND }, { providerId, contractIds: activeContractIds })
             .catch((err) => {
               this.logger.warn(`[aggregateRoomData] Violations offline: ${err?.message || err}`);
               return [];
             }),
-      contractIds.length === 0
+      allCustomerIds.length === 0
         ? Promise.resolve([])
-        : this.proxy.send<any[]>(this.identityClient, { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH }, { identityIds: (contracts || []).map((c: any) => c.customerId) })
+        : this.proxy.send<any[]>(this.identityClient, { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH }, { identityIds: allCustomerIds })
             .catch(() => [])
     ]);
     const identitiesById = new Map((identities || []).map((id: any) => [id.id, id]));
+    const pendingPriority: Record<string, number> = {
+      PENDING_PAYMENT: 4,
+      PENDING_SIGNATURE: 3,
+      WAIT: 2,
+      DRAFT: 1,
+    };
 
     return rooms.map((room: any) => {
-      const activeContract = contracts?.find((c: any) => c.roomId === room.id && c.status === 'ACTIVE');
+      const activeContract = activeContracts.find((c: any) => c.roomId === room.id);
+      const reservedContract = !activeContract
+        ? (contracts || [])
+            .filter((c: any) => c.roomId === room.id && c.status !== 'ACTIVE' && pendingPriority[c.status])
+            .sort((a: any, b: any) => (pendingPriority[b.status] || 0) - (pendingPriority[a.status] || 0))[0]
+        : undefined;
+      const targetContract = activeContract || reservedContract;
+      const hierarchyActive =
+        (room.floor?.status ?? 'ACTIVE') === 'ACTIVE' &&
+        (room.floor?.block?.status ?? 'ACTIVE') === 'ACTIVE' &&
+        (room.floor?.block?.property?.status ?? 'ACTIVE') === 'ACTIVE';
 
       let rentStatus = 'EMPTY';
       let debtAmount = 0;
@@ -71,6 +89,8 @@ export class ProviderBffService {
         } else if (hasDebt) {
           rentStatus = 'DEBT';
         }
+      } else if (reservedContract) {
+        rentStatus = 'RESERVED';
       }
 
       const dto = new AggregatedRoomResponseDto();
@@ -83,22 +103,24 @@ export class ProviderBffService {
         typeName: room.roomType.typeName
       } : undefined;
       dto.rentStatus = rentStatus;
-      const identity = activeContract ? identitiesById.get(activeContract.customerId) : null;
-      dto.tenant = activeContract ? {
-        id: activeContract.customerId,
+      const identity = targetContract ? identitiesById.get(targetContract.customerId) : null;
+      dto.tenant = targetContract ? {
+        id: targetContract.customerId,
         name: identity?.fullName || identity?.email || identity?.phone || 'Khách hàng',
         phone: identity?.phone || ''
       } : undefined;
       dto.debtAmount = debtAmount;
-      dto.contract = activeContract ? {
-        id: activeContract.id,
-        contractNumber: activeContract.contractNumber,
-        endDate: activeContract.endDate
+      dto.contract = targetContract ? {
+        id: targetContract.id,
+        contractNumber: targetContract.contractNumber,
+        endDate: targetContract.endDate,
+        status: targetContract.status,
       } : undefined;
       dto.floorId = room.floorId;
       dto.floorName = room.floor?.floorName;
       dto.blockId = room.floor?.blockId;
       dto.blockName = room.floor?.block?.blockName;
+      dto.hierarchyActive = hierarchyActive;
 
       return dto;
     });

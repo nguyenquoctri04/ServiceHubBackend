@@ -11,6 +11,7 @@ export class ProviderContractPatterns {
   public static readonly TRIGGERS_FIND = 'contracts.triggers.find';
   public static readonly FIND_BY_IDS = 'contracts.findByIds';
   public static readonly FIND_ACTIVE_BY_ROOM_IDS = 'contracts.findActiveByRoomIds';
+  public static readonly FIND_OCCUPIED_ROOM_IDS = 'contracts.findOccupiedRoomIds';
   public static readonly HAS_ROOM_REFERENCES = 'contracts.hasRoomReferences';
   public static readonly FIND_DRAFT_BY_REQUEST_NUMBER = 'contracts.findDraftByRequestNumber';
   public static readonly RENEWAL_REQUESTS_FIND = 'contracts.renewalRequests.find';

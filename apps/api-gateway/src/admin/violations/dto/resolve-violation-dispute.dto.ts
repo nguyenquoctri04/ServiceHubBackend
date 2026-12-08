@@ -3,7 +3,18 @@ import { IsBoolean, IsIn, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength
 export class ResolveViolationDisputeDto {
   @IsString()
   @IsIn(["WARNING", "REQUEST_CORRECTION", "FINE", "REFUND", "RESTRICT", "TERMINATE_CONTRACT", "NO_ACTION"])
-  actionType: string;
+  @IsOptional()
+  actionType?: string;
+
+  @IsString()
+  @IsIn(["VIOLATION_CONFIRMED", "NO_VIOLATION"])
+  @IsOptional()
+  finding?: "VIOLATION_CONFIRMED" | "NO_VIOLATION";
+
+  @IsString()
+  @IsIn(["CUSTOMER", "PROVIDER"])
+  @IsOptional()
+  liablePartyType?: "CUSTOMER" | "PROVIDER";
 
   @IsString()
   @MaxLength(4000)

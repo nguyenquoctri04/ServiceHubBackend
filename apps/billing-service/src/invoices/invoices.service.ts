@@ -2,7 +2,7 @@ import { Injectable, Optional, ConflictException, NotFoundException } from '@nes
 import { RpcException } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
 import { InvoiceQueryDto } from '@app/common/dto/billing/invoice-query.dto';
-import { PayInvoiceDto, PaymentMethodDto } from '@app/common/dto/billing/pay-invoice.dto';
+import { PayInvoiceDto } from '@app/common/dto/billing/pay-invoice.dto';
 import { InvoiceStatus, Prisma, type LedgerStatus, type LedgerType } from '@prisma/client-billing';
 import { PaymentsService } from '../payments/payments.service';
 import { OutboxService, InboxService, BillingEventPatterns, EventEnvelope } from '@app/common';
@@ -801,6 +801,7 @@ export class InvoicesService {
   async handleViolationFineImposedEvent(envelope: EventEnvelope<{
     violationCaseId: string;
     contractId?: string;
+    purpose?: string;
     providerId: string;
     customerId: string;
     fineAmount?: number;
@@ -818,17 +819,17 @@ export class InvoicesService {
 
     try {
       const { violationCaseId, contractId, providerId, customerId, fineAmount, reason } = envelope.payload || {};
-      const amount = Number(fineAmount) > 0 ? Number(fineAmount) : 200000;
+      const amount = Number(fineAmount);
+      if (!violationCaseId || !providerId || !customerId || !Number.isFinite(amount) || amount <= 0) {
+        throw new Error('Dữ liệu lập hóa đơn phạt vi phạm không hợp lệ.');
+      }
 
       await this.prisma.$transaction(async (tx) => {
-        const caseRef = (violationCaseId || '').slice(0, 8).toUpperCase();
-        // Kiểm tra xem đã có hóa đơn phạt cho vi phạm này chưa (idempotent nghiệp vụ)
-        const existingFine = await tx.invoice.findFirst({
-          where: { invoiceNumber: { contains: `FINE-${caseRef}` } },
-        });
+        // Mỗi vụ việc chỉ có tối đa một hóa đơn phạt, an toàn khi event được phát lại.
+        const existingFine = await tx.invoice.findFirst({ where: { violationCaseId, purpose: 'VIOLATION_FINE' } });
         if (existingFine) return;
 
-        const invoiceNumber = `INV-FINE-${caseRef}-${Math.floor(1000 + Math.random() * 9000)}`;
+        const invoiceNumber = `INV-FINE-${violationCaseId.replace(/-/g, '').toUpperCase()}`;
         const now = new Date();
 
         const invoice = await tx.invoice.create({
@@ -837,8 +838,10 @@ export class InvoicesService {
             providerId,
             customerId,
             contractId: contractId || null,
+            violationCaseId,
             total: amount,
             status: 'UNPAID',
+            purpose: 'VIOLATION_FINE',
             revision: 1,
             createdAt: now,
             updatedAt: now,
@@ -931,7 +934,7 @@ export class InvoicesService {
       } else if (inv.status === 'OVERDUE') {
         overdueCount++;
         totalOverdueAmount += amount;
-      } else if (inv.status === 'UNPAID' || inv.status === 'PENDING') {
+      } else if (inv.status === 'UNPAID') {
         unpaidCount++;
         totalUnpaidAmount += amount;
       }
@@ -955,11 +958,127 @@ export class InvoicesService {
     };
   }
 
+  async handleViolationRefundRequestedEvent(envelope: EventEnvelope<{
+    violationCaseId: string;
+    contractId: string;
+    invoiceId: string;
+    customerId: string;
+    amount: number;
+    reason: string;
+  }>) {
+    const consumerName = 'billing-violation-refund-consumer';
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId: envelope.id,
+      eventType: envelope.eventType,
+      producer: envelope.source,
+      orderingKey: envelope.orderingKey,
+    });
+    if (!claimed) return;
+
+    try {
+      const payload = envelope.payload;
+      const amount = Number(payload?.amount);
+      if (!payload?.violationCaseId || !payload?.invoiceId || !Number.isFinite(amount) || amount <= 0) {
+        throw new Error('Dữ liệu yêu cầu hoàn tiền tranh chấp không hợp lệ.');
+      }
+      await this.prisma.$transaction(async (tx) => {
+        const invoice = await tx.invoice.findFirst({
+          where: {
+            id: payload.invoiceId,
+            contractId: payload.contractId,
+            customerId: payload.customerId,
+            status: 'PAID',
+          },
+          include: { ledgerEntries: { where: { type: 'REFUND', status: { in: ['PENDING', 'PROCESSING', 'UNKNOWN', 'SUCCEEDED'] } } } },
+        });
+        if (!invoice) throw new Error('Không tìm thấy hóa đơn đã thanh toán phù hợp để hoàn tiền.');
+        const alreadyRefunded = invoice.ledgerEntries.reduce((sum, entry) => sum + Number(entry.amount), 0);
+        if (amount > Number(invoice.total) - alreadyRefunded) {
+          throw new Error('Số tiền hoàn vượt quá số tiền còn có thể hoàn của hóa đơn.');
+        }
+
+        const referenceId = `DISPUTE-REFUND-${payload.violationCaseId}`;
+        const existing = await tx.ledger.findUnique({ where: { referenceId } });
+        if (existing) return;
+        const now = new Date();
+        await tx.ledger.create({
+          data: {
+            providerId: invoice.providerId,
+            invoiceId: invoice.id,
+            customerId: payload.customerId,
+            violationCaseId: payload.violationCaseId,
+            type: 'REFUND',
+            status: 'PENDING',
+            amount,
+            currency: 'VND',
+            referenceId,
+            idempotencyKey: referenceId,
+            errorMessage: payload.reason,
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+        await this.outboxService.publishLocal(tx, {
+          aggregateType: 'Invoice',
+          aggregateId: invoice.id,
+          aggregateRevision: invoice.revision,
+          eventType: BillingEventPatterns.REFUND_REQUESTED,
+          payload: {
+            invoiceId: invoice.id,
+            invoiceNumber: invoice.invoiceNumber,
+            contractId: invoice.contractId,
+            customerId: invoice.customerId,
+            providerId: invoice.providerId,
+            violationCaseId: payload.violationCaseId,
+            amount,
+            reason: payload.reason,
+            status: 'REFUND_PENDING',
+            actionRequired: 'PROCESS_REFUND',
+            refundRequestedAt: now.toISOString(),
+          },
+        });
+      });
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+    } catch (error) {
+      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
+      throw error;
+    }
+  }
+
   // ─── Admin: danh sách hóa đơn toàn sàn (Read-only) ───────────────────────
+  async validateDisputeRefund(input: {
+    violationCaseId: string;
+    contractId: string;
+    invoiceId: string;
+    customerId: string;
+    amount: number;
+  }) {
+    const amount = Number(input.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new RpcException({ statusCode: 400, message: 'Số tiền hoàn không hợp lệ.' });
+    }
+    const invoice = await this.prisma.invoice.findFirst({
+      where: { id: input.invoiceId, contractId: input.contractId, customerId: input.customerId, status: 'PAID' },
+      include: { ledgerEntries: { where: { type: 'REFUND', status: { in: ['PENDING', 'PROCESSING', 'UNKNOWN', 'SUCCEEDED'] } } } },
+    });
+    if (!invoice) throw new RpcException({ statusCode: 404, message: 'Chỉ có thể hoàn tiền từ hóa đơn đã thanh toán thuộc hợp đồng này.' });
+    const existing = await this.prisma.ledger.findUnique({ where: { referenceId: `DISPUTE-REFUND-${input.violationCaseId}` } });
+    if (existing) return { valid: true, existing: true, amount: Number(existing.amount) };
+    const alreadyRefunded = invoice.ledgerEntries.reduce((sum, entry) => sum + Number(entry.amount), 0);
+    const refundableAmount = Number(invoice.total) - alreadyRefunded;
+    if (amount > refundableAmount) {
+      throw new RpcException({ statusCode: 400, message: `Số tiền hoàn vượt quá số dư có thể hoàn (${refundableAmount}).` });
+    }
+    return { valid: true, existing: false, refundableAmount };
+  }
+
   async adminFindInvoices(query: {
     status?: string;
     providerId?: string;
     customerId?: string;
+    contractId?: string;
+    purpose?: string;
     from?: string;
     to?: string;
     page?: number;
@@ -976,6 +1095,12 @@ export class InvoicesService {
     if (query.customerId) {
       where.customerId = query.customerId;
     }
+    if (query.contractId) {
+      where.contractId = query.contractId;
+    }
+    if (query.purpose) {
+      where.purpose = query.purpose as any;
+    }
     if (query.from || query.to) {
       where.createdAt = {};
       if (query.from) (where.createdAt as any).gte = new Date(query.from);
@@ -991,7 +1116,14 @@ export class InvoicesService {
       this.prisma.invoice.findMany({
         where, skip, take: limit,
         orderBy: { createdAt: 'desc' },
-        include: { items: true },
+        include: {
+          items: true,
+          ledgerEntries: {
+            where: { type: 'REFUND' },
+            select: { id: true, amount: true, status: true, referenceId: true, violationCaseId: true, createdAt: true },
+            orderBy: { createdAt: 'desc' },
+          },
+        },
       }),
     ]);
 
@@ -1086,4 +1218,27 @@ export class InvoicesService {
     };
   }
 
+  async adminGetRecurringInvoiceRuns(query: { page?: number; limit?: number } = {}) {
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+    const [total, data] = await Promise.all([
+      this.prisma.recurringInvoiceRun.count(),
+      this.prisma.recurringInvoiceRun.findMany({
+        orderBy: { startedAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
+
+    return {
+      enabled: process.env.RECURRING_INVOICE_CRON_ENABLED !== 'false',
+      cronExpression: '0 15 2 * * *',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      data,
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
+  }
 }

@@ -20,6 +20,7 @@ describe('InvoicesService', () => {
       },
       ledger: {
         findFirst: jest.fn().mockResolvedValue(null),
+        findUnique: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue({ id: 'ledger-refund-1' }),
       },
       settlementPlan: {
@@ -311,12 +312,61 @@ describe('InvoicesService', () => {
         data: expect.objectContaining({
           total: 500000,
           status: 'UNPAID',
+          purpose: 'VIOLATION_FINE',
+          violationCaseId: 'viol-case-12345678',
         }),
       }));
       expect(outboxService.publishLocal).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
         eventType: 'billing.fine_invoice_created.v1',
       }));
       expect(inboxService.markProcessed).toHaveBeenCalledWith(expect.anything(), 'billing-violation-fine-consumer', 'evt-fine-1');
+    });
+  });
+
+  describe('handleViolationRefundRequestedEvent', () => {
+    it('records an idempotent pending refund ledger for a paid contract invoice', async () => {
+      const { service, inboxService, outboxService, tx } = makeService();
+      tx.invoice.findFirst.mockResolvedValueOnce({
+        id: 'paid-invoice-1', invoiceNumber: 'INV-1', contractId: 'contract-1',
+        customerId: 'customer-1', providerId: 'provider-1', total: 500000,
+        revision: 1, ledgerEntries: [], status: 'PAID',
+      });
+      const envelope: any = {
+        id: 'evt-refund-1', eventType: 'violation.refund_requested.v1',
+        source: 'contract-service', orderingKey: 'contract-1',
+        payload: {
+          violationCaseId: 'case-1', contractId: 'contract-1', invoiceId: 'paid-invoice-1',
+          customerId: 'customer-1', amount: 125000, reason: 'Hoàn khoản thu sai.',
+        },
+      };
+
+      await service.handleViolationRefundRequestedEvent(envelope);
+
+      expect(tx.ledger.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({
+          invoiceId: 'paid-invoice-1', type: 'REFUND', status: 'PENDING', amount: 125000,
+          violationCaseId: 'case-1', referenceId: 'DISPUTE-REFUND-case-1',
+        }),
+      }));
+      expect(outboxService.publishLocal).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        eventType: 'billing.refund_requested.v1',
+        payload: expect.objectContaining({ amount: 125000, status: 'REFUND_PENDING' }),
+      }));
+      expect(inboxService.markProcessed).toHaveBeenCalledWith(expect.anything(), 'billing-violation-refund-consumer', 'evt-refund-1');
+    });
+
+    it('rejects a refund greater than the remaining invoice balance', async () => {
+      const { service, tx, inboxService } = makeService();
+      tx.invoice.findFirst.mockResolvedValueOnce({
+        id: 'paid-invoice-1', contractId: 'contract-1', customerId: 'customer-1',
+        providerId: 'provider-1', total: 500000, ledgerEntries: [{ amount: 450000 }], status: 'PAID',
+      });
+      await expect(service.handleViolationRefundRequestedEvent({
+        id: 'evt-refund-over', eventType: 'violation.refund_requested.v1', source: 'contract-service',
+        payload: { violationCaseId: 'case-2', contractId: 'contract-1', invoiceId: 'paid-invoice-1', customerId: 'customer-1', amount: 100000, reason: 'Test' },
+      } as any)).rejects.toThrow('Số tiền hoàn vượt quá');
+      expect(tx.ledger.create).not.toHaveBeenCalled();
+      expect(inboxService.markFailed).toHaveBeenCalledWith(expect.anything(), 'billing-violation-refund-consumer', 'evt-refund-over');
     });
   });
 });

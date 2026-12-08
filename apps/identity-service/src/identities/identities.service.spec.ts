@@ -21,10 +21,11 @@ describe('IdentitiesService — admin user management', () => {
         update: jest.fn(),
       },
     };
-    service = new IdentitiesService(prisma as any, {
-      emit: jest.fn(),
-      send: jest.fn(),
-    } as any);
+    service = new IdentitiesService(
+      prisma as any,
+      { emit: jest.fn() } as any,
+      { send: jest.fn().mockResolvedValue({}) } as any,
+    );
   });
 
   describe('adminFindAll — filter assembly', () => {

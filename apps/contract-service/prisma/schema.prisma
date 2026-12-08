@@ -31,7 +31,7 @@ model Contract {
   settlementStatus      ContractSettlementStatus @default(NONE) @map("settlement_status")
   billingPeriods        BillingPeriod[]
   renewedFromContract   Contract?                @relation("ContractRenewalChain", fields: [renewedFromContractId], references: [id], onDelete: Restrict)
-  renewedToContracts    Contract[]                @relation("ContractRenewalChain")
+  renewedToContracts    Contract[]               @relation("ContractRenewalChain")
   files                 ContractFile[]
   renewalRequests       ContractRenewalRequest[]
   renewalResult         ContractRenewalRequest?  @relation("RenewalResultContract")
@@ -206,6 +206,8 @@ model ViolationAction {
   createdAt       DateTime            @map("created_at")
   invoiceId       String?             @map("invoice_id") @db.Uuid
   ratePercent     Decimal?            @map("rate_percent") @db.Decimal(7, 4)
+  /// Vai trò/tài khoản bị áp dụng hành động; lưu để đối chiếu đúng người chịu trách nhiệm trong hợp đồng.
+  liablePartyType ViolationTargetType? @map("liable_party_type")
   restrictions    Restriction[]
   violationCase   ViolationCase       @relation(fields: [violationCaseId], references: [id])
 
@@ -247,6 +249,10 @@ model ViolationAppeal {
   status          AppealStatus
   reviewedAt      DateTime?     @map("reviewed_at")
   resolutionNote  String?       @map("resolution_note")
+  /// Kết luận sau khi admin xem xét cuộc tranh chấp; tách khỏi bước áp dụng chế tài.
+  finding         ViolationFinding?
+  /// Vai trò chịu trách nhiệm theo kết luận; CUSTOMER/PROVIDER, còn null khi không có vi phạm.
+  liablePartyType ViolationTargetType? @map("liable_party_type")
   createdAt       DateTime      @map("created_at")
   updatedAt       DateTime      @map("updated_at")
   violationCase   ViolationCase @relation(fields: [violationCaseId], references: [id])
@@ -585,6 +591,14 @@ enum AppealStatus {
   APPROVED
   REJECTED
   CANCELLED
+}
+
+/// Kết luận sự thật của tranh chấp, độc lập với hành động xử lý vi phạm của admin.
+enum ViolationFinding {
+  /// Có đủ căn cứ xác nhận hồ sơ vi phạm.
+  VIOLATION_CONFIRMED
+  /// Không đủ căn cứ xác nhận vi phạm.
+  NO_VIOLATION
 }
 
 enum TriggerClass {

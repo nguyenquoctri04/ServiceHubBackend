@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, NotFoundException, OnModuleInit } from "@nestjs/common";
+import { BadRequestException, Inject, Injectable, Logger, NotFoundException, OnModuleInit } from "@nestjs/common";
 import { ClientProxy } from "@nestjs/microservices";
 import {
   IdentityNotificationPatterns,
@@ -78,37 +78,195 @@ export class NotificationsService implements OnModuleInit {
     adminId?: string,
   ) {
     this.logger.log(`[Service] createAdminNotification dto=${JSON.stringify(dto)} adminId=${adminId}`);
-    let recipientIds: string[] = [];
-    try {
-      const recipients = await this.resolveRecipients({
-        targetType: dto.targetType,
-        targetRole: dto.targetRole,
-        recipientIds: dto.recipientIds,
-      });
-      recipientIds = recipients.map((recipient) => recipient.id);
-    } catch (err) {
-      console.error("Failed to resolve recipients via identity-service RPC:", err);
-    }
+    if (!adminId) throw new BadRequestException("Không xác định được tài khoản admin gửi thông báo.");
 
-    if (recipientIds.length === 0 && adminId) {
-      recipientIds = [adminId];
-    }
+    const title = dto.title?.trim();
+    const content = dto.content?.trim();
+    if (!title || !content) throw new BadRequestException("Tiêu đề và nội dung thông báo không được để trống.");
 
+    // Resolve the audience before creating anything. A failed identity lookup must not
+    // silently turn a broadcast into a notification to the admin or a fake user.
+    const recipients = await this.resolveRecipients({
+      targetType: dto.targetType,
+      targetRole: dto.targetRole,
+      recipientIds: dto.recipientIds,
+    });
+    const recipientIds = [...new Set(recipients.map((recipient) => recipient.id).filter(Boolean))];
     if (recipientIds.length === 0) {
-      recipientIds = [adminId || "30000000-0000-0000-0000-000000000001"];
+      throw new BadRequestException("Không tìm thấy người nhận phù hợp với đối tượng đã chọn.");
     }
 
-    return this.createForRecipients(
-      recipientIds,
-      {
+    const now = new Date();
+    const payload = this.toJson({
+      ...(dto.payload || {}),
+      ...(dto.targetRole ? { targetRole: dto.targetRole } : {}),
+    });
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      const broadcast = await tx.adminBroadcast.create({
+        data: {
+          createdBy: adminId,
+          targetType: dto.targetType as NotificationTargetType,
+          targetRole: dto.targetRole || null,
+          title,
+          content,
+          payload,
+          channel: NotificationChannel.IN_APP,
+          sendAt: now,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+
+      await tx.adminBroadcastRecipient.createMany({
+        data: recipientIds.map((userId) => ({
+          broadcastId: broadcast.id,
+          userId,
+          status: NotificationStatus.SENT,
+          deliveredAt: now,
+          createdAt: now,
+          updatedAt: now,
+        })),
+      });
+
+      const recipientRows = await tx.adminBroadcastRecipient.findMany({
+        where: { broadcastId: broadcast.id },
+      });
+      return { broadcast, recipientRows };
+    });
+
+    const recipientItems = new Map(created.recipientRows.map((row) => [row.userId, row]));
+    for (const userId of recipientIds) {
+      const recipient = recipientItems.get(userId);
+      if (!recipient) continue;
+      this.gateway.emitNewNotification(userId, {
+        id: recipient.id,
+        userId,
         kind: NotificationKind.BROADCAST,
-        targetType: dto.targetType as NotificationTargetType,
-        createdBy: adminId,
-        title: dto.title,
-        content: dto.content,
-        payload: this.toJson(dto.payload),
+        targetType: created.broadcast.targetType,
+        createdBy: created.broadcast.createdBy,
+        payload: created.broadcast.payload,
+        title: created.broadcast.title,
+        content: created.broadcast.content,
+        channel: created.broadcast.channel,
+        status: recipient.status,
+        sendAt: created.broadcast.sendAt,
+        deliveredAt: recipient.deliveredAt,
+        readAt: recipient.readAt,
+        createdAt: recipient.createdAt,
+        updatedAt: recipient.updatedAt,
+        source: "ADMIN_BROADCAST",
+      });
+      this.gateway.emitUnreadCount(userId, await this.unreadCount(userId));
+    }
+
+    return {
+      ...created.broadcast,
+      kind: NotificationKind.BROADCAST,
+      status: NotificationStatus.SENT,
+      recipientCount: recipientIds.length,
+    };
+  }
+
+  async listAdminBroadcasts(dto: ListNotificationsDto) {
+    const page = dto.page || 1;
+    const limit = dto.limit || 20;
+    const skip = (page - 1) * limit;
+    const take = skip + limit;
+    const [broadcasts, total, legacyRows] = await this.prisma.$transaction([
+      this.prisma.adminBroadcast.findMany({
+        orderBy: [{ sendAt: "desc" }, { id: "desc" }],
+        take,
+        include: { _count: { select: { recipients: true } } },
+      }),
+      this.prisma.adminBroadcast.count(),
+      this.prisma.notification.findMany({
+        where: { kind: NotificationKind.BROADCAST },
+        orderBy: [{ sendAt: "desc" }, { id: "desc" }],
+        select: {
+          id: true,
+          targetType: true,
+          createdBy: true,
+          payload: true,
+          title: true,
+          content: true,
+          channel: true,
+          status: true,
+          sendAt: true,
+          createdAt: true,
+          updatedAt: true,
+          readAt: true,
+        },
+      }),
+    ]);
+
+    const ids = broadcasts.map((broadcast) => broadcast.id);
+    const readCounts = ids.length
+      ? await this.prisma.adminBroadcastRecipient.groupBy({
+          by: ["broadcastId"],
+          where: { broadcastId: { in: ids }, status: NotificationStatus.READ },
+          _count: { _all: true },
+        })
+      : [];
+    const readCountByBroadcast = new Map(readCounts.map((row) => [row.broadcastId, row._count._all]));
+
+    const currentItems = broadcasts.map((broadcast) => ({
+        ...broadcast,
+        id: broadcast.id,
+        kind: NotificationKind.BROADCAST,
+        status: NotificationStatus.SENT,
+        source: "ADMIN_BROADCAST",
+        recipientCount: broadcast._count.recipients,
+        readCount: readCountByBroadcast.get(broadcast.id) || 0,
+        payload: broadcast.payload,
+      }));
+
+    // Keep previously sent admin broadcasts visible in the admin history.
+    // Old versions stored identical message content once per recipient, so group
+    // those rows into one logical entry while preserving recipient/read totals.
+    const legacyGroups = new Map<string, typeof legacyRows>();
+    for (const row of legacyRows) {
+      const key = JSON.stringify([
+        row.createdBy || "",
+        row.title || "",
+        row.content || "",
+        row.targetType || "",
+        row.sendAt.toISOString(),
+        row.payload ?? null,
+      ]);
+      const group = legacyGroups.get(key) || [];
+      group.push(row);
+      legacyGroups.set(key, group);
+    }
+    const legacyItems = [...legacyGroups.values()].map((rows) => {
+      const first = rows[0];
+      return {
+        ...first,
+        userId: null,
+        kind: NotificationKind.BROADCAST,
+        source: "NOTIFICATION" as const,
+        recipientCount: rows.length,
+        readCount: rows.filter((row) => row.status === NotificationStatus.READ).length,
+      };
+    });
+    const allItems = [...currentItems, ...legacyItems]
+      .sort((a, b) => {
+        const timeDifference = new Date(b.sendAt).getTime() - new Date(a.sendAt).getTime();
+        return timeDifference || b.id.localeCompare(a.id);
+      })
+      .slice(skip, skip + limit);
+    const combinedTotal = total + legacyItems.length;
+
+    return {
+      items: allItems,
+      meta: {
+        page,
+        limit,
+        total: combinedTotal,
+        totalPages: Math.ceil(combinedTotal / limit),
+        unreadCount: 0,
       },
-    );
+    };
   }
 
   async createEventNotification(dto: CreateEventNotificationDto) {
@@ -140,15 +298,16 @@ export class NotificationsService implements OnModuleInit {
   async listForUser(dto: ListNotificationsDto) {
     const page = dto.page || 1;
     const limit = dto.limit || 20;
+    const offset = (page - 1) * limit;
+    const take = offset + limit;
+    const userId = dto.userId || "00000000-0000-0000-0000-000000000000";
 
     // Mỗi người nhận có một bản ghi riêng: USER/ROLE/ALL đã được mở rộng thành recipientIds lúc tạo.
     // Vì vậy luôn lọc userId cho người dùng thường; bỏ lọc sẽ làm lộ bản ghi của người nhận khác.
     // adminView=true (admin xem toàn hệ thống) mới được bỏ lọc userId.
     const where: Prisma.NotificationWhereInput = dto.adminView
       ? {}
-      : dto.userId
-        ? { userId: dto.userId, channel: NotificationChannel.IN_APP }
-        : { userId: '00000000-0000-0000-0000-000000000000' }; // UUID hợp lệ nhưng không tồn tại → trả rỗng
+      : { userId, channel: NotificationChannel.IN_APP };
 
     if (!dto.adminView) {
       Object.assign(where, dto.unreadOnly ? { status: { not: NotificationStatus.READ } } : {});
@@ -156,18 +315,37 @@ export class NotificationsService implements OnModuleInit {
       Object.assign(where, { status: { not: NotificationStatus.READ } });
     }
 
-    const [items, total, unreadCount] = await this.prisma.$transaction([
+    const [items, total, broadcastRecipients, broadcastTotal, unreadCount] = await Promise.all([
       this.prisma.notification.findMany({
         where,
         include: {
           template: true,
         },
-        orderBy: { sendAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
+        orderBy: [{ sendAt: "desc" }, { id: "desc" }],
+        skip: dto.adminView ? offset : 0,
+        take: dto.adminView ? limit : take,
       }),
       this.prisma.notification.count({ where }),
-      this.getUnreadCountQuery(dto.userId),
+      dto.adminView
+        ? Promise.resolve([])
+        : this.prisma.adminBroadcastRecipient.findMany({
+            where: {
+              userId,
+              ...(dto.unreadOnly ? { status: { not: NotificationStatus.READ } } : {}),
+            },
+            include: { broadcast: true },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            take,
+          }),
+      dto.adminView
+        ? Promise.resolve(0)
+        : this.prisma.adminBroadcastRecipient.count({
+            where: {
+              userId,
+              ...(dto.unreadOnly ? { status: { not: NotificationStatus.READ } } : {}),
+            },
+          }),
+      this.unreadCount(userId),
     ]);
 
     const senderNames = await this.getSenderNameMap(items);
@@ -221,19 +399,65 @@ export class NotificationsService implements OnModuleInit {
       };
     });
 
+    const mappedBroadcasts = broadcastRecipients.map(({ broadcast, ...recipient }) => ({
+      id: recipient.id,
+      userId: recipient.userId,
+      templateId: null,
+      kind: NotificationKind.BROADCAST,
+      eventType: null,
+      targetType: broadcast.targetType,
+      actorId: null,
+      createdBy: broadcast.createdBy,
+      entityType: null,
+      entityId: null,
+      payload: broadcast.payload,
+      title: broadcast.title,
+      content: broadcast.content,
+      channel: broadcast.channel,
+      status: recipient.status,
+      sendAt: broadcast.sendAt,
+      deliveredAt: recipient.deliveredAt,
+      readAt: recipient.readAt,
+      createdAt: recipient.createdAt,
+      updatedAt: recipient.updatedAt,
+      source: "ADMIN_BROADCAST" as const,
+    }));
+
+    const mergedItems = [...mappedItems, ...mappedBroadcasts]
+      .sort((a, b) => {
+        const timeDifference = new Date(b.sendAt).getTime() - new Date(a.sendAt).getTime();
+        return timeDifference || b.id.localeCompare(a.id);
+      })
+      .slice(dto.adminView ? 0 : offset, dto.adminView ? limit : take);
+
     return {
-      items: mappedItems,
+      items: mergedItems,
       meta: {
         page,
         limit,
-        total,
-        totalPages: Math.ceil(total / limit),
+        total: total + broadcastTotal,
+        totalPages: Math.ceil((total + broadcastTotal) / limit),
         unreadCount,
       },
     };
   }
 
   async markRead(dto: MarkNotificationReadDto) {
+    if (dto.source === "ADMIN_BROADCAST") {
+      const recipient = await this.prisma.adminBroadcastRecipient.findFirst({
+        where: { id: dto.notificationId, userId: dto.userId },
+      });
+      if (!recipient) throw new NotFoundException("Notification not found");
+
+      const updatedRecipient = await this.prisma.adminBroadcastRecipient.update({
+        where: { id: recipient.id },
+        data: { status: NotificationStatus.READ, readAt: new Date() },
+      });
+      this.gateway.emitRead(dto.userId, updatedRecipient.id);
+      this.gateway.emitUnreadCount(dto.userId, await this.unreadCount(dto.userId));
+      return updatedRecipient;
+    }
+
     const notification = await this.prisma.notification.findFirst({
       where: {
         id: dto.notificationId,
@@ -282,20 +506,65 @@ export class NotificationsService implements OnModuleInit {
       include: { template: true },
     });
 
-    // Dùng cùng một phản hồi cho thông báo không tồn tại và thông báo của người khác.
-    if (!result) {
+    if (result) {
+      if (newlyRead.count > 0) {
+        this.gateway.emitRead(dto.userId, result.id);
+        this.gateway.emitUnreadCount(dto.userId, await this.unreadCount(dto.userId));
+      }
+
+      const senderNames = await this.getSenderNameMap([result]);
+      return {
+        ...result,
+        senderName: this.getSenderName(result.actorId, result.createdBy, senderNames),
+      };
+    }
+
+    const broadcastRecipient = await this.prisma.adminBroadcastRecipient.findFirst({
+      where: { id: dto.notificationId, userId: dto.userId },
+      include: { broadcast: true },
+    });
+    if (!broadcastRecipient) {
+      // Dùng cùng một phản hồi cho thông báo không tồn tại và thông báo của người khác.
       throw new NotFoundException("Notification not found");
     }
 
-    if (newlyRead.count > 0) {
-      this.gateway.emitRead(dto.userId, result.id);
+    let readAt = broadcastRecipient.readAt;
+    let status = broadcastRecipient.status;
+    if (broadcastRecipient.status !== NotificationStatus.READ) {
+      const updatedBroadcast = await this.prisma.adminBroadcastRecipient.update({
+        where: { id: broadcastRecipient.id },
+        data: { status: NotificationStatus.READ, readAt: new Date() },
+      });
+      readAt = updatedBroadcast.readAt;
+      status = updatedBroadcast.status;
+      this.gateway.emitRead(dto.userId, broadcastRecipient.id);
       this.gateway.emitUnreadCount(dto.userId, await this.unreadCount(dto.userId));
     }
 
-    const senderNames = await this.getSenderNameMap([result]);
+    const { broadcast } = broadcastRecipient;
     return {
-      ...result,
-      senderName: this.getSenderName(result.actorId, result.createdBy, senderNames),
+      id: broadcastRecipient.id,
+      userId: broadcastRecipient.userId,
+      templateId: null,
+      kind: NotificationKind.BROADCAST,
+      eventType: null,
+      targetType: broadcast.targetType,
+      actorId: null,
+      createdBy: broadcast.createdBy,
+      entityType: null,
+      entityId: null,
+      payload: broadcast.payload,
+      title: broadcast.title,
+      content: broadcast.content,
+      channel: broadcast.channel,
+      status,
+      sendAt: broadcast.sendAt,
+      deliveredAt: broadcastRecipient.deliveredAt,
+      readAt,
+      createdAt: broadcastRecipient.createdAt,
+      updatedAt: broadcastRecipient.updatedAt,
+      source: "ADMIN_BROADCAST" as const,
+      senderName: "Quản trị viên",
     };
   }
 
@@ -343,41 +612,36 @@ export class NotificationsService implements OnModuleInit {
       status: { not: NotificationStatus.READ },
     };
 
-    const result = await this.prisma.notification.updateMany({
-      where,
-      data: {
-        status: NotificationStatus.READ,
-        readAt: now,
-      },
-    });
+    const [notificationResult, broadcastResult] = await this.prisma.$transaction([
+      this.prisma.notification.updateMany({
+        where,
+        data: { status: NotificationStatus.READ, readAt: now },
+      }),
+      this.prisma.adminBroadcastRecipient.updateMany({
+        where: { userId, status: { not: NotificationStatus.READ } },
+        data: { status: NotificationStatus.READ, readAt: now },
+      }),
+    ]);
 
     const remainingUnread = await this.unreadCount(userId);
     this.gateway.emitUnreadCount(userId, remainingUnread);
 
     return {
-      count: result.count,
-      updated: result.count,
+      count: notificationResult.count + broadcastResult.count,
+      updated: notificationResult.count + broadcastResult.count,
     };
   }
 
   async unreadCount(userId: string) {
-    return this.prisma.notification.count({
-      where: {
-        userId,
-        channel: NotificationChannel.IN_APP,
-        status: { not: NotificationStatus.READ },
-      },
-    });
-  }
-
-  private getUnreadCountQuery(userId?: string) {
-    return this.prisma.notification.count({
-      where: {
-        userId: userId || "00000000-0000-0000-0000-000000000000",
-        channel: NotificationChannel.IN_APP,
-        status: { not: NotificationStatus.READ },
-      },
-    });
+    const [notificationCount, broadcastCount] = await Promise.all([
+      this.prisma.notification.count({
+        where: { userId, channel: NotificationChannel.IN_APP, status: { not: NotificationStatus.READ } },
+      }),
+      this.prisma.adminBroadcastRecipient.count({
+        where: { userId, status: { not: NotificationStatus.READ } },
+      }),
+    ]);
+    return notificationCount + broadcastCount;
   }
 
   private async createForRecipients(

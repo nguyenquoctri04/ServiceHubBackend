@@ -1306,6 +1306,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       const room = contract.roomId ? roomsById.get(contract.roomId) : undefined;
       return {
         ...contract,
+        renewedToContract: (contract as any).renewedToContract ?? (contract as any).renewedToContracts?.[0] ?? null,
         customerName: customer?.fullName || customer?.email || customer?.phone || 'Khách hàng',
         customerPhone: customer?.phone || '',
         customerCccd: customer?.cccd || customer?.documentNumber || '',
@@ -1344,12 +1345,12 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         terms: { include: { term: true } },
         files: { orderBy: { id: 'desc' }, take: 1 },
         renewedFromContract: { select: { id: true, contractNumber: true, status: true, startDate: true, endDate: true } },
-        renewedToContract: { select: { id: true, contractNumber: true, status: true, startDate: true, endDate: true } },
+        renewedToContracts: { take: 1, orderBy: { createdAt: 'desc' }, select: { id: true, contractNumber: true, status: true, startDate: true, endDate: true } },
         renewalRequests: { orderBy: { createdAt: 'desc' }, take: 5 },
       }
     });
 
-    return this.enrichContractsData(contracts);
+    return this.enrichContractsData(contracts as ContractWithRelations[]);
   }
 
   /**
@@ -1501,14 +1502,14 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         terms: { include: { term: true } },
         files: { orderBy: { id: 'desc' }, take: 1 },
         renewedFromContract: { select: { id: true, contractNumber: true, status: true, startDate: true, endDate: true } },
-        renewedToContract: { select: { id: true, contractNumber: true, status: true, startDate: true, endDate: true } },
+        renewedToContracts: { take: 1, orderBy: { createdAt: 'desc' }, select: { id: true, contractNumber: true, status: true, startDate: true, endDate: true } },
         renewalRequests: { orderBy: { createdAt: 'desc' }, take: 10 },
       }
     });
 
     if (!contract) throw new RpcException({ statusCode: 404, message: 'Contract not found' });
 
-    const enriched = (await this.enrichContractsData([contract]))[0] as EnrichedContract & {
+    const enriched = (await this.enrichContractsData([contract as ContractWithRelations]))[0] as EnrichedContract & {
       pendingRenewalRequest?: any;
       invoiceSettlementSummary?: InvoiceSettlementSummary | null;
     };
@@ -1672,6 +1673,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       const customer = identitiesById.get(contract.customerId);
       return {
         ...contract,
+        renewedToContract: (contract as any).renewedToContract ?? (contract as any).renewedToContracts?.[0] ?? null,
         customerName: customer?.fullName || customer?.email || customer?.phone || 'Khách hàng',
         customerPhone: customer?.phone || '',
       };

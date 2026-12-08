@@ -36,6 +36,7 @@ export enum NotificationEventType {
 export class NotificationPatterns {
   // Platform & Admin & User patterns
   public static readonly ADMIN_CREATE = "notifications.admin.create";
+  public static readonly ADMIN_LIST_BROADCASTS = "notifications.admin.list-broadcasts";
   public static readonly EVENT_CREATE = "notifications.event.create";
   public static readonly USER_LIST = "notifications.user.list";
   public static readonly USER_DETAIL = "notifications.user.detail";

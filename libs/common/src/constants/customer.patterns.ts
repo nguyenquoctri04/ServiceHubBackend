@@ -110,6 +110,8 @@ export class CustomerPatterns {
 
     public static readonly GET_USED_SERVICE_DETAIL =
         this.CONTRACTS + "get-used-service-detail";
+    public static readonly GET_DUE_RECURRING_BILLING_PERIODS =
+        this.CONTRACTS + "get-due-recurring-billing-periods";
 
     public static readonly GET_VIOLATION_RULES =
         this.VIOLATIONS + "get-violation-rules";

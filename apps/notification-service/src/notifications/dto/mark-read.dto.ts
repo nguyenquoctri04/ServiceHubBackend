@@ -1,4 +1,4 @@
-import { IsUUID } from "class-validator";
+import { IsIn, IsOptional, IsUUID } from "class-validator";
 
 export class MarkNotificationReadDto {
   @IsUUID("4")
@@ -6,4 +6,8 @@ export class MarkNotificationReadDto {
 
   @IsUUID("4")
   notificationId: string;
+
+  @IsOptional()
+  @IsIn(["NOTIFICATION", "ADMIN_BROADCAST"])
+  source?: string;
 }

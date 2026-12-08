@@ -34,4 +34,6 @@ export class ProviderBillingPatterns {
   public static readonly ADMIN_INVOICES_STATS = 'billing.admin.invoices.stats';
   public static readonly ADMIN_PAID_INVOICES_BY_CONTRACT = 'billing.admin.paidInvoicesByContract';
   public static readonly CONTRACT_INVOICE_SETTLEMENT_STATUS = 'billing.contract.invoiceSettlementStatus';
+  public static readonly ADMIN_RECURRING_INVOICE_RUNS = 'billing.admin.recurringInvoices.runs';
+  public static readonly ADMIN_VALIDATE_DISPUTE_REFUND = 'billing.admin.disputeRefund.validate';
 }

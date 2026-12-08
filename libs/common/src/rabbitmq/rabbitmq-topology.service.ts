@@ -15,6 +15,7 @@ import {
   TriggerEventPatterns,
   ViolationEventPatterns,
 } from '../constants/event.patterns';
+import { NotificationPatterns } from '../constants/notification.patterns';
 
 export const TOPIC_EXCHANGE = 'servicehub.events';
 export const DLX_EXCHANGE = 'servicehub.dlx';
@@ -46,6 +47,7 @@ export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
     ContractEventPatterns.WARRANTY_EXPIRED,
     ContractEventPatterns.CHANGE_ORDER_CANCELLED,
     ViolationEventPatterns.FINE_IMPOSED,
+    ViolationEventPatterns.REFUND_REQUESTED,
     BillingEventPatterns.PENALTY_IMPOSED,
     BillingEventPatterns.B2C_COMPENSATION_PROPOSED,
     BillingEventPatterns.ESCROW_RELEASE_REQUESTED,
@@ -111,6 +113,10 @@ export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
     ComplianceEventPatterns.PII_PURGED,
     SecurityEventPatterns.INTEGRITY_TAMPER_DETECTED,
     ViolationEventPatterns.CASE_RESOLVED,
+    // Session security — đăng nhập từ nơi khác
+    NotificationPatterns.SESSION_DISPLACED,
+    // In-app notification trực tiếp từ các service (khóa tài khoản, mở khóa...)
+    NotificationPatterns.CREATE_IN_APP,
   ],
 
   // identity_queue nhận khóa tuân thủ và lệnh ẩn danh/xóa PII sau retention

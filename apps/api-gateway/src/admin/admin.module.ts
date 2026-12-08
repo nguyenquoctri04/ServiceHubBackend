@@ -12,4 +12,4 @@ import { AdminServiceReportsModule } from './service-reports/admin-service-repor
 @Module({
   imports: [AdminAuditModule, AdminBillingModule, AdminViolationsModule, AdminProvidersModule, AdminUsersModule, AdminDashboardModule, AdminContractsModule, AdminViolationAppealsModule, AdminServiceReportsModule],
 })
-export class AdminModule {}
+export class AdminModule { }

@@ -247,6 +247,77 @@ export class ConversationsService {
         return conversation;
     }
 
+    /**
+     * Read-only internal RPC for AI Dispute Pre-Adjudication worker in contract-service.
+     * Does NOT check ConversationMember (so any Admin / background worker can read)
+     * and does NOT mutate ConversationMember.lastReadAt.
+     */
+    async getDisputeMessagesInternal(data: {
+        violationCaseId: string;
+        beforeTimestamp?: string;
+        limit?: number;
+    }) {
+        if (!data?.violationCaseId) {
+            return { conversationId: null, messages: [] };
+        }
+
+        const conversation = await this.prisma.conversation.findUnique({
+            where: { violationCaseId: data.violationCaseId },
+            select: {
+                id: true,
+                type: true,
+                status: true,
+                members: { select: { userId: true, role: true } },
+            },
+        });
+
+        if (!conversation || conversation.type !== ConversationType.DISPUTE) {
+            return { conversationId: null, messages: [] };
+        }
+
+        const limit = Math.max(1, Math.min(Number(data.limit ?? 30), 30));
+        const beforeDate = data.beforeTimestamp ? new Date(data.beforeTimestamp) : null;
+        const validBeforeDate =
+            beforeDate && !Number.isNaN(beforeDate.getTime()) ? beforeDate : null;
+
+        const rows = await this.prisma.chatMessage.findMany({
+            where: {
+                conversationId: conversation.id,
+                ...(validBeforeDate ? { createdAt: { lt: validBeforeDate } } : {}),
+            },
+            include: { attachments: true },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            take: limit,
+        });
+
+        const memberRoleMap = new Map(
+            conversation.members.map((m) => [m.userId, m.role]),
+        );
+
+        const messages = rows.reverse().map((msg) => ({
+            id: msg.id,
+            conversationId: msg.conversationId,
+            senderId: msg.senderId,
+            senderRole: memberRoleMap.get(msg.senderId) ?? null,
+            body: msg.body,
+            isSystem: msg.isSystem,
+            createdAt: msg.createdAt,
+            attachments: (msg.attachments ?? []).map((att) => ({
+                id: att.id,
+                type: att.type,
+                url: att.url,
+                createdAt: att.createdAt,
+            })),
+        }));
+
+        return {
+            conversationId: conversation.id,
+            status: conversation.status,
+            members: conversation.members,
+            messages,
+        };
+    }
+
     async getMessages(data: {
         conversationId: string;
         userId: string;

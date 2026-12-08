@@ -83,6 +83,13 @@ export class InvoicesController {
     return this.service.remindInvoice(payload.providerId, payload.invoiceId);
   }
 
+  @MessagePattern({ cmd: ProviderBillingPatterns.CONTRACT_BILLING_SUMMARY })
+  async getContractBillingSummary(
+    @Payload() payload: { contractId: string; providerId?: string },
+  ) {
+    return this.service.getContractBillingSummary(payload.contractId, payload.providerId);
+  }
+
   // ── Saga Event Consumers ───────────────────────────────────────────────────
 
   @EventPattern(ContractEventPatterns.CANCELLED)
@@ -98,6 +105,11 @@ export class InvoicesController {
   @EventPattern(ViolationEventPatterns.FINE_IMPOSED)
   async handleViolationFineImposed(@Payload() envelope: EventEnvelope<any>) {
     await this.service.handleViolationFineImposedEvent(envelope);
+  }
+
+  @EventPattern(ViolationEventPatterns.REFUND_REQUESTED)
+  async handleViolationRefundRequested(@Payload() envelope: EventEnvelope<any>) {
+    await this.service.handleViolationRefundRequestedEvent(envelope);
   }
 
   @EventPattern(BillingEventPatterns.PENALTY_IMPOSED)
@@ -146,6 +158,8 @@ export class InvoicesController {
       status?: string;
       providerId?: string;
       customerId?: string;
+      contractId?: string;
+      purpose?: string;
       from?: string;
       to?: string;
       page?: number;
@@ -168,5 +182,21 @@ export class InvoicesController {
   @MessagePattern({ cmd: ProviderBillingPatterns.CONTRACT_INVOICE_SETTLEMENT_STATUS })
   async getContractInvoiceSettlementStatus(@Payload() payload: { contractId: string }) {
     return this.service.getContractInvoiceSettlementStatus(payload.contractId);
+  }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.ADMIN_RECURRING_INVOICE_RUNS })
+  async adminGetRecurringInvoiceRuns(@Payload() payload: { page?: number; limit?: number }) {
+    return this.service.adminGetRecurringInvoiceRuns(payload);
+  }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.ADMIN_VALIDATE_DISPUTE_REFUND })
+  async validateDisputeRefund(@Payload() payload: {
+    violationCaseId: string;
+    contractId: string;
+    invoiceId: string;
+    customerId: string;
+    amount: number;
+  }) {
+    return this.service.validateDisputeRefund(payload);
   }
 }

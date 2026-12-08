@@ -95,6 +95,10 @@ export class ViolationsController {
       violationCaseId: string;
       action: 'FINE' | 'RESTRICT' | 'DISMISS';
       reason: string;
+      amount?: number;
+      restrictionScope?: 'PLATFORM' | 'PROVIDER' | 'SERVICE';
+      restrictionDays?: number;
+      liablePartyType?: 'CUSTOMER' | 'PROVIDER';
       adminUserId: string;
     },
   ) {

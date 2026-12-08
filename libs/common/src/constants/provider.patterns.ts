@@ -5,8 +5,6 @@ export class ProviderContractPatterns {
   public static readonly SIGNING_FILE_FIND = 'contracts.signingFile.find';
   public static readonly REVOKE = 'contracts.revoke';
   public static readonly CANCEL = 'contracts.cancel';
-  public static readonly RENEWAL_REQUEST_REVIEW = 'contracts.renewalRequest.review';
-  public static readonly RENEWAL_REQUEST_LIST = 'contracts.renewalRequest.list';
   public static readonly FIND = 'contracts.find';
   public static readonly SEARCH = 'contracts.search';
   public static readonly FIND_ONE = 'contracts.findOne';
@@ -15,6 +13,10 @@ export class ProviderContractPatterns {
   public static readonly FIND_ACTIVE_BY_ROOM_IDS = 'contracts.findActiveByRoomIds';
   public static readonly HAS_ROOM_REFERENCES = 'contracts.hasRoomReferences';
   public static readonly FIND_DRAFT_BY_REQUEST_NUMBER = 'contracts.findDraftByRequestNumber';
+  public static readonly RENEWAL_REQUESTS_FIND = 'contracts.renewalRequests.find';
+  public static readonly RENEWAL_REQUEST_APPROVE = 'contracts.renewalRequests.approve';
+  public static readonly RENEWAL_REQUEST_REJECT = 'contracts.renewalRequests.reject';
+  public static readonly RENEW_CREATE_DRAFT = 'contracts.renew.createDraft';
   public static readonly TEMPLATES_FIND = 'contracts.templates.find';
   public static readonly TEMPLATES_FIND_ONE = 'contracts.templates.findOne';
   public static readonly TERMS_FIND = 'contracts.terms.find';

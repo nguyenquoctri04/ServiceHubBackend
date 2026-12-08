@@ -43,3 +43,6 @@ export * from "./rabbitmq/rabbitmq-topology.service";
 export * from "./rabbitmq/rabbitmq-event-bus.service";
 export * from "./rabbitmq/shared-client-rmq";
 export * from "./utils/rabbitmq.config";
+export * from "./ai/entity-vault.util";
+export * from "./ai/gemini-shared-client.service";
+export * from "./constants/ai-dispute.patterns";

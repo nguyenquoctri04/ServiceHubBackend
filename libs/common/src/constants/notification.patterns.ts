@@ -36,6 +36,7 @@ export enum NotificationEventType {
 export class NotificationPatterns {
   // Platform & Admin & User patterns
   public static readonly ADMIN_CREATE = "notifications.admin.create";
+  public static readonly ADMIN_LIST_BROADCASTS = "notifications.admin.list-broadcasts";
   public static readonly EVENT_CREATE = "notifications.event.create";
   public static readonly USER_LIST = "notifications.user.list";
   public static readonly USER_DETAIL = "notifications.user.detail";
@@ -81,6 +82,10 @@ export class NotificationPatterns {
     "notifications.conversations.unread-count";
   public static readonly DELETE_CONVERSATION =
     "notifications.conversations.delete";
+  public static readonly GET_DISPUTE_MESSAGES_INTERNAL =
+    "notifications.conversations.get-dispute-messages-internal";
+  public static readonly EMIT_DISPUTE_DOSSIER_READY =
+    "notifications.emitDisputeDossierReady";
 }
 
 export class IdentityNotificationPatterns {

@@ -27,10 +27,13 @@ export class ProviderBillingPatterns {
   public static readonly REVENUE_SUMMARY = 'billing.revenue.summary';
   public static readonly REVENUE_TRANSACTIONS = 'billing.revenue.transactions';
   public static readonly METERS_DASHBOARD_STATS = 'billing.meters.dashboardStats';
+  public static readonly CONTRACT_BILLING_SUMMARY = 'billing.contract.summary';
 
   // Admin Read-only
   public static readonly ADMIN_INVOICES_FIND = 'billing.admin.invoices.find';
   public static readonly ADMIN_INVOICES_STATS = 'billing.admin.invoices.stats';
   public static readonly ADMIN_PAID_INVOICES_BY_CONTRACT = 'billing.admin.paidInvoicesByContract';
   public static readonly CONTRACT_INVOICE_SETTLEMENT_STATUS = 'billing.contract.invoiceSettlementStatus';
+  public static readonly ADMIN_RECURRING_INVOICE_RUNS = 'billing.admin.recurringInvoices.runs';
+  public static readonly ADMIN_VALIDATE_DISPUTE_REFUND = 'billing.admin.disputeRefund.validate';
 }

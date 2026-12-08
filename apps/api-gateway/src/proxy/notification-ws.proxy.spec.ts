@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import * as http from 'node:http';
+import http from 'node:http';
 import { Duplex, PassThrough } from 'node:stream';
 import {
   NotificationWsProxy,

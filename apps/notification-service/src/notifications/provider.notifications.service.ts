@@ -197,4 +197,31 @@ export class ProviderNotificationsService {
     }
     return { success: true };
   }
+
+  async emitDisputeDossierReady(data: {
+    caseId: string;
+    status: string;
+    recipientUserIds: string[];
+    updatedAt?: string;
+    eventId?: string;
+  }) {
+    const payload = {
+      eventId: data.eventId || (await import('crypto')).randomUUID(),
+      caseId: data.caseId,
+      status: data.status,
+      updatedAt: data.updatedAt || new Date().toISOString(),
+    };
+
+    const uniqueUserIds = Array.from(new Set((data.recipientUserIds || []).filter(Boolean)));
+    for (const userId of uniqueUserIds) {
+      try {
+        this.gateway.emitDisputeDossierReady(userId, payload);
+      } catch (err: any) {
+        this.logger.warn(
+          `Failed to emit DISPUTE_DOSSIER_READY socket to user ${userId}: ${err?.message || err}`,
+        );
+      }
+    }
+    return { success: true, eventId: payload.eventId };
+  }
 }

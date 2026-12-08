@@ -1,8 +1,7 @@
-import { Controller, Logger } from '@nestjs/common';
-import { MessagePattern, Payload } from "@nestjs/microservices";
+import { Controller, Logger, ValidationPipe } from '@nestjs/common';
+import { MessagePattern, EventPattern, Payload } from "@nestjs/microservices";
 import { NotificationPatterns } from "@app/common";
 import { NotificationsService } from './notifications.service';
-import { CreateAdminNotificationDto } from "./dto/create-admin-notification.dto";
 import { CreateEventNotificationDto } from "./dto/create-event-notification.dto";
 import { ListNotificationsDto } from "./dto/list-notifications.dto";
 import { MarkNotificationReadDto } from "./dto/mark-read.dto";
@@ -15,7 +14,7 @@ export class NotificationsController {
   constructor(
     private readonly service: NotificationsService,
     private readonly gateway: NotificationsGateway,
-  ) {}
+  ) { }
 
   @MessagePattern({ cmd: NotificationPatterns.PAYMENT_COMPLETED })
   emitPaymentCompleted(
@@ -28,10 +27,9 @@ export class NotificationsController {
     return { success: true };
   }
 
-  @MessagePattern({ cmd: NotificationPatterns.SESSION_DISPLACED })
+  @EventPattern(NotificationPatterns.SESSION_DISPLACED)
   emitSessionDisplaced(@Payload() payload: { userId: string; ip?: string }) {
     this.gateway.emitSessionDisplaced(payload.userId, { ip: payload.ip });
-    return { success: true };
   }
 
   @MessagePattern({ cmd: NotificationPatterns.BANK_ACCOUNT_LOOKUP_RESULT })
@@ -53,50 +51,6 @@ export class NotificationsController {
     return { success: true };
   }
 
-  // // ── Provider / In-app patterns (HEAD) ───────────────────────────────────
-
-  // /**
-  //  * Lấy danh sách thông báo IN_APP của user.
-  //  * Caller: API Gateway → GET /api/provider/notifications
-  //  */
-  // @MessagePattern({ cmd: 'notifications.getUserNotifications' })
-  // async getUserNotifications(
-  //   @Payload() data: { userId: string; providerId?: string },
-  // ) {
-  //   return this.service.getUserNotifications(data.userId, data.providerId);
-  // }
-
-  // @MessagePattern({ cmd: 'notifications.createInApp' })
-  // async createInAppNotification(
-  //   @Payload() data: { userId: string; providerId?: string; title: string; content: string },
-  // ) {
-  //   return this.service.createInAppNotification(data);
-  // }
-
-  // /**
-  //  * Đánh dấu tất cả thông báo là đã đọc.
-  //  * Caller: API Gateway → PUT /api/provider/notifications/read-all
-  //  */
-  // @MessagePattern({ cmd: 'notifications.markAllRead' })
-  // async markAllReadProvider(
-  //   @Payload() data: { userId: string; providerId?: string },
-  // ) {
-  //   return this.service.markAllRead(data.userId, data.providerId);
-  // }
-
-  // /**
-  //  * Đánh dấu một thông báo cụ thể là đã đọc.
-  //  * Caller: API Gateway → PUT /api/provider/notifications/:id/read
-  //  */
-  // @MessagePattern({ cmd: 'notifications.markRead' })
-  // async markReadProvider(
-  //   @Payload() data: { notificationId: string; userId: string },
-  // ) {
-  //   return this.service.markReadInApp(data.notificationId, data.userId);
-  // }
-
-  // ── Admin & Event & User Broadcast patterns ─────────────────────────────
-
   @MessagePattern({ cmd: NotificationPatterns.ADMIN_CREATE })
   createAdminNotification(@Payload() payload: any) {
     this.logger.log(`[RPC] createAdminNotification payload: ${JSON.stringify(payload)}`);
@@ -106,17 +60,22 @@ export class NotificationsController {
     );
   }
 
+  @MessagePattern({ cmd: NotificationPatterns.ADMIN_LIST_BROADCASTS })
+  listAdminBroadcasts(@Payload() payload: ListNotificationsDto) {
+    return this.service.listAdminBroadcasts(payload);
+  }
+
   @MessagePattern({ cmd: NotificationPatterns.EVENT_CREATE })
   createEventNotification(@Payload() payload: CreateEventNotificationDto) {
     return this.service.createEventNotification(payload);
   }
 
   /**
-   * Tạo thông báo in-app trực tiếp cho 1 user (dùng bởi identity-service khi khóa/mở tài khoản).
+   * Táº¡o thÃ´ng bÃ¡o in-app trá»±c tiáº¿p cho 1 user (dÃ¹ng bá»Ÿi identity-service khi khÃ³a/má»Ÿ tÃ i khoáº£n).
    * Payload: { userId, title, content, type }
    */
   @MessagePattern({ cmd: NotificationPatterns.CREATE_IN_APP })
-  createInAppNotification(@Payload() payload: {
+  createInAppNotification(@Payload(new ValidationPipe({ whitelist: false, transform: true })) payload: {
     userId: string;
     title: string;
     content: string;
@@ -125,7 +84,7 @@ export class NotificationsController {
     this.logger.log(`[RPC] createInAppNotification userId=${payload.userId} type=${payload.type}`);
     return this.service.createEventNotification({
       recipientIds: [payload.userId],
-      eventType: 'SYSTEM_EVENT' as any,
+      eventType: `SYSTEM_EVENT` as any,
       title: payload.title,
       content: payload.content,
       payload: { type: payload.type },

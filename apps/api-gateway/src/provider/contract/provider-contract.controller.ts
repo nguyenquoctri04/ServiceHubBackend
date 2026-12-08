@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Inject,
   Param,
   Post,
@@ -16,11 +17,15 @@ import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { ProviderContractPatterns, ProviderIdentityPatterns } from '@app/common/constants/provider.patterns';
 import {
+  ApproveRenewalRequestDto,
   ContractActionDto,
   ContractQueryDto,
   CreateContractDto,
+  CreateProactiveRenewalDto,
   CreateViolationAppealDto,
   CreateViolationDto,
+  RejectRenewalRequestDto,
+  RenewalRequestQueryDto,
   RestrictionQueryDto,
   UpdateContractDto,
   ViolationActionDto,
@@ -73,6 +78,12 @@ export class ProviderContractController {
   async getDraftByRequestNumber(@CurrentUser() user: CurrentUserPayload, @Param('requestNumber') contractNumber: string) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
     return this.contractBffService.getDraftByRequestNumber(providerId, contractNumber);
+  }
+
+  @Get('contracts/renewal-requests')
+  async getRenewalRequests(@CurrentUser() user: CurrentUserPayload, @Query() query: RenewalRequestQueryDto) {
+    const providerId = await this.providerCache.resolveActiveProvider(user);
+    return this.contractBffService.getRenewalRequests(providerId, query);
   }
 
   @Get('contracts/:id')
@@ -177,31 +188,86 @@ export class ProviderContractController {
     return result;
   }
 
-  @Post('contract-renewal-requests/:requestId/review')
-  async reviewContractRenewalRequest(
+  @Post('contracts/:id/renewal-requests/:requestId/approve')
+  async approveRenewalRequest(
     @CurrentUser() user: CurrentUserPayload,
+    @Param('id') contractId: string,
     @Param('requestId') requestId: string,
-    @Body() dto: { decision: 'APPROVE' | 'REJECT'; decisionNote?: string },
+    @Body() dto: ApproveRenewalRequestDto,
+    @Headers('x-idempotency-key') idempotencyKey?: string,
   ) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
-    return this.proxy.send(
+    const result = await this.proxy.send<any>(
       this.contractClient,
-      { cmd: ProviderContractPatterns.RENEWAL_REQUEST_REVIEW },
-      { providerId, requestId, decision: dto.decision, decisionNote: dto.decisionNote },
+      { cmd: ProviderContractPatterns.RENEWAL_REQUEST_APPROVE },
+      {
+        providerId,
+        contractId,
+        requestId,
+        dto: { ...dto, idempotencyKey },
+      },
     );
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: 'contract-service',
+      action: 'APPROVE_CONTRACT_RENEWAL',
+      entityType: 'ContractRenewalRequest',
+      entityId: requestId,
+      description: `Duyệt yêu cầu gia hạn cho hợp đồng ${contractId}, tạo HĐ mới ${result?.contract?.contractNumber || ''}`.trim(),
+    });
+    return result;
   }
 
-  @Get('contract-renewal-requests')
-  async listRenewalRequests(
+  @Post('contracts/:id/renewal-requests/:requestId/reject')
+  async rejectRenewalRequest(
     @CurrentUser() user: CurrentUserPayload,
-    @Query('status') status?: string,
+    @Param('id') contractId: string,
+    @Param('requestId') requestId: string,
+    @Body() dto: RejectRenewalRequestDto,
   ) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
-    return this.proxy.send(
+    const result = await this.proxy.send(
       this.contractClient,
-      { cmd: ProviderContractPatterns.RENEWAL_REQUEST_LIST },
-      { providerId, status },
+      { cmd: ProviderContractPatterns.RENEWAL_REQUEST_REJECT },
+      { providerId, contractId, requestId, dto },
     );
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: 'contract-service',
+      action: 'REJECT_CONTRACT_RENEWAL',
+      entityType: 'ContractRenewalRequest',
+      entityId: requestId,
+      description: `Từ chối yêu cầu gia hạn cho hợp đồng ${contractId}`,
+    });
+    return result;
+  }
+
+  @Post('contracts/:id/renew')
+  async createProactiveRenewal(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('id') contractId: string,
+    @Body() dto: CreateProactiveRenewalDto,
+    @Headers('x-idempotency-key') idempotencyKey?: string,
+  ) {
+    const providerId = await this.providerCache.resolveActiveProvider(user);
+    const result = await this.proxy.send<any>(
+      this.contractClient,
+      { cmd: ProviderContractPatterns.RENEW_CREATE_DRAFT },
+      {
+        providerId,
+        contractId,
+        dto: { ...dto, idempotencyKey },
+      },
+    );
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: 'contract-service',
+      action: 'CREATE_CONTRACT_RENEWAL',
+      entityType: 'Contract',
+      entityId: result?.id || contractId,
+      description: `Chủ động tạo hợp đồng gia hạn ${result?.contractNumber || ''} từ hợp đồng ${contractId}`.trim(),
+    });
+    return result;
   }
 
   @Get('violations/rules')

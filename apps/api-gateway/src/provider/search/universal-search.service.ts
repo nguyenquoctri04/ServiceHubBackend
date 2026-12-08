@@ -9,7 +9,11 @@ import {
   ProviderBillingPatterns,
   ProviderContractPatterns,
   ProviderIdentityPatterns,
+  EntityVault,
+  tokenizePiiWithVault,
+  normalizeVietnamese,
 } from '@app/common';
+export { EntityVault, tokenizePiiWithVault, normalizeVietnamese };
 import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
 import { AuditEmitterService } from '../../shared/audit-emitter.service';
 import { ProviderWorkspaceType } from '../provider-cache.service';
@@ -262,15 +266,7 @@ redis.call('EXPIRE', key, 120)
 return 1
 `;
 
-export function normalizeVietnamese(text: string): string {
-  return text
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'D')
-    .toLowerCase()
-    .trim();
-}
+// Re-exported from @app/common/ai/entity-vault.util.ts above
 
 export function hasQuestionIntentTokens(text: string): boolean {
   const trimmed = text.trim();
@@ -317,91 +313,7 @@ function interleaveResultsByType(
   return result;
 }
 
-export interface EntityVault {
-  tokenToName: Map<string, string>;
-  tokenToRoute: Map<string, { route: string; title?: string }>;
-}
-
-/**
- * Automatically recognizes all Personal Identifiable Information (PII) in text:
- * - Phone numbers: (03|05|07|08|09...) or +84... -> [[PHONE_n]]
- * - Email addresses: user@domain.com -> [[EMAIL_n]]
- * - Citizen IDs (CCCD/CMND): 12-digit or 9-digit -> [[CCCD_n]]
- * - Bank account numbers: stk/tài khoản + 8-18 digits -> [[BANK_n]]
- * - Tax IDs (MST): mst/mã số thuế + 10-13 digits -> [[TAX_n]]
- *
- * Maps all tokens into the bidirectional reversible EntityVault so they can be
- * safely resolved for internal microservice queries and hydrated back in the final response.
- */
-export function tokenizePiiWithVault(text: string, vault: EntityVault): string {
-  if (!text || typeof text !== 'string') return '';
-  if (!vault) return text;
-
-  let result = text;
-
-  const getOrAllocateToken = (prefix: string, realValue: string): string => {
-    const trimmedVal = realValue.trim();
-    if (!trimmedVal) return realValue;
-
-    // Check if realValue is already registered with this prefix
-    for (const [existingToken, val] of vault.tokenToName.entries()) {
-      if (
-        existingToken.startsWith(`[[${prefix}_`) &&
-        val.toLowerCase() === trimmedVal.toLowerCase()
-      ) {
-        return existingToken;
-      }
-    }
-    // Count existing tokens for this prefix
-    let count = 0;
-    for (const key of vault.tokenToName.keys()) {
-      if (key.startsWith(`[[${prefix}_`)) {
-        count++;
-      }
-    }
-    const newToken = `[[${prefix}_${count + 1}]]`;
-    vault.tokenToName.set(newToken, trimmedVal);
-    return newToken;
-  };
-
-  // 1. Bank Account numbers preceded by keywords (stk, tài khoản, số tài khoản, bank, acct...)
-  result = result.replace(
-    /(?:stk|số tài khoản|so tai khoan|tài khoản|tai khoan|ngân hàng|bank|acct)\s*[:#.-]?\s*(\d{8,18})\b/gi,
-    (match, digits) => {
-      const token = getOrAllocateToken('BANK', digits);
-      return match.replace(digits, token);
-    },
-  );
-
-  // 2. Tax IDs (Mã số thuế / MST) preceded by keywords
-  result = result.replace(
-    /(?:mst|mã số thuế|ma so thue|tax id)\s*[:#.-]?\s*(\d{10}(?:-\d{3})?)\b/gi,
-    (match, digits) => {
-      const token = getOrAllocateToken('TAX', digits);
-      return match.replace(digits, token);
-    },
-  );
-
-  // 3. Email addresses
-  result = result.replace(
-    /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/g,
-    (match) => getOrAllocateToken('EMAIL', match),
-  );
-
-  // 4. Phone numbers (VN format: +84, 84, or 0 followed by 3, 5, 7, 8, 9 and 8 digits)
-  result = result.replace(
-    /(?:\+84|\b84|\b0)[35789]\d{8}\b/g,
-    (match) => getOrAllocateToken('PHONE', match),
-  );
-
-  // 5. Citizen IDs (CCCD: 12 digits, CMND: 9 digits)
-  result = result.replace(
-    /\b(?:\d{12}|\d{9})\b/g,
-    (match) => getOrAllocateToken('CCCD', match),
-  );
-
-  return result;
-}
+// EntityVault & tokenizePiiWithVault imported and re-exported from @app/common
 
 @Injectable()
 export class UniversalSearchService implements OnModuleDestroy {
@@ -1013,7 +925,7 @@ export class UniversalSearchService implements OnModuleDestroy {
     // 4. Acquire shared Gemini global semaphore & 10 RPM bucket / circuit breaker
     let acquiredSharedSlot = false;
     if (this.geminiProvider) {
-      acquiredSharedSlot = await this.geminiProvider.acquireRateLimitSlot();
+      acquiredSharedSlot = await this.geminiProvider.acquireRateLimitSlot('USER');
       if (!acquiredSharedSlot) {
         this.emitAiAudit(providerId, 'GLOBAL_THROTTLED', Date.now() - startTime, false);
         return {

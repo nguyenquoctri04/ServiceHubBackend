@@ -3,6 +3,7 @@ import { ClientProxy } from '@nestjs/microservices';
 import { SecureRpcService } from '@app/common';
 import { CustomerBillingPatterns } from '@app/common/constants/customer.billing.patterns';
 import type { Webhook } from '@payos/node';
+import { AuditEmitterService } from '../../../shared/audit-emitter.service';
 
 @Injectable()
 export class CustomerPaymentsService {
@@ -10,14 +11,39 @@ export class CustomerPaymentsService {
         @Inject('BILLING_SERVICE')
         private readonly billingClient: ClientProxy,
         private readonly secureRpc: SecureRpcService,
+        private readonly auditEmitter: AuditEmitterService,
     ) {}
 
     /** Forward PayOS webhook to billing-service. */
     async handlePayOsWebhook(body: Webhook) {
-        return this.secureRpc.send(
+        const result = await this.secureRpc.send(
             this.billingClient,
             { cmd: CustomerBillingPatterns.PAYMENTS_PAYOS_WEBHOOK },
             body,
         );
+
+        // Fire-and-forget audit emit sau khi webhook thanh toán được xử lý thành công
+        if (result && typeof result === 'object') {
+            const res = result as any;
+            const paid = res.success === true
+                || res.status === 'PAID'
+                || res.paid === true
+                || res.code === '00';
+            if (paid) {
+                this.auditEmitter.emit({
+                    userId: res.userId ?? res.customerId ?? undefined,
+                    serviceName: 'billing-service',
+                    action: 'PAY_INVOICE',
+                    entityType: 'Invoice',
+                    entityId:
+                        res.invoiceId ??
+                        res.data?.invoiceId ??
+                        (body?.data?.orderCode != null ? String(body.data.orderCode) : undefined),
+                    description: `Thanh toán hóa đơn qua PayOS (orderCode: ${body?.data?.orderCode ?? '—'})`,
+                });
+            }
+        }
+
+        return result;
     }
 }

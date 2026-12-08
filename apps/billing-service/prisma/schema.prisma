@@ -62,6 +62,7 @@ model MeterReading {
   @@map("meter_reading")
 }
 
+/// Hóa đơn công nợ trong Billing Service: các khoản dịch vụ, hợp đồng hoặc phạt cần khách hàng thanh toán.
 model Invoice {
   id                   String          @id @default(uuid()) @db.Uuid
   invoiceNumber        String          @unique @map("invoice_number")
@@ -74,7 +75,10 @@ model Invoice {
   createdAt            DateTime        @map("created_at")
   updatedAt            DateTime        @map("updated_at")
   revision             Int             @default(1)
+  /// Phân loại nghiệp vụ của hóa đơn; dùng để phân biệt hóa đơn dịch vụ, hợp đồng và hóa đơn phạt.
   purpose              InvoicePurpose  @default(SERVICE)
+  /// ID vụ vi phạm do Contract Service quản lý; liên kết hóa đơn phạt mà không tạo FK xuyên service.
+  violationCaseId      String?         @map("violation_case_id") @db.Uuid
   requiredPaymentCount Int             @default(1) @map("required_payment_count")
   items                InvoiceItem[]
   ledgerEntries        Ledger[]
@@ -84,6 +88,7 @@ model Invoice {
   @@index([customerId])
   @@index([contractId])
   @@index([billingPeriodId])
+  @@index([violationCaseId])
   @@index([providerId])
   @@index([providerId, status])
   @@index([status])
@@ -137,6 +142,7 @@ model PayoutBatch {
   @@map("payout_batch")
 }
 
+/// Sổ ghi nhận các khoản thu, chi, hoàn tiền và phân bổ thanh toán của Billing Service.
 model Ledger {
   id                     String                @id @default(uuid()) @db.Uuid
   providerId             String                @map("provider_id") @db.Uuid
@@ -155,9 +161,11 @@ model Ledger {
   completedAt            DateTime?             @map("completed_at")
   settlementAdjustmentId String?               @map("settlement_adjustment_id") @db.Uuid
   settlementTrancheId    String?               @map("settlement_tranche_id") @db.Uuid
+  /// ID khách hàng liên quan đến giao dịch; là tham chiếu xuyên service, không tạo FK sang Identity DB.
   customerId             String?               @map("customer_id") @db.Uuid
   recipientAccountNumber String?               @map("recipient_account_number")
   recipientBin           String?               @map("recipient_bin")
+  /// ID vụ vi phạm liên quan đến khoản refund; Contract Service là service sở hữu dữ liệu vụ việc.
   violationCaseId        String?               @map("violation_case_id") @db.Uuid
   invoice                Invoice?              @relation(fields: [invoiceId], references: [id])
   payoutBatch            PayoutBatch?          @relation(fields: [payoutBatchId], references: [id])
@@ -276,6 +284,36 @@ model SettlementAdjustmentAllocation {
   @@index([settlementTrancheId, status])
   @@index([settlementAdjustmentId, status])
   @@map("settlement_adjustment_allocation")
+}
+
+/// Lịch sử từng lần cron phát hành hóa đơn định kỳ để admin theo dõi trạng thái và kết quả.
+model RecurringInvoiceRun {
+  /// ID của lần chạy.
+  id            String                      @id @default(uuid()) @db.Uuid
+  /// Nguồn kích hoạt: lần khởi động service hoặc lịch cron hằng ngày.
+  triggerType   RecurringInvoiceRunTrigger  @map("trigger_type")
+  /// Trạng thái thực thi, bao gồm RUNNING để phát hiện lần chạy bị treo.
+  status        RecurringInvoiceRunStatus
+  /// Thời điểm bắt đầu chạy.
+  startedAt     DateTime                    @map("started_at")
+  /// Thời điểm kết thúc; null khi lần chạy vẫn đang RUNNING.
+  finishedAt    DateTime?                   @map("finished_at")
+  /// Tổng số kỳ hóa đơn nhận từ Contract Service.
+  scanned       Int                         @default(0)
+  /// Số hóa đơn mới được tạo.
+  created       Int                         @default(0)
+  /// Số kỳ bỏ qua vì đã có hóa đơn hoặc không có dòng tính tiền.
+  skipped       Int                         @default(0)
+  /// Số kỳ không thể xử lý.
+  failed        Int                         @default(0)
+  /// Lỗi đầu tiên gặp trong lần chạy, nếu có.
+  errorMessage  String?                     @map("error_message") @db.Text
+  /// Thời điểm tạo bản ghi giám sát.
+  createdAt     DateTime                    @default(now()) @map("created_at")
+
+  @@index([startedAt])
+  @@index([status, startedAt])
+  @@map("recurring_invoice_run")
 }
 
 /// Bảng Transactional Outbox lưu trữ các sự kiện nghiệp vụ phát sinh từ Billing Service (VD: billing.invoice_paid.v1).
@@ -401,12 +439,6 @@ enum InvoiceStatus {
   CANCELLED
 }
 
-enum InvoicePurpose {
-  SERVICE
-  CONTRACT_PREPAYMENT
-  CONTRACT_DEPOSIT
-}
-
 enum PaymentMethod {
   CASH
   TRANSFER
@@ -448,6 +480,50 @@ enum LedgerStatus {
   CANCELLED
 }
 
+/// Mục đích nghiệp vụ để phân loại hóa đơn trong danh sách, thanh toán và đối soát.
+enum InvoicePurpose {
+  /// Hóa đơn dịch vụ thông thường hoặc định kỳ.
+  SERVICE
+  /// Khoản thanh toán trước khi hợp đồng được kích hoạt.
+  CONTRACT_PREPAYMENT
+  /// Khoản tiền đặt cọc của hợp đồng.
+  CONTRACT_DEPOSIT
+  /// Hóa đơn phạt gắn với một vụ vi phạm.
+  VIOLATION_FINE
+}
+
+/// Cách một lần chạy cron hóa đơn định kỳ được kích hoạt.
+enum RecurringInvoiceRunTrigger {
+  /// Billing Service chạy bù sau khi khởi động.
+  STARTUP
+  /// Cron tự chạy theo lịch hằng ngày.
+  SCHEDULED
+}
+
+/// Kết quả thực thi được lưu để admin giám sát.
+enum RecurringInvoiceRunStatus {
+  /// Đang thực hiện; có thể nhận diện lần chạy bị treo sau khi service dừng đột ngột.
+  RUNNING
+  /// Hoàn tất, không có kỳ nào lỗi.
+  SUCCEEDED
+  /// Có một phần kỳ xử lý lỗi.
+  PARTIAL_FAILURE
+  /// Lần chạy lỗi trước khi hoàn tất truy vấn/xử lý.
+  FAILED
+  /// Bỏ qua vì instance khác đang giữ distributed lock.
+  SKIPPED_LOCKED
+}
+
+enum SettlementAdjustmentAllocationStatus {
+  RESERVED
+  APPLIED
+  RELEASED
+}
+
+enum SettlementAdjustmentType {
+  CUSTOMER_REFUND
+}
+
 enum SettlementPaymentKind {
   ONE_TIME
   PERIODIC
@@ -471,14 +547,4 @@ enum SettlementTrancheStatus {
   RESERVED
   PAID
   CANCELLED
-}
-
-enum SettlementAdjustmentType {
-  CUSTOMER_REFUND
-}
-
-enum SettlementAdjustmentAllocationStatus {
-  RESERVED
-  APPLIED
-  RELEASED
 }

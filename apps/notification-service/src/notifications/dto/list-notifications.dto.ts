@@ -1,4 +1,4 @@
-import { Type } from "class-transformer";
+import { Transform, Type } from "class-transformer";
 import { IsBoolean, IsOptional, IsPositive, IsUUID, Max } from "class-validator";
 
 export class ListNotificationsDto {
@@ -18,12 +18,16 @@ export class ListNotificationsDto {
   limit?: number = 20;
 
   @IsOptional()
-  @Type(() => Boolean)
+  @Transform(({ value }) =>
+    typeof value === "string" ? value.toLowerCase() === "true" : value,
+  )
   @IsBoolean()
   unreadOnly?: boolean;
 
   @IsOptional()
-  @Type(() => Boolean)
+  @Transform(({ value }) =>
+    typeof value === "string" ? value.toLowerCase() === "true" : value,
+  )
   @IsBoolean()
   adminView?: boolean;
 }

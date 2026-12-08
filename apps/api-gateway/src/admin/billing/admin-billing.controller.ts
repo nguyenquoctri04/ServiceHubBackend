@@ -20,6 +20,8 @@ export class AdminBillingController {
     @Query('status') status?: string,
     @Query('providerId') providerId?: string,
     @Query('customerId') customerId?: string,
+    @Query('contractId') contractId?: string,
+    @Query('purpose') purpose?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
     @Query('page') page?: string,
@@ -32,6 +34,8 @@ export class AdminBillingController {
         status,
         providerId,
         customerId,
+        contractId,
+        purpose,
         from,
         to,
         page: page ? Number(page) : undefined,
@@ -40,4 +44,19 @@ export class AdminBillingController {
     );
   }
 
+  /** GET /api/admin/billing/recurring-invoices/runs — lịch sử chạy cron hóa đơn định kỳ */
+  @Get('recurring-invoices/runs')
+  getRecurringInvoiceRuns(
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.proxy.send(
+      this.billingClient,
+      { cmd: ProviderBillingPatterns.ADMIN_RECURRING_INVOICE_RUNS },
+      {
+        page: page ? Number(page) : undefined,
+        limit: limit ? Number(limit) : undefined,
+      },
+    );
+  }
 }

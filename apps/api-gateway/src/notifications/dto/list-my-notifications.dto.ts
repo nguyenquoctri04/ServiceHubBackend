@@ -1,4 +1,4 @@
-import { Type } from "class-transformer";
+import { Transform, Type } from "class-transformer";
 import { IsBoolean, IsOptional, IsPositive, Max } from "class-validator";
 
 export class ListMyNotificationsDto {
@@ -14,7 +14,9 @@ export class ListMyNotificationsDto {
   limit?: number = 20;
 
   @IsOptional()
-  @Type(() => Boolean)
+  @Transform(({ value }) =>
+    typeof value === "string" ? value.toLowerCase() === "true" : value,
+  )
   @IsBoolean()
   unreadOnly?: boolean;
 }

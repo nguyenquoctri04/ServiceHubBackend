@@ -1,6 +1,14 @@
 import { Controller, Optional } from '@nestjs/common';
 import { MessagePattern, EventPattern, Payload } from '@nestjs/microservices';
-import { ProviderContractsService, CreateContractPayload, UpdateContractPayload } from './provider.contracts.service';
+import {
+  ProviderContractsService,
+  CreateContractPayload,
+  UpdateContractPayload,
+  RenewalRequestQueryPayload,
+  ApproveRenewalRequestPayload,
+  RejectRenewalRequestPayload,
+  CreateProactiveRenewalPayload,
+} from './provider.contracts.service';
 import { ProviderContractPatterns } from '@app/common/constants/provider.patterns';
 import { ProviderBillingPatterns } from '@app/common/constants/provider.billing.patterns';
 import { BillingEventPatterns, EventEnvelope } from '@app/common';
@@ -41,21 +49,6 @@ export class ProviderContractsController {
   @MessagePattern({ cmd: ProviderContractPatterns.CANCEL })
   async cancelContract(@Payload() payload: { providerId: string; contractId: string; dto: { reason?: string } }) {
     return this.providerContractsService.cancelContract(payload.providerId, payload.contractId, payload.dto?.reason);
-  }
-
-  @MessagePattern({ cmd: ProviderContractPatterns.RENEWAL_REQUEST_REVIEW })
-  async reviewRenewalRequest(@Payload() payload: {
-    providerId: string;
-    requestId: string;
-    decision: 'APPROVE' | 'REJECT';
-    decisionNote?: string;
-  }) {
-    return this.providerContractsService.reviewRenewalRequest(payload);
-  }
-
-  @MessagePattern({ cmd: ProviderContractPatterns.RENEWAL_REQUEST_LIST })
-  listRenewalRequests(@Payload() payload: { providerId: string; status?: string }) {
-    return this.providerContractsService.listRenewalRequests(payload.providerId, payload.status);
   }
 
   @MessagePattern({ cmd: ProviderContractPatterns.CUSTOMERS_FIND })
@@ -117,6 +110,46 @@ export class ProviderContractsController {
   @MessagePattern({ cmd: ProviderContractPatterns.FIND_DRAFT_BY_REQUEST_NUMBER })
   async findDraftByRequestNumber(@Payload() payload: { providerId: string; contractNumber: string }) {
     return this.providerContractsService.findDraftByRequestNumber(payload.providerId, payload.contractNumber);
+  }
+
+  @MessagePattern({ cmd: ProviderContractPatterns.RENEWAL_REQUESTS_FIND })
+  async findRenewalRequests(@Payload() payload: RenewalRequestQueryPayload) {
+    return this.providerContractsService.findRenewalRequests(payload);
+  }
+
+  @MessagePattern({ cmd: ProviderContractPatterns.RENEWAL_REQUEST_APPROVE })
+  async approveRenewalRequest(
+    @Payload() payload: { providerId: string; contractId: string; requestId: string; dto?: ApproveRenewalRequestPayload },
+  ) {
+    return this.providerContractsService.approveRenewalRequest(
+      payload.providerId,
+      payload.contractId,
+      payload.requestId,
+      payload.dto || {},
+    );
+  }
+
+  @MessagePattern({ cmd: ProviderContractPatterns.RENEWAL_REQUEST_REJECT })
+  async rejectRenewalRequest(
+    @Payload() payload: { providerId: string; contractId: string; requestId: string; dto: RejectRenewalRequestPayload },
+  ) {
+    return this.providerContractsService.rejectRenewalRequest(
+      payload.providerId,
+      payload.contractId,
+      payload.requestId,
+      payload.dto,
+    );
+  }
+
+  @MessagePattern({ cmd: ProviderContractPatterns.RENEW_CREATE_DRAFT })
+  async createProactiveRenewalContract(
+    @Payload() payload: { providerId: string; contractId: string; dto?: CreateProactiveRenewalPayload },
+  ) {
+    return this.providerContractsService.createProactiveRenewalContract(
+      payload.providerId,
+      payload.contractId,
+      payload.dto || {},
+    );
   }
 
   @MessagePattern({ cmd: ProviderContractPatterns.TEMPLATES_FIND })

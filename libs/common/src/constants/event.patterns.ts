@@ -23,6 +23,8 @@ export class ContractEventPatterns {
   public static readonly PENALTY_ENFORCED = 'contract.penalty_enforced.v1';
   public static readonly RESTRICTION_LIFTED = 'contract.restriction_lifted.v1';
   public static readonly APPEAL_REMEDIED = 'contract.appeal_remedied.v1';
+  public static readonly RENEWAL_APPROVED = 'contract.renewal_approved.v1';
+  public static readonly RENEWAL_REJECTED = 'contract.renewal_rejected.v1';
 }
 
 export class BillingEventPatterns {
@@ -58,6 +60,7 @@ export class ServicesEventPatterns {
 
 export class ViolationEventPatterns {
   public static readonly FINE_IMPOSED = 'violation.fine_imposed.v1';
+  public static readonly REFUND_REQUESTED = 'violation.refund_requested.v1';
   public static readonly CASE_CREATED = 'violation.case_created.v1';
   public static readonly APPEAL_RESOLVED = 'violation.appeal_resolved.v1';
   public static readonly CASE_RESOLVED = 'violation.case_resolved.v1';
@@ -83,6 +86,10 @@ export class SecurityEventPatterns {
 export class TriggerEventPatterns {
   public static readonly EXECUTED_SAFE = 'trigger.executed_safe.v1';
   public static readonly AWAITING_APPROVAL = 'trigger.awaiting_approval.v1';
+}
+
+export class AiDisputeEventPatterns {
+  public static readonly REQUESTED = 'ai.dispute.requested.v1';
 }
 
 const CONTRACT_SOURCES = ['contract-service', 'servicehub.contract', 'servicehub.internal'];
@@ -118,6 +125,8 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [ContractEventPatterns.PENALTY_ENFORCED]: CONTRACT_SOURCES,
   [ContractEventPatterns.RESTRICTION_LIFTED]: CONTRACT_SOURCES,
   [ContractEventPatterns.APPEAL_REMEDIED]: CONTRACT_SOURCES,
+  [ContractEventPatterns.RENEWAL_APPROVED]: CONTRACT_SOURCES,
+  [ContractEventPatterns.RENEWAL_REJECTED]: CONTRACT_SOURCES,
 
   [BillingEventPatterns.INVOICE_PAID]: BILLING_SOURCES,
   [BillingEventPatterns.INVOICE_ISSUED]: BILLING_SOURCES,
@@ -145,6 +154,7 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [ServicesEventPatterns.BOOKING_CANCELLED]: [...CATALOG_SOURCES, ...CONTRACT_SOURCES],
 
   [ViolationEventPatterns.FINE_IMPOSED]: CONTRACT_SOURCES,
+  [ViolationEventPatterns.REFUND_REQUESTED]: CONTRACT_SOURCES,
   [ViolationEventPatterns.CASE_CREATED]: CONTRACT_SOURCES,
   [ViolationEventPatterns.APPEAL_RESOLVED]: CONTRACT_SOURCES,
   [ViolationEventPatterns.CASE_RESOLVED]: CONTRACT_SOURCES,
@@ -161,6 +171,7 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [SecurityEventPatterns.INTEGRITY_TAMPER_DETECTED]: CONTRACT_SOURCES,
   [TriggerEventPatterns.EXECUTED_SAFE]: CONTRACT_SOURCES,
   [TriggerEventPatterns.AWAITING_APPROVAL]: CONTRACT_SOURCES,
+  [AiDisputeEventPatterns.REQUESTED]: CONTRACT_SOURCES,
 };
 
 export function isAllowedEventSource(eventType: string, source?: string): boolean {

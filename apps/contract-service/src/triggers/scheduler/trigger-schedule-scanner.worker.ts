@@ -162,18 +162,19 @@ export class TriggerScheduleScannerWorker implements OnModuleInit, OnModuleDestr
               status: ContractStatus.PENDING_PAYMENT,
               roomId: null,
               isExecutionPaused: false,
-              createdAt: { lte: threshold },
+              signedAt: { not: null, lte: threshold },
             },
             orderBy: { id: 'asc' },
             take: DEFAULT_BATCH_SIZE,
-            select: { id: true, createdAt: true },
+            select: { id: true, signedAt: true },
           });
           for (const contract of pendingContracts) {
+            if (!contract.signedAt) continue;
             const added = await this.enqueueExecution(
               trigger,
               contract.id,
               `prepay_exp_${contract.id}`,
-              { bypassBusinessHours: true, createdAt: contract.createdAt },
+              { bypassBusinessHours: true, signedAt: contract.signedAt },
               now,
             );
             if (added) scheduled++;

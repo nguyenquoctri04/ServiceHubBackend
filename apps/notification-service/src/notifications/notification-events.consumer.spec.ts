@@ -146,4 +146,51 @@ describe('NotificationEventsService (Unit & Domain Coverage)', () => {
 
     expect(mockInbox.markProcessed).toHaveBeenCalledTimes(2);
   });
+
+  it('creates customer notifications for RENEWAL_APPROVED and RENEWAL_REJECTED events', async () => {
+    await service.handleDomainEvent(
+      makeEnvelope('evt-ren-app-1', ContractEventPatterns.RENEWAL_APPROVED, {
+        contractId: 'contract-1',
+        contractNumber: 'HD-2026-001',
+        newContractId: 'contract-2',
+        newContractNumber: 'HD-2027-001',
+        providerId: 'prov-1',
+        customerId: 'cust-1',
+        initiatedBy: 'CUSTOMER_REQUEST',
+      }),
+    );
+
+    await service.handleDomainEvent(
+      makeEnvelope('evt-ren-rej-1', ContractEventPatterns.RENEWAL_REJECTED, {
+        contractId: 'contract-1',
+        contractNumber: 'HD-2026-001',
+        providerId: 'prov-1',
+        customerId: 'cust-1',
+        decisionNote: 'Phòng đang có lịch bảo trì sau khi hết hạn.',
+      }),
+    );
+
+    expect(mockPrisma.notification.create).toHaveBeenCalledTimes(2);
+    expect(mockPrisma.notification.create).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        data: expect.objectContaining({
+          userId: 'cust-1',
+          eventType: ContractEventPatterns.RENEWAL_APPROVED,
+          content: expect.stringContaining('HD-2027-001'),
+        }),
+      }),
+    );
+    expect(mockPrisma.notification.create).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        data: expect.objectContaining({
+          userId: 'cust-1',
+          eventType: ContractEventPatterns.RENEWAL_REJECTED,
+          content: expect.stringContaining('Phòng đang có lịch bảo trì'),
+        }),
+      }),
+    );
+    expect(mockInbox.markProcessed).toHaveBeenCalledTimes(2);
+  });
 });

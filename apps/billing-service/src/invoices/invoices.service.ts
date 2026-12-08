@@ -2,7 +2,7 @@ import { Injectable, Optional, ConflictException, NotFoundException } from '@nes
 import { RpcException } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
 import { InvoiceQueryDto } from '@app/common/dto/billing/invoice-query.dto';
-import { PayInvoiceDto, PaymentMethodDto } from '@app/common/dto/billing/pay-invoice.dto';
+import { PayInvoiceDto } from '@app/common/dto/billing/pay-invoice.dto';
 import { InvoiceStatus, Prisma, type LedgerStatus, type LedgerType } from '@prisma/client-billing';
 import { PaymentsService } from '../payments/payments.service';
 import { OutboxService, InboxService, BillingEventPatterns, EventEnvelope } from '@app/common';
@@ -75,17 +75,21 @@ export class InvoicesService {
         .reduce((value, row) => value + Number(row._sum.amount ?? 0), 0);
 
     const collected = sum('INCOME', ['SUCCEEDED']);
+    const heldDeposit = sum('DEPOSIT', ['SUCCEEDED']);
     const sent = sum('PAYOUT', ['SUCCEEDED']);
     const refunded = sum('REFUND', ['SUCCEEDED']);
     const reserved = sum('PAYOUT', ['PENDING', 'PROCESSING', 'UNKNOWN']);
+    const pendingRefund = sum('REFUND', ['PENDING', 'PROCESSING', 'UNKNOWN']);
 
     return {
       currency: 'VND',
       totalCollected: collected,
+      heldDeposit,
       totalSent: sent,
       totalRefunded: refunded,
+      pendingRefund,
       pendingPayout: reserved,
-      availableBalance: collected - sent - refunded - reserved,
+      availableBalance: collected - sent - refunded - reserved - pendingRefund,
     };
   }
 
@@ -658,6 +662,19 @@ export class InvoicesService {
         }
 
         if (!invoice) return;
+        if (invoice.status !== 'PAID') {
+          return;
+        }
+
+        const paidIncome = await tx.ledger.findFirst({
+          where: {
+            invoiceId: invoice.id,
+            type: 'INCOME',
+            status: 'SUCCEEDED',
+          },
+          select: { amount: true },
+        });
+        const amountActuallyPaid = Number(paidIncome?.amount ?? invoice.total);
 
         const nextRevision = (invoice.revision || 1) + 1;
         const updatedInvoice = await tx.invoice.update({
@@ -687,13 +704,67 @@ export class InvoicesService {
                 invoiceId: updatedInvoice.id,
                 type: 'REFUND',
                 status: 'PENDING',
-                amount: updatedInvoice.total,
+                amount: amountActuallyPaid,
                 currency: 'VND',
                 referenceId: `REFUND-${updatedInvoice.id}`,
                 errorMessage: reason || 'Kích hoạt hợp đồng thất bại do không đủ chữ ký số hợp lệ.',
               },
             });
           }
+        }
+
+        const settlementPlan = await tx.settlementPlan.findUnique({
+          where: { invoiceId: updatedInvoice.id },
+          include: { tranches: true },
+        });
+        if (settlementPlan) {
+          const basisAmount = Number(paidIncome?.amount ?? settlementPlan.grossPaidAmount);
+          const priorProviderPayouts = await tx.ledger.aggregate({
+            where: {
+              invoiceId: updatedInvoice.id,
+              type: 'PAYOUT',
+              status: 'SUCCEEDED',
+            },
+            _sum: { amount: true },
+          });
+          const alreadyPaidToProvider = Math.min(
+            basisAmount,
+            Number(priorProviderPayouts._sum.amount ?? 0),
+          );
+          const adjustmentReference = `REFUND_ADJUSTMENT:${updatedInvoice.id}`;
+          const existingAdjustment = await tx.settlementAdjustment.findUnique({
+            where: { referenceId: adjustmentReference },
+          });
+          if (!existingAdjustment) {
+            await tx.settlementAdjustment.create({
+              data: {
+                settlementPlanId: settlementPlan.id,
+                invoiceId: updatedInvoice.id,
+                providerId: updatedInvoice.providerId,
+                type: 'CUSTOMER_REFUND',
+                basisAmount,
+                ratePercent: 100,
+                amount: basisAmount,
+                providerRecoveryAmount: alreadyPaidToProvider,
+                providerRecoveredAmount: 0,
+                status: alreadyPaidToProvider > 0 ? 'PENDING' : 'SUCCEEDED',
+                referenceId: adjustmentReference,
+                reason: reason || 'Hoàn toàn bộ khoản khách đã thanh toán do hợp đồng không được kích hoạt.',
+                completedAt: alreadyPaidToProvider > 0 ? null : new Date(),
+              },
+            });
+          }
+          await tx.settlementTranche.updateMany({
+            where: {
+              settlementPlanId: settlementPlan.id,
+              status: 'SCHEDULED',
+            },
+            data: { status: 'CANCELLED' },
+          });
+          await tx.settlementPlan.update({
+            where: { id: settlementPlan.id },
+            data: { status: 'CANCELLED' },
+          });
         }
 
         await this.outboxService.publishLocal(tx, {
@@ -707,7 +778,7 @@ export class InvoicesService {
             contractId: updatedInvoice.contractId,
             customerId: updatedInvoice.customerId,
             providerId: updatedInvoice.providerId,
-            amount: Number(updatedInvoice.total),
+            amount: amountActuallyPaid,
             reason: reason || 'Kích hoạt hợp đồng thất bại do không đủ chữ ký số hợp lệ.',
             status: 'REFUND_PENDING',
             actionRequired: 'OPEN_DISPUTE_TICKET',
@@ -813,6 +884,80 @@ export class InvoicesService {
     }
   }
 
+  /**
+   * Read-only billing summary for a contract (used by AI Dispute Copilot tool get_contract_billing_summary).
+   */
+  async getContractBillingSummary(contractId: string, providerId?: string) {
+    if (!contractId) {
+      return {
+        contractId: null,
+        totalInvoices: 0,
+        paidCount: 0,
+        unpaidCount: 0,
+        overdueCount: 0,
+        totalPaidAmount: 0,
+        totalUnpaidAmount: 0,
+        totalOverdueAmount: 0,
+        recentInvoices: [],
+      };
+    }
+
+    const invoices = await this.prisma.invoice.findMany({
+      where: {
+        contractId,
+        ...(providerId ? { providerId } : {}),
+      },
+      select: {
+        id: true,
+        invoiceNumber: true,
+        total: true,
+        status: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 20,
+    });
+
+    let paidCount = 0;
+    let unpaidCount = 0;
+    let overdueCount = 0;
+    let totalPaidAmount = 0;
+    let totalUnpaidAmount = 0;
+    let totalOverdueAmount = 0;
+
+    for (const inv of invoices) {
+      const amount = Number(inv.total || 0);
+      if (inv.status === 'PAID') {
+        paidCount++;
+        totalPaidAmount += amount;
+      } else if (inv.status === 'OVERDUE') {
+        overdueCount++;
+        totalOverdueAmount += amount;
+      } else if (inv.status === 'UNPAID') {
+        unpaidCount++;
+        totalUnpaidAmount += amount;
+      }
+    }
+
+    return {
+      contractId,
+      totalInvoices: invoices.length,
+      paidCount,
+      unpaidCount,
+      overdueCount,
+      totalPaidAmount,
+      totalUnpaidAmount,
+      totalOverdueAmount,
+      recentInvoices: invoices.slice(0, 10).map((inv) => ({
+        invoiceNumber: inv.invoiceNumber,
+        status: inv.status,
+        total: Number(inv.total || 0),
+        createdAt: inv.createdAt,
+      })),
+    };
+  }
+
   async handleViolationRefundRequestedEvent(envelope: EventEnvelope<{
     violationCaseId: string;
     contractId: string;
@@ -861,8 +1006,8 @@ export class InvoicesService {
           data: {
             providerId: invoice.providerId,
             invoiceId: invoice.id,
-            customer_id: payload.customerId,
-            violation_case_id: payload.violationCaseId,
+            customerId: payload.customerId,
+            violationCaseId: payload.violationCaseId,
             type: 'REFUND',
             status: 'PENDING',
             amount,
@@ -975,7 +1120,7 @@ export class InvoicesService {
           items: true,
           ledgerEntries: {
             where: { type: 'REFUND' },
-            select: { id: true, amount: true, status: true, referenceId: true, violation_case_id: true, createdAt: true },
+            select: { id: true, amount: true, status: true, referenceId: true, violationCaseId: true, createdAt: true },
             orderBy: { createdAt: 'desc' },
           },
         },
@@ -983,6 +1128,59 @@ export class InvoicesService {
     ]);
 
     return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
+  }
+
+  async adminPaidInvoicesByContract(contractId: string) {
+    const invoices = await this.prisma.invoice.findMany({
+      where: { contractId, status: 'PAID' },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        ledgerEntries: {
+          where: {
+            OR: [
+              { type: 'INCOME', status: 'SUCCEEDED' },
+              { type: 'REFUND', status: { in: ['PENDING', 'PROCESSING', 'SUCCEEDED', 'UNKNOWN'] } },
+            ],
+          },
+          select: { type: true, amount: true },
+        },
+      },
+    });
+
+    return invoices.map((invoice) => {
+      const paidAmount = invoice.ledgerEntries
+        .filter((entry) => entry.type === 'INCOME')
+        .reduce((sum, entry) => sum + Number(entry.amount), 0);
+      const refundAmount = invoice.ledgerEntries
+        .filter((entry) => entry.type === 'REFUND')
+        .reduce((sum, entry) => sum + Number(entry.amount), 0);
+      return {
+        id: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        total: Number(invoice.total),
+        paidAmount,
+        availableRefundAmount: Math.max(0, paidAmount - refundAmount),
+        createdAt: invoice.createdAt,
+      };
+    }).filter((invoice) => invoice.availableRefundAmount > 0);
+  }
+
+  async getContractInvoiceSettlementStatus(contractId: string) {
+    const [totalInvoices, paidInvoices, unsettledInvoices] = await Promise.all([
+      this.prisma.invoice.count({ where: { contractId } }),
+      this.prisma.invoice.count({ where: { contractId, status: 'PAID' } }),
+      this.prisma.invoice.count({
+        where: { contractId, status: { in: ['UNPAID', 'OVERDUE'] } },
+      }),
+    ]);
+
+    return {
+      contractId,
+      totalInvoices,
+      paidInvoices,
+      unsettledInvoices,
+      isSettled: totalInvoices > 0 && paidInvoices === totalInvoices && unsettledInvoices === 0,
+    };
   }
 
   // ─── Admin: thống kê hóa đơn toàn sàn (dashboard) ────────────────────────
@@ -1043,5 +1241,4 @@ export class InvoicesService {
       totalPages: Math.ceil(total / limit),
     };
   }
-
 }

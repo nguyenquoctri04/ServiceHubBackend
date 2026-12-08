@@ -94,6 +94,18 @@ export class CustomerContractsService {
         );
     }
 
+    async requestContractRenewal(
+        customerId: string,
+        contractId: string,
+        requestedEndDate: string,
+    ) {
+        return this.secureRpc.send(
+            this.contractClient,
+            { cmd: CustomerPatterns.CREATE_CONTRACT_RENEWAL_REQUEST },
+            { customerId, contractId, requestedEndDate },
+        );
+    }
+
     async viewContract(contractId: string, identityId: string) {
         // Ném lỗi ngay tại đây nếu không có quyền hoặc file bị đổi —
         // KHÔNG bao giờ đi tới bước trả pdfUrl trong 2 trường hợp đó.

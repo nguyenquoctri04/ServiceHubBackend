@@ -5,6 +5,8 @@ describe('TriggerScheduleScannerWorker (Fake Timers, VN Midnight Boundary & Feat
   let worker: TriggerScheduleScannerWorker;
   let mockPrisma: any;
   let mockLedger: any;
+  let mockBillingClient: any;
+  let mockSecureRpc: any;
   let mockRedis: any;
 
   const createTriggerDef = (code: string) => ({
@@ -37,6 +39,10 @@ describe('TriggerScheduleScannerWorker (Fake Timers, VN Midnight Boundary & Feat
     mockLedger = {
       recordOrGetExecution: jest.fn().mockResolvedValue({ isNew: true, execution: { id: 'exec-1' } }),
     };
+    mockBillingClient = {};
+    mockSecureRpc = {
+      send: jest.fn().mockResolvedValue({ isSettled: true }),
+    };
     mockRedis = {
       getClient: () => ({
         set: jest.fn().mockResolvedValue('OK'),
@@ -44,7 +50,7 @@ describe('TriggerScheduleScannerWorker (Fake Timers, VN Midnight Boundary & Feat
       }),
     };
 
-    worker = new TriggerScheduleScannerWorker(mockPrisma, mockLedger, mockRedis);
+    worker = new TriggerScheduleScannerWorker(mockPrisma, mockLedger, mockBillingClient, mockSecureRpc, mockRedis);
   });
 
   afterEach(() => {
@@ -55,8 +61,10 @@ describe('TriggerScheduleScannerWorker (Fake Timers, VN Midnight Boundary & Feat
 
   it('schedules TRIG_PREPAYMENT_EXPIRY and TRIG_RESTRICTION_AUTO_LIFT on minute scan', async () => {
     const now = new Date('2026-12-01T10:00:00+07:00');
+    const signedAt = new Date(now.getTime() - 130 * 60 * 1000);
+    const expectedThreshold = new Date(now.getTime() - 125 * 60 * 1000);
     mockPrisma.contract.findMany.mockResolvedValueOnce([
-      { id: 'c-prepay-1', createdAt: new Date(now.getTime() - 130 * 60 * 1000) },
+      { id: 'c-prepay-1', signedAt },
     ]);
     mockPrisma.restriction.findMany.mockResolvedValueOnce([
       {
@@ -70,11 +78,41 @@ describe('TriggerScheduleScannerWorker (Fake Timers, VN Midnight Boundary & Feat
 
     const summary = await worker.runMinuteScan(now);
     expect(summary.scheduled).toBeGreaterThanOrEqual(2);
+    expect(mockPrisma.contract.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: ContractStatus.PENDING_PAYMENT,
+          roomId: null,
+          isExecutionPaused: false,
+          signedAt: { not: null, lte: expectedThreshold },
+        }),
+        select: { id: true, signedAt: true },
+      }),
+    );
+    const firstFindArgs = mockPrisma.contract.findMany.mock.calls[0][0];
+    expect(firstFindArgs.where).not.toHaveProperty('createdAt');
     expect(mockLedger.recordOrGetExecution).toHaveBeenCalledWith(
-      expect.objectContaining({ triggerCode: 'TRIG_PREPAYMENT_EXPIRY', contractId: 'c-prepay-1' }),
+      expect.objectContaining({
+        triggerCode: 'TRIG_PREPAYMENT_EXPIRY',
+        contractId: 'c-prepay-1',
+        inputSnapshot: expect.objectContaining({ bypassBusinessHours: true, signedAt }),
+      }),
     );
     expect(mockLedger.recordOrGetExecution).toHaveBeenCalledWith(
       expect.objectContaining({ triggerCode: 'TRIG_RESTRICTION_AUTO_LIFT', contractId: 'c-rest-1' }),
+    );
+  });
+
+  it('skips TRIG_PREPAYMENT_EXPIRY enqueue when contract.signedAt is null', async () => {
+    const now = new Date('2026-12-01T10:00:00+07:00');
+    mockPrisma.contract.findMany.mockResolvedValueOnce([
+      { id: 'c-prepay-null-sign', signedAt: null },
+    ]);
+
+    const summary = await worker.runMinuteScan(now);
+    expect(summary.scheduled).toBe(0);
+    expect(mockLedger.recordOrGetExecution).not.toHaveBeenCalledWith(
+      expect.objectContaining({ triggerCode: 'TRIG_PREPAYMENT_EXPIRY' }),
     );
   });
 
@@ -109,7 +147,7 @@ describe('TriggerScheduleScannerWorker (Fake Timers, VN Midnight Boundary & Feat
     expect(worker.isGroupEnabled('lifecycle')).toBe(false);
     expect(worker.isGroupEnabled('billing')).toBe(false);
 
-    mockPrisma.contract.findMany.mockResolvedValue([{ id: 'c-1', createdAt: new Date(0) }]);
+    mockPrisma.contract.findMany.mockResolvedValue([{ id: 'c-1', signedAt: new Date(0) }]);
     await worker.runMinuteScan(new Date('2026-12-01T10:00:00+07:00'));
 
     const calledCodes = mockLedger.recordOrGetExecution.mock.calls.map((c: any) => c[0].triggerCode);
@@ -123,7 +161,7 @@ describe('TriggerScheduleScannerWorker (Fake Timers, VN Midnight Boundary & Feat
         eval: jest.fn(),
       }),
     };
-    const busyWorker = new TriggerScheduleScannerWorker(mockPrisma, mockLedger, busyRedis);
+    const busyWorker = new TriggerScheduleScannerWorker(mockPrisma, mockLedger, mockBillingClient, mockSecureRpc, busyRedis);
     const res = await busyWorker.runMinuteScan(new Date());
     expect(res).toEqual({ scheduled: 0, skipped: 0 });
     expect(mockLedger.recordOrGetExecution).not.toHaveBeenCalled();

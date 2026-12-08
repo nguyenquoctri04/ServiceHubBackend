@@ -40,7 +40,24 @@ describe('PropertiesService', () => {
 
     expect(prisma.room.findMany).toHaveBeenCalledWith({
       where: { floor: { block: { property: { providerId: 'provider-1' } } } },
-      include: { roomType: true },
+      include: {
+        roomType: true,
+        floor: {
+          select: {
+            id: true,
+            floorName: true,
+            block: {
+              select: {
+                id: true,
+                blockName: true,
+                property: {
+                  select: { id: true, propertyName: true },
+                },
+              },
+            },
+          },
+        },
+      },
     });
   });
 

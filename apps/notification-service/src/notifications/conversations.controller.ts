@@ -46,6 +46,19 @@ export class ConversationsController {
         return this.conversationsService.getDisputeConversation(payload);
     }
 
+    @MessagePattern({ cmd: NotificationPatterns.GET_DISPUTE_MESSAGES_INTERNAL })
+    getDisputeMessagesInternal(
+        @Payload()
+        raw: any,
+    ) {
+        const payload = unpackPayload<{
+            violationCaseId: string;
+            beforeTimestamp?: string;
+            limit?: number;
+        }>(raw);
+        return this.conversationsService.getDisputeMessagesInternal(payload);
+    }
+
     @MessagePattern({ cmd: NotificationPatterns.GET_CONVERSATION_MESSAGES })
     getMessages(
         @Payload()

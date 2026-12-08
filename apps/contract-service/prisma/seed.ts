@@ -32,6 +32,17 @@ const clauseVersionId = (n: number) => `81000000-0000-4000-8000-${String(n).padS
 const contractRevisionId = (n: number) => `82000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const triggerExecutionId = (n: number) => `83000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const legalHoldId = (n: number) => `84000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const documentVectorId = (n: number) => `85000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const renewalRequestId = (n: number) => `86000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+const normalizeViSeed = (text: string) =>
+    text
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/đ/g, "d")
+        .replace(/Đ/g, "D")
+        .toLowerCase()
+        .trim();
 
 // Helper tạo mã hash SHA-256 thật cho hợp đồng
 const sha256 = (str: string) => crypto.createHash("sha256").update(str).digest("hex");
@@ -42,7 +53,7 @@ const activeTerms = [
     "Điều 2 (Mục đích thuê và sử dụng tài sản): Căn cứ Điều 160, 161 Luật Nhà ở 2023 và Điều 472, 473 Bộ luật Dân sự 2015. Bên Thuê cam kết sử dụng mặt bằng/phòng ở đúng công năng để ở và sinh hoạt hợp pháp; tuyệt đối không chuyển đổi mục đích kinh doanh trái phép hoặc tàng trữ vũ khí, chất cháy nổ và chất cấm.",
     "Điều 3 (Giá thuê và phương thức thanh toán): Căn cứ Điều 481 Bộ luật Dân sự 2015 và Điều 47 Luật Kinh doanh bất động sản 2023. Giá thuê cố định trong suốt thời hạn hiệu lực hợp đồng. Tiền thuê được thanh toán định kỳ hàng tháng từ ngày 01 đến ngày 05 của kỳ thanh toán qua cổng thanh toán số ServiceHub bằng hình thức chuyển khoản VietQR hoặc thẻ ngân hàng.",
     "Điều 4 (Tiền đặt cọc bảo đảm thực hiện hợp đồng): Căn cứ Điều 328 Bộ luật Dân sự 2015. Bên Thuê thanh toán tiền đặt cọc tương đương 01 đến 02 tháng tiền thuê để bảo đảm thực hiện hợp đồng. Tiền cọc được hoàn trả đầy đủ trong thời hạn tối đa 15 ngày làm việc sau khi hai bên thanh lý hợp đồng và bàn giao hiện trạng tài sản nguyên vẹn.",
-    "Điều 5 (Bàn giao, nghiệm thu và bảo quản tài sản): Căn cứ Điều 474, 477, 479 Bộ luật Dân sự 2015. Bên Cho Thuê bàn giao tài sản đúng tình trạng cam kết kèm Biên bản kiểm kê trang thiết bị. Bên Thuê có nghĩa vụ giữ gìn, bảo quản tài sản chung và riêng; chịu trách nhiệm bồi thường các hư hại kỹ thuật do lỗi chủ quan của mình gây ra.",
+    "Điều 5 (Bàn giao, nghiệm thu và bảo quản tài sản): Căn cứ Điều 474, 477, 479 Bộ luật Dân sự 2015. Bên Cho Thuê bàn giao tài sản đúng tình trạng cam kết kèm Biên bản kiểm kê trang thiết bị. Bên Thuê có nghĩa vụ giữ gìn, bảo quản tài sản chung và riêng; không tự ý sửa chữa, khoan đục, thay đổi màu sơn hoặc kết cấu phòng khi chưa có văn bản đồng ý của Bên Cho Thuê; chịu trách nhiệm bồi thường các hư hại kỹ thuật do lỗi chủ quan của mình gây ra.",
     "Điều 6 (Quyền và nghĩa vụ của Bên Cho Thuê): Căn cứ Điều 161 Luật Nhà ở 2023 và Điều 476, 477 Bộ luật Dân sự 2015. Bảo đảm quyền sử dụng riêng tư, hợp pháp cho Bên Thuê; kịp thời sửa chữa các hư hỏng kết cấu lớn; không tự ý xâm phạm nơi ở khi chưa có sự đồng ý của Bên Thuê (trừ trường hợp khẩn cấp PCCC, cứu hộ hoặc thiên tai).",
     "Điều 7 (Quyền và nghĩa vụ Bên Thuê & Trật tự an toàn PCCC): Căn cứ Điều 161 Luật Nhà ở 2023, Luật Phòng cháy và chữa cháy, và Điểm a Khoản 1 Điều 8 Nghị định số 144/2021/NĐ-CP. Chấp hành nghiêm chỉnh nội quy an toàn PCCC, không gây tiếng ồn lớn sau 22h00 đêm ảnh hưởng trật tự công cộng khu dân cư, cung cấp thông tin cư trú hợp pháp theo Luật Cư trú 2020.",
     "Điều 8 (Bảo vệ dữ liệu cá nhân theo Nghị định 13/2023/NĐ-CP): Các bên cam kết bảo mật tuyệt đối thông tin định danh cá nhân (CCCD, SĐT, tài khoản); Bên Cho Thuê và nền tảng ServiceHub chỉ xử lý dữ liệu phục vụ trực tiếp việc thực hiện hợp đồng, không chia sẻ cho bên thứ ba khi chưa có sự đồng ý của chủ thể dữ liệu.",
@@ -903,6 +914,7 @@ async function main() {
     console.log("--> Đang seed Contract Service...");
 
     // 1. CLEAR DỮ LIỆU CŨ THEO ĐÚNG THỨ TỰ PHỤ THUỘC
+    await prisma.documentVector.deleteMany();
     await prisma.legalHold.deleteMany();
     await prisma.violationAppeal.deleteMany();
     await prisma.restriction.deleteMany();
@@ -912,12 +924,14 @@ async function main() {
     await prisma.violationRule.deleteMany();
 
     await prisma.triggerExecution.deleteMany();
+    await prisma.contractRenewalRequest.deleteMany();
     await prisma.contractRevision.deleteMany();
     await prisma.contractTerm.deleteMany();
     await prisma.term.deleteMany();
     await prisma.contractFile.deleteMany();
     await prisma.contractService.deleteMany();
     await prisma.billingPeriod.deleteMany();
+    await prisma.contract.updateMany({ where: { renewedFromContractId: { not: null } }, data: { renewedFromContractId: null } });
     await prisma.contract.deleteMany();
     await prisma.idempotencyRecord.deleteMany();
     await prisma.outboxMessage.deleteMany();
@@ -2145,8 +2159,1446 @@ async function main() {
         },
     });
 
+    // =========================================================================
+    // 6. BỔ SUNG DỮ LIỆU TEST ĐẦY ĐỦ CHO SH-AI-CONTRACT-DISPUTE-COPILOT (SH-AI-DISPUTE-01)
+    // =========================================================================
+    console.log("    -> Đang bổ sung bộ test case AI Dispute Pre-Adjudication & Contract Q&A...");
+
+    const parsedCloudFromUrl = (process.env.CLOUDINARY_URL || "").match(/@([a-zA-Z0-9_-]+)(?:\/|$)/)?.[1];
+    const cloudName = process.env.CLOUDINARY_CLOUD_NAME || parsedCloudFromUrl || "servicehub-demo";
+    const aiLongFiller =
+        "Hai bên cam kết thực hiện đúng nghĩa vụ bàn giao, nghiệm thu, bảo trì trang thiết bị kỹ thuật, tuân thủ quy chuẩn PCCC, thanh toán định kỳ đúng hạn qua cổng thanh toán điện tử ServiceHub và lưu trữ đầy đủ biên bản đối soát làm chứng cứ giải quyết khiếu nại theo quy định pháp luật Việt Nam hiện hành. ".repeat(12);
+
+    const longContractSections = [
+        { heading: "Điều 1. Căn cứ pháp lý và phạm vi áp dụng", body: `Áp dụng Bộ luật Dân sự 2015, Luật Nhà ở 2023 và Luật Thương mại 2005 cho giao dịch thương mại. ${aiLongFiller}` },
+        { heading: "Điều 2. Đối tượng hợp đồng và hiện trạng bàn giao", body: `Bên A bàn giao căn hộ thương mại kèm danh mục nội thất đầy đủ cho Bên B sử dụng đúng mục đích. ${aiLongFiller}` },
+        { heading: "Điều 3. Giá thuê, thanh toán định kỳ và công nợ", body: `Giá dịch vụ cố định 12.000.000 VNĐ/tháng, thanh toán từ ngày 01 đến ngày 05 hàng tháng. Chậm thanh toán quá 15 ngày sẽ kích hoạt xử lý theo Điều 10. ${aiLongFiller}` },
+        { heading: "Điều 4. Tiền đặt cọc bảo đảm và hoàn trả cọc", body: `Bên B đặt cọc 24.000.000 VNĐ bảo đảm thực hiện hợp đồng; hoàn trả trong 15 ngày làm việc sau thanh lý nếu không có khấu trừ theo Phụ lục A. ${aiLongFiller}` },
+        { heading: "Điều 5. Cam kết thời gian phản hồi sự cố khẩn cấp (SLA 2 giờ)", body: `Bên A có nghĩa vụ cử nhân viên kỹ thuật xử lý sự cố điện nước khẩn cấp trong vòng 02 giờ kể từ khi nhận thông báo trên hệ thống. Nếu chậm trễ gây thiệt hại sẽ áp dụng bồi thường theo Điều 10 và Phụ lục A. ${aiLongFiller}` },
+        { heading: "Điều 6. Bảo quản tài sản và quy định thay đổi màu sơn phòng", body: `Bên B không được tự ý sửa chữa, thay đổi màu sơn, khoan đục tường hoặc thay đổi kết cấu phòng khi chưa có văn bản đồng ý của Bên A. Mọi chi phí khôi phục nguyên trạng áp dụng theo Phụ lục A. ${aiLongFiller}` },
+        { heading: "Điều 7. Trật tự an toàn PCCC và đăng ký lưu trú", body: `Tuân thủ quy định PCCC, không gây tiếng ồn sau 22h00, khai báo tạm trú đầy đủ. ${aiLongFiller}` },
+        { heading: "Điều 8. Bảo vệ dữ liệu cá nhân theo Nghị định 13/2023/NĐ-CP", body: `Bảo mật thông tin CCCD, số điện thoại, số tài khoản ngân hàng của các bên tham gia hợp đồng. ${aiLongFiller}` },
+        { heading: "Điều 9. Sự kiện bất khả kháng và miễn trừ trách nhiệm", body: `Thiên tai, dịch bệnh, hỏa hoạn khách quan hoặc quyết định cơ quan nhà nước là sự kiện bất khả kháng được miễn trừ trách nhiệm chậm thực hiện nghĩa vụ. ${aiLongFiller}` },
+        { heading: "Điều 10. Đơn phương chấm dứt và Trần phạt vi phạm 8% B2B", body: `Bên muốn đơn phương chấm dứt hợp đồng trước hạn phải thông báo trước 30 ngày bằng văn bản. Tổng mức phạt vi phạm B2B không vượt quá 8% giá trị phần nghĩa vụ hợp đồng bị vi phạm theo Điều 301 Luật Thương mại 2005.` },
+        { heading: "Điều 11. Cơ chế hòa giải và thời hạn khắc phục (Cure Period)", body: `Thời hạn khắc phục vi phạm (Cure Period) là 10 ngày trước khi áp dụng chế tài trên diễn đàn hòa giải 3 bên ServiceHub. ${aiLongFiller}` },
+        { heading: "Phụ lục A. Biểu phí khôi phục nguyên trạng và bồi thường SLA", body: `1. Sơn lại tường về màu nguyên bản: tối đa 1.500.000 VNĐ/phòng. 2. Chậm xử lý sự cố SLA quá 02 giờ: giảm trừ/hoàn trả tối đa 500.000 VNĐ/sự cố có chứng từ. 3. Hư hỏng khóa từ: 2.000.000 VNĐ.` },
+    ];
+
+    const aiContracts = [
+        {
+            num: 201,
+            code: "HD-AI-LONG-0201",
+            providerNum: 1,
+            custNum: 101,
+            roomNum: 40,
+            deposit: 24000000,
+            monthlyPrice: 12000000,
+            isB2B: true,
+            servicePriceIdx: 1,
+            sections: longContractSections,
+        },
+        {
+            num: 202,
+            code: "HD-AI-B2B-0202",
+            providerNum: 1,
+            custNum: 101,
+            roomNum: 39,
+            deposit: 20000000,
+            monthlyPrice: 10000000,
+            isB2B: true,
+            servicePriceIdx: 1,
+            sections: [
+                { heading: "Điều 3. Giá thuê và thanh toán", body: "Giá dịch vụ 10.000.000 VNĐ/tháng, thanh toán từ ngày 01 đến ngày 05 hàng tháng." },
+                { heading: "Điều 5, Khoản 2. Cam kết thời gian phản hồi sự cố khẩn cấp (SLA)", body: "Bên A có nghĩa vụ cử nhân viên kỹ thuật xử lý sự cố rò rỉ nước, chập điện khẩn cấp trong vòng 02 giờ kể từ khi tiếp nhận phản ánh." },
+                { heading: "Điều 6. Bảo quản phòng và màu sơn", body: "Bên B không được tự ý thay đổi màu sơn hoặc cải tạo kết cấu phòng khi chưa được Bên A chấp thuận bằng văn bản." },
+                { heading: "Điều 10. Trần phạt vi phạm hợp đồng B2B", body: "Mức phạt vi phạm do hai bên thỏa thuận tối đa 8% giá trị phần nghĩa vụ bị vi phạm theo Điều 301 Luật Thương mại 2005." },
+                { heading: "Phụ lục A. Biểu phí bồi thường sự cố SLA & công nợ", body: "Chậm xử lý sự cố rò rỉ nước quá 02 giờ hoàn trả tối đa 400.000 VNĐ/sự cố; chậm thanh toán quá 15 ngày áp dụng phạt không quá trần 8%." },
+            ],
+        },
+        {
+            num: 203,
+            code: "HD-AI-B2C-0203",
+            providerNum: 1,
+            custNum: 102,
+            roomNum: 38,
+            deposit: 6000000,
+            monthlyPrice: 6000000,
+            isB2B: false,
+            servicePriceIdx: 1,
+            sections: [
+                { heading: "Điều 4. Tiền đặt cọc B2C", body: "Tiền đặt cọc bảo đảm 6.000.000 VNĐ, hoàn trả trong 15 ngày sau thanh lý." },
+                { heading: "Điều 5. Bảo quản tài sản phòng ở", body: "Bên B có nghĩa vụ bảo quản trang thiết bị và không tự ý thay đổi màu sơn tường phòng." },
+                { heading: "Điều 10. Bảo vệ người tiêu dùng B2C", body: "Mọi quyết định xử phạt hợp đồng người tiêu dùng phải qua đối chất và phê duyệt của Quản trị viên theo Điều 25 Luật Bảo vệ quyền lợi NTD 2023." },
+            ],
+        },
+        {
+            num: 204,
+            code: "HD-AI-NOVAL-0204",
+            providerNum: 1,
+            custNum: 103,
+            roomNum: 37,
+            deposit: null as number | null,
+            monthlyPrice: null as number | null,
+            isB2B: true,
+            servicePriceIdx: null as number | null,
+            sections: [
+                { heading: "Điều 1. Thỏa thuận khung dịch vụ", body: "Hợp đồng khung chưa chốt đơn giá kỳ dịch vụ hàng tháng, mọi phát sinh chi phí căn cứ thỏa thuận bổ sung." },
+                { heading: "Điều 10. Giải quyết tranh chấp", body: "Các bên trao đổi trên diễn đàn hòa giải ServiceHub trước khi áp dụng chế tài." },
+            ],
+        },
+    ];
+
+    for (const ac of aiContracts) {
+        const cId = contract(ac.num);
+        const startDate = monthsAgo(3);
+        const endDate = new Date(now.getTime() + 270 * daysMs);
+        await prisma.contract.create({
+            data: {
+                id: cId,
+                contractNumber: ac.code,
+                providerId: providerId(ac.providerNum),
+                roomId: roomId(ac.roomNum),
+                customerId: userId(ac.custNum),
+                startDate,
+                endDate,
+                status: "ACTIVE",
+                requireSignature: true,
+                signedAt: startDate,
+                depositAmount: ac.deposit !== null ? (ac.deposit as any) : null,
+                termsParameters: {
+                    isB2B: ac.isB2B,
+                    ...(ac.monthlyPrice !== null ? { monthlyPrice: ac.monthlyPrice } : {}),
+                    depositRefundDays: 15,
+                    paymentDueDays: 5,
+                    curePeriodDays: 10,
+                },
+                revision: 1,
+                createdAt: startDate,
+                updatedAt: startDate,
+            },
+        });
+
+        if (ac.servicePriceIdx !== null) {
+            await prisma.contractService.create({
+                data: {
+                    id: contractService(ac.num * 10),
+                    contractId: cId,
+                    servicePriceId: priceId(ac.servicePriceIdx),
+                    quantity: "1.00" as any,
+                    createdAt: startDate,
+                },
+            });
+        }
+
+        await prisma.contractRevision.create({
+            data: {
+                id: contractRevisionId(ac.num),
+                contractId: cId,
+                revisionNumber: 1,
+                renderedPdfHash: sha256(`HASH-${cId}`),
+                signedPdfUrl: `https://storage.servicehub.vn/contracts/${ac.code}-signed.pdf`,
+                termsSnapshot: {
+                    depositAmount: ac.deposit,
+                    termsParameters: {
+                        isB2B: ac.isB2B,
+                        ...(ac.monthlyPrice !== null ? { monthlyPrice: ac.monthlyPrice } : {}),
+                    },
+                    sections: ac.sections,
+                },
+                triggersSnapshot: { triggers: ["TRIG_PAYMENT_CRITICAL", "TRIG_CONTRACT_ACTIVATE"] },
+                signedAt: startDate,
+                createdAt: startDate,
+            },
+        });
+    }
+
+    // Seed DocumentVector cho HD-AI-LONG-0201 + PLATFORM_POLICY + FEW_SHOT_DISPUTE (khử PII vĩnh viễn)
+    const vectorInserts: any[] = [];
+    let vecSeq = 1;
+    for (const sec of longContractSections) {
+        vectorInserts.push({
+            id: documentVectorId(vecSeq++),
+            docType: "CONTRACT",
+            refId: contract(201),
+            providerId: providerId(1),
+            customerId: userId(101),
+            revision: 1,
+            chunkKey: sec.heading.slice(0, 100),
+            normalizedKey: normalizeViSeed(sec.heading).slice(0, 100),
+            contentChunk: sec.body,
+            normalizedChunk: normalizeViSeed(sec.body),
+        });
+    }
+    const platformPolicyText =
+        "Chính sách hòa giải tranh chấp ServiceHub: Mọi phán quyết phạt tiền, hạn chế tài khoản hoặc chấm dứt hợp đồng phải do Quản trị viên (Admin) phê duyệt; hợp đồng B2B tuân thủ trần phạt tối đa 8% theo Điều 301 Luật Thương mại 2005.";
+    vectorInserts.push({
+        id: documentVectorId(vecSeq++),
+        docType: "PLATFORM_POLICY",
+        refId: contractTemplateId(1),
+        providerId: null,
+        customerId: null,
+        revision: 1,
+        chunkKey: "CHÍNH SÁCH HÒA GIẢI TRANH CHẤP",
+        normalizedKey: normalizeViSeed("CHÍNH SÁCH HÒA GIẢI TRANH CHẤP"),
+        contentChunk: platformPolicyText,
+        normalizedChunk: normalizeViSeed(platformPolicyText),
+    });
+
+    const fewShot1 =
+        "Quy tắc: Chậm thanh toán quá hạn. Mô tả: [BÊN B] chậm thanh toán tiền kỳ dịch vụ quá 15 ngày trên hợp đồng B2B của [BÊN A]. Quyết định: FINE (500000 VNĐ, trong trần 8%). Lý do: Đã quá hạn khắc phục Cure Period 10 ngày, áp dụng phạt trong ngưỡng Điều 301 Luật Thương mại 2005.";
+    const fewShot2 =
+        "Quy tắc: Vi phạm SLA phản hồi sự cố. Mô tả: [BÊN A] chậm cử kỹ thuật viên xử lý rò rỉ nước quá 02 giờ theo cam kết SLA với [BÊN B]. Quyết định: REQUEST_CORRECTION. Lý do: Yêu cầu [BÊN A] hoàn tất sửa chữa trong 24 giờ và xem xét giảm trừ kỳ cước.";
+    vectorInserts.push(
+        {
+            id: documentVectorId(vecSeq++),
+            docType: "FEW_SHOT_DISPUTE",
+            refId: violationRuleId(1),
+            providerId: null,
+            customerId: null,
+            revision: 1,
+            chunkKey: "PRECEDENT_SEED_LATE_PAY",
+            normalizedKey: "precedent_seed_late_pay",
+            contentChunk: fewShot1,
+            normalizedChunk: normalizeViSeed(fewShot1),
+        },
+        {
+            id: documentVectorId(vecSeq++),
+            docType: "FEW_SHOT_DISPUTE",
+            refId: violationRuleId(6),
+            providerId: null,
+            customerId: null,
+            revision: 1,
+            chunkKey: "PRECEDENT_SEED_SLA_2H",
+            normalizedKey: "precedent_seed_sla_2h",
+            contentChunk: fewShot2,
+            normalizedChunk: normalizeViSeed(fewShot2),
+        },
+    );
+    await prisma.documentVector.createMany({ data: vectorInserts, skipDuplicates: true });
+
+    // TriggerExecution cho Case 33 (chưa có Conversation, test fallback TriggerSnapshot)
+    await prisma.triggerExecution.create({
+        data: {
+            id: triggerExecutionId(906),
+            triggerVersionId: triggerVersionId(17),
+            contractId: contract(5),
+            executionKey: `TRIG_PAYMENT_CRITICAL_${contract(5)}_CASE33`,
+            idempotencyKey: `IDEMP_PAY_CRIT_${contract(5)}_CASE33`,
+            status: "AWAITING_APPROVAL",
+            inputSnapshot: {
+                daysOverdue: 18,
+                debtAmount: 16000000,
+                clauseRef: "Điều 3 & Điều 10",
+                note: "Hóa đơn quá hạn thanh toán 18 ngày chưa đối soát.",
+            },
+            resultPayload: { matched: true, requiresApproval: true },
+            attemptCount: 1,
+            executedAt: new Date(now.getTime() - 4 * hoursMs),
+            createdAt: new Date(now.getTime() - 4 * hoursMs),
+            updatedAt: new Date(now.getTime() - 4 * hoursMs),
+        },
+    });
+
+    // 7 ViolationCase chuyên biệt cho AI Dispute Pre-Adjudication (ID 31 -> 37)
+    // Case 31: B2B, REPORTED, APPROVED appeal, IDLE, >5 ảnh + 2 video + PII VN + Billing overdue + Tool calling (Điều 10, Phụ lục A)
+    await prisma.violationCase.createMany({
+        data: [
+            {
+                id: violationCaseId(31),
+                violationRuleId: violationRuleId(4),
+                contractId: contract(202),
+                providerId: providerId(1),
+                reportedBy: userId(101),
+                serviceId: serviceId(1),
+                status: "REPORTED",
+                description:
+                    "Khách hàng Nguyễn Văn An (nguyen van an, SĐT 0903123456, CCCD 079095012345) phản ánh sự cố rò rỉ nước phòng 402 lúc 08:00 sáng nhưng đến 13:30 kỹ thuật viên của Quản lý Vinhomes Central Park (0918000001, STK 190012345678) mới có mặt, vi phạm SLA 02 giờ tại Điều 5 Khoản 2. Ngoài ra yêu cầu đối chiếu công nợ hóa đơn và mức trần phạt tại Điều 10, Phụ lục A.",
+                isAutoGenerated: false,
+                occurredAt: new Date(now.getTime() - 3 * daysMs),
+                createdAt: new Date(now.getTime() - 3 * daysMs),
+                updatedAt: now,
+            },
+            // Case 32: B2C, REPORTED, PENDING appeal (hiện trên ViolationAppeals.tsx), IDLE
+            {
+                id: violationCaseId(32),
+                violationRuleId: violationRuleId(2),
+                contractId: contract(203),
+                providerId: providerId(1),
+                reportedBy: userId(201),
+                serviceId: serviceId(1),
+                status: "REPORTED",
+                description:
+                    "Ban quản lý lập biên bản khách hàng Trần Thị Mai tự ý thay đổi màu sơn tường phòng và gây ồn ào sau 22h30 theo Điều 5 và Điều 7 trên hợp đồng B2C HD-AI-B2C-0203.",
+                isAutoGenerated: false,
+                occurredAt: new Date(now.getTime() - 2 * daysMs),
+                createdAt: new Date(now.getTime() - 2 * daysMs),
+                updatedAt: now,
+            },
+            // Case 33: REPORTED, isAutoGenerated=true, PENDING appeal, KHÔNG có Conversation (test fallback TriggerSnapshot)
+            {
+                id: violationCaseId(33),
+                violationRuleId: violationRuleId(1),
+                contractId: contract(5),
+                providerId: providerId(1),
+                reportedBy: userId(1),
+                serviceId: serviceId(1),
+                status: "REPORTED",
+                description:
+                    "Hệ thống tự động ghi nhận hợp đồng HD-2026-0005 quá hạn thanh toán 18 ngày. Chưa mở phòng hội thoại tranh chấp.",
+                isAutoGenerated: true,
+                triggerExecutionId: triggerExecutionId(906),
+                occurredAt: new Date(now.getTime() - 1 * daysMs),
+                createdAt: new Date(now.getTime() - 1 * daysMs),
+                updatedAt: now,
+            },
+            // Case 34: REPORTED, APPROVED appeal, HD-AI-NOVAL-0204 thiếu monthlyPrice -> maxPenaltyCap = null
+            {
+                id: violationCaseId(34),
+                violationRuleId: violationRuleId(4),
+                contractId: contract(204),
+                providerId: providerId(1),
+                reportedBy: userId(103),
+                serviceId: serviceId(1),
+                status: "REPORTED",
+                description:
+                    "Tranh chấp chất lượng bàn giao thiết bị trên hợp đồng khung HD-AI-NOVAL-0204 (chưa có đơn giá kỳ dịch vụ để tính trần phạt tự động).",
+                isAutoGenerated: false,
+                occurredAt: new Date(now.getTime() - 2 * daysMs),
+                createdAt: new Date(now.getTime() - 2 * daysMs),
+                updatedAt: now,
+            },
+            // Case 35: REPORTED, APPROVED appeal, PRE-SEEDED READY_FOR_REVIEW (có isPublic=true/false) để test ngay UI 3 roles
+            {
+                id: violationCaseId(35),
+                violationRuleId: violationRuleId(6),
+                contractId: contract(201),
+                providerId: providerId(1),
+                reportedBy: userId(101),
+                serviceId: serviceId(1),
+                status: "REPORTED",
+                description:
+                    "Tranh chấp SLA phản hồi sự cố 2 giờ và chi phí sơn tường trên hợp đồng HD-AI-LONG-0201.",
+                isAutoGenerated: false,
+                occurredAt: new Date(now.getTime() - 2 * daysMs),
+                createdAt: new Date(now.getTime() - 2 * daysMs),
+                updatedAt: now,
+                aiAnalysisStatus: "READY_FOR_REVIEW",
+                aiDossierUpdatedAt: now,
+                aiDossier: {
+                    caseId: violationCaseId(35),
+                    aiAnalysisStatus: "READY_FOR_REVIEW",
+                    dossierStatus: "READY_FOR_REVIEW",
+                    disclaimer: "AI chỉ hỗ trợ tổng hợp, không có giá trị pháp lý.",
+                    imageAttachmentCount: 2,
+                    videoAttachmentCount: 1,
+                    chronologicalTimeline: [
+                        {
+                            timestamp: new Date(now.getTime() - 48 * hoursMs).toISOString(),
+                            actor: "CUSTOMER",
+                            event: "Khách hàng Nguyễn Văn An báo cáo sự cố khẩn cấp cần kỹ thuật viên kiểm tra trong vòng 02 giờ.",
+                            evidenceRef: "ev-seed-35-1",
+                            isPublic: true,
+                        },
+                        {
+                            timestamp: new Date(now.getTime() - 42 * hoursMs).toISOString(),
+                            actor: "PROVIDER",
+                            event: "Nhà cung cấp xác nhận điều phối kỹ thuật viên chậm do trùng lịch bảo trì.",
+                            evidenceRef: "msg-seed-35-2",
+                            isPublic: true,
+                        },
+                        {
+                            timestamp: new Date(now.getTime() - 36 * hoursMs).toISOString(),
+                            actor: "ADMIN",
+                            event: "[Nội bộ Admin] Đối soát công nợ hợp đồng HD-AI-LONG-0201 và kiểm tra trần 8% B2B.",
+                            evidenceRef: null,
+                            isPublic: false,
+                        },
+                    ],
+                    contractClauseAnalysis: [
+                        {
+                            clauseNumber: "Điều 5. Cam kết thời gian phản hồi sự cố khẩn cấp (SLA 2 giờ)",
+                            clauseTitle: "Cam kết thời gian phản hồi sự cố khẩn cấp (SLA 2 giờ)",
+                            agreementText:
+                                "Bên A có nghĩa vụ cử nhân viên kỹ thuật xử lý sự cố điện nước khẩn cấp trong vòng 02 giờ kể từ khi nhận thông báo trên hệ thống.",
+                            finding: "VIOLATED",
+                            findingExplanation: "Thời gian phản hồi thực tế chậm hơn ngưỡng cam kết 02 giờ.",
+                        },
+                        {
+                            clauseNumber: "Điều 10. Đơn phương chấm dứt và Trần phạt vi phạm 8% B2B",
+                            clauseTitle: "Trần phạt vi phạm 8% B2B",
+                            agreementText:
+                                "Tổng mức phạt vi phạm B2B không vượt quá 8% giá trị phần nghĩa vụ hợp đồng bị vi phạm theo Điều 301 Luật Thương mại 2005.",
+                            finding: "COMPLIANT",
+                            findingExplanation: "Áp dụng mức phạt tối đa không vượt trần 8% (960.000 VNĐ trên 12.000.000 VNĐ).",
+                        },
+                    ],
+                    penaltyAssessment: {
+                        contractType: "B2B",
+                        claimedAmount: 1500000,
+                        maxPenaltyCap: 960000,
+                        maxRefundCap: 24000000,
+                        capValidationSource: "PenaltyCapValidatorService:rule-vn-commercial-law-8-percent",
+                        isPenaltyWithinCap: false,
+                        validationNote:
+                            "Yêu cầu phạt 1.500.000 VNĐ vượt trần phạt vi phạm 8% (960.000 VNĐ) theo Điều 301 Luật Thương mại 2005.",
+                    },
+                    settlement: {
+                        proposedByAi: {
+                            suggestedActionType: "FINE",
+                            suggestedPenaltyAmount: 500000,
+                            suggestedRefundAmount: 300000,
+                            rationale:
+                                "Vi phạm cam kết SLA 02 giờ tại Điều 5; đề xuất mức phạt 500.000 VNĐ (nằm trong trần B2B 8% = 960.000 VNĐ) và ghi nhận hoàn trả tham khảo 300.000 VNĐ theo Phụ lục A.",
+                        },
+                        humanOverride: {
+                            finalActionType: null,
+                            finalPenaltyAmount: null,
+                            overrideReason: null,
+                            reviewedBy: null,
+                            reviewedAt: null,
+                        },
+                    },
+                },
+            },
+            // Case 36: REPORTED, PENDING appeal, PRE-SEEDED DEGRADED_MANUAL_REVIEW (test Tier 3 UI banner)
+            {
+                id: violationCaseId(36),
+                violationRuleId: violationRuleId(2),
+                contractId: contract(7),
+                providerId: providerId(1),
+                reportedBy: userId(201),
+                serviceId: serviceId(1),
+                status: "REPORTED",
+                description: "Phản ánh vi phạm trật tự sau 22h30 tại hợp đồng HD-2026-0007 (mẫu DEGRADED_MANUAL_REVIEW).",
+                isAutoGenerated: false,
+                occurredAt: new Date(now.getTime() - 3 * daysMs),
+                createdAt: new Date(now.getTime() - 3 * daysMs),
+                updatedAt: now,
+                aiAnalysisStatus: "DEGRADED_MANUAL_REVIEW",
+                aiDossierUpdatedAt: now,
+                aiDossier: {
+                    caseId: violationCaseId(36),
+                    aiAnalysisStatus: "DEGRADED_MANUAL_REVIEW",
+                    dossierStatus: "DEGRADED_MANUAL_REVIEW",
+                    disclaimer: "AI chỉ hỗ trợ tổng hợp, không có giá trị pháp lý.",
+                    imageAttachmentCount: 1,
+                    videoAttachmentCount: 0,
+                    chronologicalTimeline: [
+                        {
+                            timestamp: new Date(now.getTime() - 3 * daysMs).toISOString(),
+                            actor: "PROVIDER",
+                            event: "Báo cáo vi phạm nội quy tiếng ồn sau 22h30.",
+                            evidenceRef: null,
+                            isPublic: true,
+                        },
+                    ],
+                    contractClauseAnalysis: [
+                        {
+                            clauseNumber: "Điều 7",
+                            clauseTitle: "Quyền và nghĩa vụ Bên Thuê & Trật tự an toàn PCCC",
+                            agreementText: "không gây tiếng ồn lớn sau 22h00 đêm ảnh hưởng trật tự công cộng khu dân cư",
+                            finding: "UNCLEAR",
+                            findingExplanation: "Điều khoản đối chiếu tự động từ chỉ mục hợp đồng (cần Quản trị viên rà soát thủ công).",
+                        },
+                    ],
+                    penaltyAssessment: {
+                        contractType: "B2C",
+                        claimedAmount: null,
+                        maxPenaltyCap: 3200000,
+                        maxRefundCap: 16000000,
+                        capValidationSource: "PenaltyCapValidatorService:rule-vn-consumer-law-2023",
+                        isPenaltyWithinCap: true,
+                        validationNote: "Ngưỡng tham chiếu xử phạt B2C tối đa: 3.200.000 VNĐ (Luật Bảo vệ quyền lợi NTD 2023).",
+                    },
+                    settlement: {
+                        proposedByAi: {
+                            suggestedActionType: "REQUEST_CORRECTION",
+                            suggestedPenaltyAmount: null,
+                            suggestedRefundAmount: null,
+                            rationale: "Chế độ dự phòng tất định (LLM_UNAVAILABLE): Vui lòng Quản trị viên rà soát thủ công.",
+                        },
+                        humanOverride: {
+                            finalActionType: null,
+                            finalPenaltyAmount: null,
+                            overrideReason: null,
+                            reviewedBy: null,
+                            reviewedAt: null,
+                        },
+                    },
+                },
+            },
+            // Case 37: RESOLVED, APPROVED appeal đã chốt + PRE-SEEDED HUMAN_ACCEPTED (Closed-loop resolved)
+            {
+                id: violationCaseId(37),
+                violationRuleId: violationRuleId(1),
+                contractId: contract(6),
+                providerId: providerId(1),
+                reportedBy: userId(1),
+                serviceId: serviceId(1),
+                status: "RESOLVED",
+                description: "Tranh chấp phí trễ hạn thanh toán trên hợp đồng HD-2026-0006 (đã chốt HUMAN_ACCEPTED).",
+                isAutoGenerated: false,
+                occurredAt: new Date(now.getTime() - 6 * daysMs),
+                createdAt: new Date(now.getTime() - 6 * daysMs),
+                updatedAt: now,
+                aiAnalysisStatus: "HUMAN_ACCEPTED",
+                aiDossierUpdatedAt: now,
+                aiDossier: {
+                    caseId: violationCaseId(37),
+                    aiAnalysisStatus: "HUMAN_ACCEPTED",
+                    dossierStatus: "HUMAN_ACCEPTED",
+                    disclaimer: "AI chỉ hỗ trợ tổng hợp, không có giá trị pháp lý.",
+                    imageAttachmentCount: 1,
+                    videoAttachmentCount: 0,
+                    chronologicalTimeline: [
+                        {
+                            timestamp: new Date(now.getTime() - 6 * daysMs).toISOString(),
+                            actor: "SYSTEM",
+                            event: "Ghi nhận hóa đơn chậm thanh toán trên HD-2026-0006.",
+                            evidenceRef: null,
+                            isPublic: true,
+                        },
+                    ],
+                    contractClauseAnalysis: [
+                        {
+                            clauseNumber: "Điều 3",
+                            clauseTitle: "Giá thuê và phương thức thanh toán",
+                            agreementText: "Tiền thuê được thanh toán định kỳ hàng tháng từ ngày 01 đến ngày 05 của kỳ thanh toán",
+                            finding: "VIOLATED",
+                            findingExplanation: "Thanh toán chậm sau ngày 05 của kỳ thanh toán.",
+                        },
+                    ],
+                    penaltyAssessment: {
+                        contractType: "B2C",
+                        claimedAmount: 400000,
+                        maxPenaltyCap: 3200000,
+                        maxRefundCap: 16000000,
+                        capValidationSource: "PenaltyCapValidatorService:rule-vn-consumer-law-2023",
+                        isPenaltyWithinCap: true,
+                        validationNote: "Yêu cầu phạt 400.000 VNĐ nằm trong ngưỡng cho phép.",
+                    },
+                    settlement: {
+                        proposedByAi: {
+                            suggestedActionType: "FINE",
+                            suggestedPenaltyAmount: 400000,
+                            suggestedRefundAmount: null,
+                            rationale: "Áp dụng phạt vi phạm 400.000 VNĐ theo đúng đề xuất.",
+                        },
+                        humanOverride: {
+                            finalActionType: "FINE",
+                            finalPenaltyAmount: 400000,
+                            overrideReason: "Admin đồng ý mức phạt 400.000 VNĐ theo biên bản hòa giải.",
+                            reviewedBy: userId(1),
+                            reviewedAt: new Date(now.getTime() - 1 * daysMs).toISOString(),
+                        },
+                    },
+                },
+            },
+        ],
+        skipDuplicates: true,
+    });
+
+    // Appeals cho Cases 31..37 (để test cả Conversation DISPUTE lẫn Drawer trên ViolationAppeals.tsx)
+    await prisma.violationAppeal.createMany({
+        data: [
+            {
+                id: appealId(901),
+                violationCaseId: violationCaseId(31),
+                appellantId: userId(201),
+                reviewedBy: userId(1),
+                reason: "Nhà cung cấp đề nghị đối chất về thời điểm tiếp nhận sự cố nước và công nợ hóa đơn quá hạn theo Điều 10 & Phụ lục A.",
+                status: "APPROVED",
+                reviewedAt: new Date(now.getTime() - 2 * daysMs),
+                resolutionNote: null,
+                createdAt: new Date(now.getTime() - 2 * daysMs),
+                updatedAt: now,
+            },
+            {
+                id: appealId(902),
+                violationCaseId: violationCaseId(32),
+                appellantId: userId(102),
+                reason: "Khách thuê Trần Thị Mai không đồng ý biên bản sơn phòng vì vết sơn có từ trước khi bàn giao.",
+                status: "PENDING",
+                createdAt: new Date(now.getTime() - 1 * daysMs),
+                updatedAt: now,
+            },
+            {
+                id: appealId(903),
+                violationCaseId: violationCaseId(33),
+                appellantId: userId(105),
+                reason: "Khách hàng Võ Thị Bích Thảo đã chuyển khoản nhưng hệ thống chưa đối soát hóa đơn.",
+                status: "PENDING",
+                createdAt: new Date(now.getTime() - 12 * hoursMs),
+                updatedAt: now,
+            },
+            {
+                id: appealId(904),
+                violationCaseId: violationCaseId(34),
+                appellantId: userId(201),
+                reviewedBy: userId(1),
+                reason: "Hai bên đề nghị Admin phân xử tranh chấp bàn giao trên hợp đồng khung chưa có đơn giá.",
+                status: "APPROVED",
+                reviewedAt: new Date(now.getTime() - 1 * daysMs),
+                resolutionNote: null,
+                createdAt: new Date(now.getTime() - 1 * daysMs),
+                updatedAt: now,
+            },
+            {
+                id: appealId(905),
+                violationCaseId: violationCaseId(35),
+                appellantId: userId(201),
+                reviewedBy: userId(1),
+                reason: "Nhà cung cấp và khách hàng đồng ý mở phòng đối chất tranh chấp SLA 2 giờ trên HD-AI-LONG-0201.",
+                status: "APPROVED",
+                reviewedAt: new Date(now.getTime() - 2 * daysMs),
+                resolutionNote: null,
+                createdAt: new Date(now.getTime() - 2 * daysMs),
+                updatedAt: now,
+            },
+            {
+                id: appealId(906),
+                violationCaseId: violationCaseId(36),
+                appellantId: userId(107),
+                reason: "Khách hàng Đỗ Thanh Hằng đề nghị xem xét lại biên bản tiếng ồn do sự cố ngoài ý muốn.",
+                status: "PENDING",
+                createdAt: new Date(now.getTime() - 2 * daysMs),
+                updatedAt: now,
+            },
+            {
+                id: appealId(907),
+                violationCaseId: violationCaseId(37),
+                appellantId: userId(106),
+                reviewedBy: userId(1),
+                reason: "Khách hàng Hoàng Quốc Bảo đề nghị giảm nhẹ mức phạt chậm thanh toán.",
+                status: "APPROVED",
+                reviewedAt: new Date(now.getTime() - 3 * daysMs),
+                resolutionNote: "FINE: Admin đồng ý mức phạt 400.000 VNĐ theo biên bản hòa giải.",
+                createdAt: new Date(now.getTime() - 4 * daysMs),
+                updatedAt: new Date(now.getTime() - 1 * daysMs),
+            },
+        ],
+        skipDuplicates: true,
+    });
+
+    // Evidence cho Case 31 (>5 ảnh Cloudinary + 2 video + 1 non-Cloudinary URL để test SSRF Guard & giới hạn 5 ảnh)
+    await prisma.violationEvidence.createMany({
+        data: [
+            { id: evidenceId(901), violationCaseId: violationCaseId(31), fileUrl: `https://res.cloudinary.com/${cloudName}/image/upload/v1700000001/dispute-31-1.jpg` },
+            { id: evidenceId(902), violationCaseId: violationCaseId(31), fileUrl: `https://res.cloudinary.com/${cloudName}/image/upload/v1700000002/dispute-31-2.jpg` },
+            { id: evidenceId(903), violationCaseId: violationCaseId(31), fileUrl: `https://res.cloudinary.com/${cloudName}/image/upload/v1700000003/dispute-31-3.jpg` },
+            { id: evidenceId(904), violationCaseId: violationCaseId(31), fileUrl: `https://res.cloudinary.com/${cloudName}/image/upload/v1700000004/dispute-31-4.jpg` },
+            { id: evidenceId(905), violationCaseId: violationCaseId(31), fileUrl: `https://res.cloudinary.com/${cloudName}/video/upload/v1700000005/dispute-31-video.mp4` },
+            { id: evidenceId(906), violationCaseId: violationCaseId(31), fileUrl: "https://images.unsplash.com/photo-1584622650111-993a426fbf0a?w=800" },
+            { id: evidenceId(907), violationCaseId: violationCaseId(35), fileUrl: `https://res.cloudinary.com/${cloudName}/image/upload/v1700000006/dispute-35-1.jpg` },
+            { id: evidenceId(908), violationCaseId: violationCaseId(35), fileUrl: `https://res.cloudinary.com/${cloudName}/video/upload/v1700000007/dispute-35-video.mp4` },
+            { id: evidenceId(909), violationCaseId: violationCaseId(32), fileUrl: "https://images.unsplash.com/photo-1581578731548-c64695cc6952?w=800" },
+        ],
+        skipDuplicates: true,
+    });
+
+    await prisma.violationAction.create({
+        data: {
+            id: actionId(902),
+            violationCaseId: violationCaseId(37),
+            performedBy: userId(1),
+            actionType: "FINE",
+            reason: "Admin đồng ý mức phạt 400.000 VNĐ theo biên bản hòa giải.",
+            amount: "400000.00" as any,
+            createdAt: new Date(now.getTime() - 1 * daysMs),
+        },
+    });
+
+    // =========================================================================
+    // 7. BỔ SUNG DỮ LIỆU GIA HẠN HỢP ĐỒNG CHO TÀI KHOẢN support@vinhomes.vn
+    //    (userId(201) sở hữu 2 hồ sơ: Provider 1 - BĐS & Provider 26 - Dịch vụ ngoài)
+    // =========================================================================
+    console.log("    -> Đang bổ sung kịch bản Gia hạn hợp đồng cho tài khoản support@vinhomes.vn...");
+
+    const addMonthsUtc = (base: Date, months: number): Date => {
+        const y = base.getUTCFullYear();
+        const m = base.getUTCMonth();
+        const d = base.getUTCDate();
+        const target = new Date(Date.UTC(y, m + months, 1));
+        const maxDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
+        target.setUTCDate(Math.min(d, maxDay));
+        return target;
+    };
+
+    const utcDateOffset = (daysOffset: number): Date => {
+        const base = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+        base.setUTCDate(base.getUTCDate() + daysOffset);
+        return base;
+    };
+
+    const revisionByContractMap = new Map<string, string>();
+    for (const r of revisionInserts) {
+        revisionByContractMap.set(r.contractId, r.id);
+    }
+    for (const r of scRevisionInserts) {
+        revisionByContractMap.set(r.contractId, r.id);
+    }
+
+    const renewalContractMetaMap = new Map<string, {
+        customerId: string;
+        providerId: string;
+        endDate: Date | null;
+        revision: number;
+        revisionId: string | null;
+    }>();
+
+    for (const c of contractInserts) {
+        renewalContractMetaMap.set(c.id, {
+            customerId: c.customerId,
+            providerId: c.providerId,
+            endDate: c.endDate ?? null,
+            revision: 1,
+            revisionId: revisionByContractMap.get(c.id) ?? null,
+        });
+    }
+    for (const sc of scContractInserts) {
+        renewalContractMetaMap.set(sc.id, {
+            customerId: sc.customerId,
+            providerId: sc.providerId,
+            endDate: sc.endDate ?? null,
+            revision: sc.revision ?? 1,
+            revisionId: revisionByContractMap.get(sc.id) ?? null,
+        });
+    }
+
+    type SeedRenewalContractSpec = {
+        num: number;
+        code: string;
+        providerNum: number;
+        custNum: number;
+        roomNum: number | null;
+        status: "DRAFT" | "PENDING_SIGNATURE" | "ACTIVE" | "WAIT" | "EXPIRED";
+        startDate: Date;
+        endDate: Date;
+        signedAt: Date | null;
+        deposit: number;
+        servicePriceIndices: number[];
+        renewedFromNum?: number;
+        settlementStatus?: "NONE" | "PENDING_SETTLEMENT" | "SETTLED";
+        requireSignature?: boolean;
+        fileNum?: number;
+        revision?: number;
+        withRevisionRecord?: boolean;
+        termsParamsExtra?: Record<string, unknown>;
+    };
+
+    const p1ActiveStart = utcDateOffset(-350);
+    const p1ParentDraftEnd = utcDateOffset(20);
+    const p1ParentSignEnd = utcDateOffset(25);
+    const p1ParentWaitEnd = utcDateOffset(12);
+    const p1ProactiveParentEnd = utcDateOffset(18);
+    const p26ParentDraftEnd = utcDateOffset(22);
+    const p26ParentWaitEnd = utcDateOffset(14);
+
+    // Tạo hợp đồng gốc trước, hợp đồng gia hạn nối tiếp sau để đảm bảo FK renewedFromContractId
+    const renewalParentSpecs: SeedRenewalContractSpec[] = [
+        // Provider 1 (PROPERTY_MANAGER - support@vinhomes.vn)
+        {
+            num: 210,
+            code: "HD-REN-CLEAN-210",
+            providerNum: 1,
+            custNum: 108,
+            roomNum: 13,
+            status: "ACTIVE",
+            startDate: p1ActiveStart,
+            endDate: utcDateOffset(14),
+            signedAt: utcDateOffset(-349),
+            deposit: 5000000,
+            servicePriceIndices: [1, 2, 3],
+            withRevisionRecord: true,
+        },
+        {
+            num: 211,
+            code: "HD-REN-SRC-DRAFT-211",
+            providerNum: 1,
+            custNum: 109,
+            roomNum: 14,
+            status: "ACTIVE",
+            startDate: p1ActiveStart,
+            endDate: p1ParentDraftEnd,
+            signedAt: utcDateOffset(-349),
+            deposit: 6000000,
+            servicePriceIndices: [1, 2, 3],
+            withRevisionRecord: true,
+        },
+        {
+            num: 213,
+            code: "HD-REN-SRC-SIGN-213",
+            providerNum: 1,
+            custNum: 112,
+            roomNum: 15,
+            status: "ACTIVE",
+            startDate: p1ActiveStart,
+            endDate: p1ParentSignEnd,
+            signedAt: utcDateOffset(-349),
+            deposit: 6000000,
+            servicePriceIndices: [1, 2, 3],
+            withRevisionRecord: true,
+        },
+        {
+            num: 215,
+            code: "HD-REN-SRC-WAIT-215",
+            providerNum: 1,
+            custNum: 113,
+            roomNum: 16,
+            status: "ACTIVE",
+            startDate: p1ActiveStart,
+            endDate: p1ParentWaitEnd,
+            signedAt: utcDateOffset(-349),
+            deposit: 7000000,
+            servicePriceIndices: [1, 2, 3],
+            withRevisionRecord: true,
+        },
+        {
+            num: 217,
+            code: "HD-REN-REJECTED-217",
+            providerNum: 1,
+            custNum: 114,
+            roomNum: 17,
+            status: "ACTIVE",
+            startDate: p1ActiveStart,
+            endDate: utcDateOffset(30),
+            signedAt: utcDateOffset(-349),
+            deposit: 5000000,
+            servicePriceIndices: [1, 2, 3],
+            withRevisionRecord: true,
+        },
+        {
+            num: 218,
+            code: "HD-REN-CANCELLED-218",
+            providerNum: 1,
+            custNum: 115,
+            roomNum: 18,
+            status: "EXPIRED",
+            startDate: utcDateOffset(-380),
+            endDate: utcDateOffset(-15),
+            signedAt: utcDateOffset(-379),
+            deposit: 5000000,
+            servicePriceIndices: [1, 2, 3],
+            settlementStatus: "SETTLED",
+            withRevisionRecord: true,
+        },
+        {
+            num: 219,
+            code: "HD-REN-EXPIRED-REQ-219",
+            providerNum: 1,
+            custNum: 116,
+            roomNum: 19,
+            status: "EXPIRED",
+            startDate: utcDateOffset(-375),
+            endDate: utcDateOffset(-10),
+            signedAt: utcDateOffset(-374),
+            deposit: 5000000,
+            servicePriceIndices: [1, 2, 3],
+            settlementStatus: "PENDING_SETTLEMENT",
+            withRevisionRecord: true,
+        },
+        {
+            num: 220,
+            code: "HD-REN-PROACTIVE-SRC-220",
+            providerNum: 1,
+            custNum: 117,
+            roomNum: 20,
+            status: "ACTIVE",
+            startDate: p1ActiveStart,
+            endDate: p1ProactiveParentEnd,
+            signedAt: utcDateOffset(-349),
+            deposit: 6000000,
+            servicePriceIndices: [1, 2, 3],
+            withRevisionRecord: true,
+        },
+        {
+            num: 222,
+            code: "HD-REN-READY-PROACTIVE-222",
+            providerNum: 1,
+            custNum: 118,
+            roomNum: 21,
+            status: "ACTIVE",
+            startDate: p1ActiveStart,
+            endDate: utcDateOffset(10),
+            signedAt: utcDateOffset(-349),
+            deposit: 5500000,
+            servicePriceIndices: [1, 2, 3],
+            withRevisionRecord: true,
+        },
+        // Provider 26 (EXTERNAL_SERVICE - support@vinhomes.vn)
+        {
+            num: 223,
+            code: "HD-DV-REN-SRC-DRAFT-223",
+            providerNum: 26,
+            custNum: 109,
+            roomNum: null,
+            status: "ACTIVE",
+            startDate: p1ActiveStart,
+            endDate: p26ParentDraftEnd,
+            signedAt: utcDateOffset(-349),
+            deposit: 0,
+            servicePriceIndices: [56],
+            withRevisionRecord: true,
+        },
+        {
+            num: 225,
+            code: "HD-DV-REN-SRC-WAIT-225",
+            providerNum: 26,
+            custNum: 110,
+            roomNum: null,
+            status: "ACTIVE",
+            startDate: p1ActiveStart,
+            endDate: p26ParentWaitEnd,
+            signedAt: utcDateOffset(-349),
+            deposit: 500000,
+            servicePriceIndices: [55],
+            withRevisionRecord: true,
+        },
+        {
+            num: 227,
+            code: "HD-DV-REN-REJECTED-227",
+            providerNum: 26,
+            custNum: 111,
+            roomNum: null,
+            status: "ACTIVE",
+            startDate: p1ActiveStart,
+            endDate: utcDateOffset(28),
+            signedAt: utcDateOffset(-349),
+            deposit: 0,
+            servicePriceIndices: [57],
+            withRevisionRecord: true,
+        },
+        {
+            num: 228,
+            code: "HD-DV-REN-EXPIRED-228",
+            providerNum: 26,
+            custNum: 112,
+            roomNum: null,
+            status: "EXPIRED",
+            startDate: utcDateOffset(-380),
+            endDate: utcDateOffset(-12),
+            signedAt: utcDateOffset(-379),
+            deposit: 0,
+            servicePriceIndices: [56],
+            settlementStatus: "PENDING_SETTLEMENT",
+            withRevisionRecord: true,
+        },
+        {
+            num: 229,
+            code: "HD-DV-REN-CANCELLED-229",
+            providerNum: 26,
+            custNum: 113,
+            roomNum: null,
+            status: "EXPIRED",
+            startDate: utcDateOffset(-390),
+            endDate: utcDateOffset(-20),
+            signedAt: utcDateOffset(-389),
+            deposit: 0,
+            servicePriceIndices: [55],
+            settlementStatus: "SETTLED",
+            withRevisionRecord: true,
+        },
+        // Edge case 1 (Provider 1): Trùng phòng 22 (khách khác có HĐ WAIT gối lịch sau khi HĐ 230 kết thúc)
+        {
+            num: 230,
+            code: "HD-REN-CONFLICT-SRC-230",
+            providerNum: 1,
+            custNum: 119,
+            roomNum: 22,
+            status: "ACTIVE",
+            startDate: p1ActiveStart,
+            endDate: utcDateOffset(15),
+            signedAt: utcDateOffset(-349),
+            deposit: 5500000,
+            servicePriceIndices: [1, 2, 3],
+            withRevisionRecord: true,
+        },
+        {
+            num: 231,
+            code: "HD-REN-CONFLICT-OCCUPIER-231",
+            providerNum: 1,
+            custNum: 120,
+            roomNum: 22,
+            status: "WAIT",
+            startDate: utcDateOffset(20),
+            endDate: utcDateOffset(385),
+            signedAt: utcDateOffset(-2),
+            deposit: 5500000,
+            servicePriceIndices: [1, 2, 3],
+            withRevisionRecord: true,
+        },
+        // Edge case 2 (Provider 1): Lệch revision (contract ở revision 2 nhưng request giữ expectedContractRevision = 1)
+        {
+            num: 232,
+            code: "HD-REN-STALE-REV-232",
+            providerNum: 1,
+            custNum: 121,
+            roomNum: 23,
+            status: "ACTIVE",
+            startDate: utcDateOffset(-345),
+            endDate: utcDateOffset(20),
+            signedAt: utcDateOffset(-344),
+            deposit: 6000000,
+            servicePriceIndices: [1, 2, 3],
+            revision: 2,
+            withRevisionRecord: true,
+        },
+        // Edge case 3 (Provider 1): HĐ ACTIVE đã quá endDate (bắt đầu gia hạn phải tự nâng về hôm nay)
+        {
+            num: 233,
+            code: "HD-REN-PASTEND-233",
+            providerNum: 1,
+            custNum: 122,
+            roomNum: 24,
+            status: "ACTIVE",
+            startDate: utcDateOffset(-370),
+            endDate: utcDateOffset(-5),
+            signedAt: utcDateOffset(-369),
+            deposit: 5000000,
+            servicePriceIndices: [1, 2, 3],
+            withRevisionRecord: true,
+        },
+        // Edge case 4 (Provider 1): HĐ gốc & bản nháp gia hạn không cần ký số (requireSignature = false)
+        {
+            num: 234,
+            code: "HD-REN-NOSIG-SRC-234",
+            providerNum: 1,
+            custNum: 123,
+            roomNum: 25,
+            status: "ACTIVE",
+            requireSignature: false,
+            startDate: utcDateOffset(-347),
+            endDate: utcDateOffset(18),
+            signedAt: null,
+            deposit: 4500000,
+            servicePriceIndices: [1, 2, 3],
+            withRevisionRecord: true,
+        },
+    ];
+
+    const renewalChildSpecs: SeedRenewalContractSpec[] = [
+        // Provider 1 children
+        {
+            num: 212,
+            code: "HD-REN-NEW-DRAFT-212",
+            providerNum: 1,
+            custNum: 109,
+            roomNum: 14,
+            status: "DRAFT",
+            startDate: p1ParentDraftEnd,
+            endDate: addMonthsUtc(p1ParentDraftEnd, 12),
+            signedAt: null,
+            deposit: 6000000,
+            servicePriceIndices: [1, 2, 3],
+            renewedFromNum: 211,
+            revision: 1,
+            termsParamsExtra: { renewalSource: "CUSTOMER_REQUEST", renewalRequestId: renewalRequestId(6) },
+        },
+        {
+            num: 214,
+            code: "HD-REN-NEW-SIGN-214",
+            providerNum: 1,
+            custNum: 112,
+            roomNum: 15,
+            status: "PENDING_SIGNATURE",
+            startDate: p1ParentSignEnd,
+            endDate: addMonthsUtc(p1ParentSignEnd, 6),
+            signedAt: null,
+            deposit: 6000000,
+            servicePriceIndices: [1, 2, 3],
+            renewedFromNum: 213,
+            fileNum: 214,
+            revision: 2,
+            withRevisionRecord: true,
+            termsParamsExtra: { renewalSource: "CUSTOMER_REQUEST", renewalRequestId: renewalRequestId(7) },
+        },
+        {
+            num: 216,
+            code: "HD-REN-NEW-WAIT-216",
+            providerNum: 1,
+            custNum: 113,
+            roomNum: 16,
+            status: "WAIT",
+            startDate: p1ParentWaitEnd,
+            endDate: addMonthsUtc(p1ParentWaitEnd, 12),
+            signedAt: utcDateOffset(-2),
+            deposit: 7000000,
+            servicePriceIndices: [1, 2, 3],
+            renewedFromNum: 215,
+            fileNum: 216,
+            revision: 2,
+            withRevisionRecord: true,
+            termsParamsExtra: { renewalSource: "CUSTOMER_REQUEST", renewalRequestId: renewalRequestId(8) },
+        },
+        {
+            num: 221,
+            code: "HD-REN-PROACTIVE-NEW-221",
+            providerNum: 1,
+            custNum: 117,
+            roomNum: 20,
+            status: "DRAFT",
+            startDate: p1ProactiveParentEnd,
+            endDate: addMonthsUtc(p1ProactiveParentEnd, 12),
+            signedAt: null,
+            deposit: 6000000,
+            servicePriceIndices: [1, 2, 3],
+            renewedFromNum: 220,
+            revision: 1,
+            termsParamsExtra: { renewalSource: "PROVIDER_PROACTIVE" },
+        },
+        {
+            num: 235,
+            code: "HD-REN-NOSIG-DRAFT-235",
+            providerNum: 1,
+            custNum: 123,
+            roomNum: 25,
+            status: "DRAFT",
+            requireSignature: false,
+            startDate: utcDateOffset(18),
+            endDate: addMonthsUtc(utcDateOffset(18), 6),
+            signedAt: null,
+            deposit: 4500000,
+            servicePriceIndices: [1, 2, 3],
+            renewedFromNum: 234,
+            revision: 1,
+            termsParamsExtra: { renewalSource: "CUSTOMER_REQUEST", renewalRequestId: renewalRequestId(15) },
+        },
+        // Provider 26 children
+        {
+            num: 224,
+            code: "HD-DV-REN-NEW-DRAFT-224",
+            providerNum: 26,
+            custNum: 109,
+            roomNum: null,
+            status: "DRAFT",
+            startDate: p26ParentDraftEnd,
+            endDate: addMonthsUtc(p26ParentDraftEnd, 12),
+            signedAt: null,
+            deposit: 0,
+            servicePriceIndices: [56],
+            renewedFromNum: 223,
+            revision: 1,
+            termsParamsExtra: { renewalSource: "CUSTOMER_REQUEST", renewalRequestId: renewalRequestId(24) },
+        },
+        {
+            num: 226,
+            code: "HD-DV-REN-NEW-WAIT-226",
+            providerNum: 26,
+            custNum: 110,
+            roomNum: null,
+            status: "WAIT",
+            startDate: p26ParentWaitEnd,
+            endDate: addMonthsUtc(p26ParentWaitEnd, 6),
+            signedAt: utcDateOffset(-1),
+            deposit: 500000,
+            servicePriceIndices: [55],
+            renewedFromNum: 225,
+            fileNum: 226,
+            revision: 2,
+            withRevisionRecord: true,
+            termsParamsExtra: { renewalSource: "CUSTOMER_REQUEST", renewalRequestId: renewalRequestId(25) },
+        },
+    ];
+
+    const insertRenewalContractBatch = async (specs: SeedRenewalContractSpec[]) => {
+        const cRows: any[] = [];
+        const csRows: any[] = [];
+        const ctRows: any[] = [];
+        const fileRows: any[] = [];
+        const revRows: any[] = [];
+
+        for (const spec of specs) {
+            const cId = contract(spec.num);
+            const termsParameters = {
+                depositRefundDays: 15,
+                meterBillingDay: 25,
+                paymentDueDays: 5,
+                curePeriodDays: 10,
+                silentAcceptanceHours: 48,
+                ...(spec.termsParamsExtra || {}),
+            };
+            const revNum = spec.revision ?? 1;
+
+            cRows.push({
+                id: cId,
+                contractNumber: spec.code,
+                providerId: providerId(spec.providerNum),
+                roomId: spec.roomNum ? roomId(spec.roomNum) : null,
+                customerId: userId(spec.custNum),
+                startDate: spec.startDate,
+                endDate: spec.endDate,
+                status: spec.status,
+                requireSignature: spec.requireSignature ?? true,
+                signedAt: spec.signedAt,
+                depositAmount: spec.deposit as any,
+                settlementStatus: spec.settlementStatus ?? "NONE",
+                renewedFromContractId: spec.renewedFromNum ? contract(spec.renewedFromNum) : null,
+                termsParameters,
+                revision: revNum,
+                createdAt: spec.startDate < now ? spec.startDate : utcDateOffset(-3),
+                updatedAt: now,
+            });
+
+            renewalContractMetaMap.set(cId, {
+                customerId: userId(spec.custNum),
+                providerId: providerId(spec.providerNum),
+                endDate: spec.endDate,
+                revision: revNum,
+                revisionId: spec.withRevisionRecord ? contractRevisionId(spec.num) : null,
+            });
+
+            if (spec.fileNum) {
+                fileRows.push({
+                    id: fileId(spec.fileNum),
+                    contractId: cId,
+                    pdfUrl: `https://cdn.servicehub.local/seed-contracts/${spec.code}.pdf`,
+                    hashContract: sha256(`HASH-${cId}`),
+                });
+            }
+
+            spec.servicePriceIndices.forEach((pIdx, idx) => {
+                csRows.push({
+                    id: contractService(spec.num * 10 + idx + 1),
+                    contractId: cId,
+                    servicePriceId: priceId(pIdx),
+                    quantity: "1.00" as any,
+                    createdAt: now,
+                });
+            });
+
+            for (let t = 1; t <= 12; t++) {
+                ctRows.push({
+                    id: contractTermId(spec.num * 20 + t),
+                    contractId: cId,
+                    termId: termId(t),
+                    createdAt: now,
+                });
+            }
+
+            if (spec.withRevisionRecord) {
+                revRows.push({
+                    id: contractRevisionId(spec.num),
+                    contractId: cId,
+                    revisionNumber: revNum,
+                    renderedPdfHash: sha256(`HASH-${cId}`),
+                    signedPdfUrl: spec.signedAt ? `https://storage.servicehub.vn/contracts/${spec.code}-signed.pdf` : null,
+                    termsSnapshot: {
+                        depositAmount: spec.deposit,
+                        termsParameters,
+                        terms: activeTerms,
+                    },
+                    triggersSnapshot: { triggers: ["TRIG_CONTRACT_ACTIVATE", "TRIG_EXPIRY_NOTICE_30D"] },
+                    signedAt: spec.signedAt ?? now,
+                    createdAt: now,
+                });
+            }
+        }
+
+        await prisma.contract.createMany({ data: cRows, skipDuplicates: true });
+        await Promise.all([
+            prisma.contractService.createMany({ data: csRows, skipDuplicates: true }),
+            prisma.contractTerm.createMany({ data: ctRows, skipDuplicates: true }),
+            fileRows.length > 0 ? prisma.contractFile.createMany({ data: fileRows, skipDuplicates: true }) : Promise.resolve(),
+            revRows.length > 0 ? prisma.contractRevision.createMany({ data: revRows, skipDuplicates: true }) : Promise.resolve(),
+        ]);
+    };
+
+    await insertRenewalContractBatch(renewalParentSpecs);
+    await insertRenewalContractBatch(renewalChildSpecs);
+
+    type RenewalRequestSeedInput = {
+        reqNum: number;
+        contractNum: number;
+        extendMonths: number;
+        status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED" | "EXPIRED";
+        resultingContractNum?: number;
+        resultingContractRevision?: number;
+        expectedContractRevisionOverride?: number;
+        requestedEndDateOverride?: Date;
+        reviewedAt?: Date;
+        decisionNote?: string;
+        createdDaysAgo: number;
+    };
+
+    const renewalRequestSeeds: RenewalRequestSeedInput[] = [
+        // Provider 1 (PROPERTY_MANAGER - support@vinhomes.vn)
+        { reqNum: 1, contractNum: 9, extendMonths: 12, status: "PENDING", createdDaysAgo: 2 },
+        { reqNum: 2, contractNum: 210, extendMonths: 6, status: "PENDING", createdDaysAgo: 1 },
+        { reqNum: 3, contractNum: 6, extendMonths: 12, status: "PENDING", createdDaysAgo: 1 },
+        { reqNum: 4, contractNum: 7, extendMonths: 6, status: "PENDING", createdDaysAgo: 3 },
+        { reqNum: 5, contractNum: 181, extendMonths: 12, status: "PENDING", createdDaysAgo: 2 },
+        {
+            reqNum: 6,
+            contractNum: 211,
+            extendMonths: 12,
+            status: "APPROVED",
+            resultingContractNum: 212,
+            resultingContractRevision: 1,
+            reviewedAt: utcDateOffset(-2),
+            decisionNote: "Đã duyệt gia hạn thêm 12 tháng, tạo bản nháp HD-REN-NEW-DRAFT-212 chờ hoàn thiện & ký.",
+            createdDaysAgo: 4,
+        },
+        {
+            reqNum: 7,
+            contractNum: 213,
+            extendMonths: 6,
+            status: "APPROVED",
+            resultingContractNum: 214,
+            resultingContractRevision: 2,
+            reviewedAt: utcDateOffset(-3),
+            decisionNote: "Provider đã ký số và gửi HĐ gia hạn HD-REN-NEW-SIGN-214 cho khách hàng.",
+            createdDaysAgo: 5,
+        },
+        {
+            reqNum: 8,
+            contractNum: 215,
+            extendMonths: 12,
+            status: "APPROVED",
+            resultingContractNum: 216,
+            resultingContractRevision: 2,
+            reviewedAt: utcDateOffset(-4),
+            decisionNote: "Hai bên đã xác nhận xong, HĐ HD-REN-NEW-WAIT-216 đang ở trạng thái WAIT chờ ngày hiệu lực.",
+            createdDaysAgo: 7,
+        },
+        {
+            reqNum: 9,
+            contractNum: 217,
+            extendMonths: 12,
+            status: "REJECTED",
+            reviewedAt: utcDateOffset(-1),
+            decisionNote: "Tòa nhà có kế hoạch bảo trì hệ thống kỹ thuật tầng 17 trong quý tới, chưa thể gia hạn.",
+            createdDaysAgo: 5,
+        },
+        {
+            reqNum: 10,
+            contractNum: 218,
+            extendMonths: 6,
+            status: "CANCELLED",
+            decisionNote: "Khách hàng chủ động rút yêu cầu gia hạn trước khi duyệt.",
+            createdDaysAgo: 20,
+        },
+        {
+            reqNum: 11,
+            contractNum: 219,
+            extendMonths: 12,
+            status: "EXPIRED",
+            decisionNote: "Yêu cầu gia hạn quá hạn do hợp đồng gốc đã hết hiệu lực.",
+            createdDaysAgo: 18,
+        },
+        { reqNum: 12, contractNum: 230, extendMonths: 12, status: "PENDING", createdDaysAgo: 1 },
+        { reqNum: 13, contractNum: 232, extendMonths: 12, status: "PENDING", expectedContractRevisionOverride: 1, createdDaysAgo: 2 },
+        {
+            reqNum: 14,
+            contractNum: 233,
+            extendMonths: 12,
+            status: "PENDING",
+            requestedEndDateOverride: addMonthsUtc(utcDateOffset(0), 12),
+            createdDaysAgo: 1,
+        },
+        {
+            reqNum: 15,
+            contractNum: 234,
+            extendMonths: 6,
+            status: "APPROVED",
+            resultingContractNum: 235,
+            resultingContractRevision: 1,
+            reviewedAt: utcDateOffset(-1),
+            decisionNote: "Đã duyệt gia hạn không yêu cầu ký số, bản nháp sẵn sàng gửi khách xác nhận.",
+            createdDaysAgo: 3,
+        },
+        // Provider 26 (EXTERNAL_SERVICE - support@vinhomes.vn)
+        { reqNum: 21, contractNum: 136, extendMonths: 12, status: "PENDING", createdDaysAgo: 1 },
+        { reqNum: 22, contractNum: 183, extendMonths: 6, status: "PENDING", createdDaysAgo: 2 },
+        { reqNum: 23, contractNum: 185, extendMonths: 12, status: "PENDING", createdDaysAgo: 3 },
+        {
+            reqNum: 24,
+            contractNum: 223,
+            extendMonths: 12,
+            status: "APPROVED",
+            resultingContractNum: 224,
+            resultingContractRevision: 1,
+            reviewedAt: utcDateOffset(-2),
+            decisionNote: "Đã duyệt gia hạn gói dịch vụ ngoài 12 tháng, tạo bản nháp HD-DV-REN-NEW-DRAFT-224.",
+            createdDaysAgo: 4,
+        },
+        {
+            reqNum: 25,
+            contractNum: 225,
+            extendMonths: 6,
+            status: "APPROVED",
+            resultingContractNum: 226,
+            resultingContractRevision: 2,
+            reviewedAt: utcDateOffset(-3),
+            decisionNote: "Đã hoàn tất xác nhận HĐ dịch vụ gia hạn HD-DV-REN-NEW-WAIT-226, chờ ngày hiệu lực.",
+            createdDaysAgo: 6,
+        },
+        {
+            reqNum: 26,
+            contractNum: 227,
+            extendMonths: 12,
+            status: "REJECTED",
+            reviewedAt: utcDateOffset(-1),
+            decisionNote: "Nhà cung cấp điều chỉnh biểu phí gói dịch vụ định kỳ, vui lòng tạo hợp đồng gói mới.",
+            createdDaysAgo: 4,
+        },
+        {
+            reqNum: 27,
+            contractNum: 228,
+            extendMonths: 6,
+            status: "EXPIRED",
+            decisionNote: "Yêu cầu gia hạn dịch vụ đã quá hạn do hợp đồng gốc hết hiệu lực.",
+            createdDaysAgo: 16,
+        },
+        {
+            reqNum: 28,
+            contractNum: 229,
+            extendMonths: 12,
+            status: "CANCELLED",
+            decisionNote: "Khách hàng hủy yêu cầu gia hạn gói dịch vụ tiện ích.",
+            createdDaysAgo: 25,
+        },
+        // Provider 2 (Tenant isolation test - không hiển thị với support@vinhomes.vn)
+        { reqNum: 29, contractNum: 19, extendMonths: 6, status: "PENDING", createdDaysAgo: 2 },
+    ];
+
+    const renewalRequestRows = renewalRequestSeeds.map((item) => {
+        const cId = contract(item.contractNum);
+        const meta = renewalContractMetaMap.get(cId);
+        if (!meta || !meta.endDate) {
+            throw new Error(`Missing contract metadata or endDate for contract(${item.contractNum})`);
+        }
+        const currentEndDate = new Date(Date.UTC(
+            meta.endDate.getUTCFullYear(),
+            meta.endDate.getUTCMonth(),
+            meta.endDate.getUTCDate(),
+        ));
+        const requestedEndDate = item.requestedEndDateOverride ?? addMonthsUtc(currentEndDate, item.extendMonths);
+        const expectedContractRevision = item.expectedContractRevisionOverride ?? meta.revision;
+        const expectedContractRevisionId = item.expectedContractRevisionOverride !== undefined ? null : (meta.revisionId ?? null);
+        return {
+            id: renewalRequestId(item.reqNum),
+            contractId: cId,
+            customerId: meta.customerId,
+            providerId: meta.providerId,
+            currentEndDate,
+            requestedEndDate,
+            expectedContractRevision,
+            expectedContractRevisionId,
+            status: item.status,
+            resultingContractId: item.resultingContractNum ? contract(item.resultingContractNum) : null,
+            resultingContractRevision: item.resultingContractRevision ?? null,
+            reviewedAt: item.reviewedAt ?? null,
+            decisionNote: item.decisionNote ?? null,
+            createdAt: utcDateOffset(-item.createdDaysAgo),
+            updatedAt: item.reviewedAt ?? utcDateOffset(-item.createdDaysAgo),
+        };
+    });
+
+    await prisma.contractRenewalRequest.createMany({ data: renewalRequestRows, skipDuplicates: true });
+
     console.log(`✅ Seed Contract Service thành công:`);
-    console.log(`   - ${contractInserts.length + scenarioContracts.length} Hợp đồng (120 BĐS, 48 Dịch vụ ngoài, 14 kịch bản Triggers/Phương án A & 3 Saga).`);
+    console.log(`   - ${contractInserts.length + scenarioContracts.length + renewalParentSpecs.length + renewalChildSpecs.length} Hợp đồng (bao gồm ${renewalParentSpecs.length + renewalChildSpecs.length} hợp đồng mẫu gia hạn cho support@vinhomes.vn).`);
+    console.log(`   - ${renewalRequestRows.length} Yêu cầu gia hạn hợp đồng (Provider 1: 15, Provider 26: 8, Provider 2 cách ly tenant: 1).`);
     console.log(`   - ${contractFileInserts.length} + ${scenarioContracts.filter((s) => s.fileNum).length} File PDF ký kết kèm SHA-256 hash (gồm 2 file cố tình sai hash để test Tamper).`);
     console.log(`   - ${billingPeriodInserts.length} Kỳ thanh toán định kỳ.`);
     console.log(`   - ${contractTermInserts.length} Điều khoản pháp lý gắn hợp đồng.`);

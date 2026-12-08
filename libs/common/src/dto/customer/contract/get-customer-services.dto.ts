@@ -7,6 +7,7 @@ const STATUSES = [
     "PENDING_SIGNATURE",
     "PENDING_PAYMENT",
     "ACTIVE",
+    "WAIT",
     "EXPIRED",
     "CANCELLED",
     "TERMINATED",

@@ -23,6 +23,8 @@ export class ContractEventPatterns {
   public static readonly PENALTY_ENFORCED = 'contract.penalty_enforced.v1';
   public static readonly RESTRICTION_LIFTED = 'contract.restriction_lifted.v1';
   public static readonly APPEAL_REMEDIED = 'contract.appeal_remedied.v1';
+  public static readonly RENEWAL_APPROVED = 'contract.renewal_approved.v1';
+  public static readonly RENEWAL_REJECTED = 'contract.renewal_rejected.v1';
 }
 
 export class BillingEventPatterns {
@@ -30,6 +32,7 @@ export class BillingEventPatterns {
   public static readonly INVOICE_ISSUED = 'billing.invoice_issued.v1';
   public static readonly INVOICE_CANCELLED = 'billing.invoice_cancelled.v1';
   public static readonly REFUND_REQUESTED = 'billing.refund_requested.v1';
+  public static readonly VIOLATION_REFUND_APPROVED = 'billing.violation_refund_approved.v1';
   public static readonly FINE_INVOICE_CREATED = 'billing.fine_invoice_created.v1';
   public static readonly INVOICE_MARKED_OVERDUE = 'billing.invoice_marked_overdue.v1';
   public static readonly PAYMENT_REMIND = 'billing.payment_remind.v1';
@@ -39,6 +42,7 @@ export class BillingEventPatterns {
   public static readonly B2C_COMPENSATION_PROPOSED = 'billing.b2c_cancellation_compensation_proposed.v1';
   public static readonly ESCROW_RELEASE_REQUESTED = 'billing.escrow_release_requested.v1';
   public static readonly WARRANTY_DEPOSIT_RELEASED = 'billing.warranty_deposit_released.v1';
+  public static readonly DEPOSIT_REFUND_REQUESTED = 'billing.deposit_refund_requested.v1';
 }
 
 export class MeteringEventPatterns {
@@ -84,6 +88,10 @@ export class TriggerEventPatterns {
   public static readonly AWAITING_APPROVAL = 'trigger.awaiting_approval.v1';
 }
 
+export class AiDisputeEventPatterns {
+  public static readonly REQUESTED = 'ai.dispute.requested.v1';
+}
+
 const CONTRACT_SOURCES = ['contract-service', 'servicehub.contract', 'servicehub.internal'];
 const BILLING_SOURCES = ['billing-service', 'servicehub.billing', 'servicehub.internal'];
 const CATALOG_SOURCES = ['catalog-service', 'servicehub.catalog', 'servicehub.internal'];
@@ -117,11 +125,14 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [ContractEventPatterns.PENALTY_ENFORCED]: CONTRACT_SOURCES,
   [ContractEventPatterns.RESTRICTION_LIFTED]: CONTRACT_SOURCES,
   [ContractEventPatterns.APPEAL_REMEDIED]: CONTRACT_SOURCES,
+  [ContractEventPatterns.RENEWAL_APPROVED]: CONTRACT_SOURCES,
+  [ContractEventPatterns.RENEWAL_REJECTED]: CONTRACT_SOURCES,
 
   [BillingEventPatterns.INVOICE_PAID]: BILLING_SOURCES,
   [BillingEventPatterns.INVOICE_ISSUED]: BILLING_SOURCES,
   [BillingEventPatterns.INVOICE_CANCELLED]: BILLING_SOURCES,
   [BillingEventPatterns.REFUND_REQUESTED]: BILLING_SOURCES,
+  [BillingEventPatterns.VIOLATION_REFUND_APPROVED]: CONTRACT_SOURCES,
   [BillingEventPatterns.FINE_INVOICE_CREATED]: BILLING_SOURCES,
   [BillingEventPatterns.INVOICE_MARKED_OVERDUE]: BILLING_SOURCES,
   [BillingEventPatterns.PAYMENT_REMIND]: [...CONTRACT_SOURCES, ...BILLING_SOURCES],
@@ -131,6 +142,7 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [BillingEventPatterns.B2C_COMPENSATION_PROPOSED]: CONTRACT_SOURCES,
   [BillingEventPatterns.ESCROW_RELEASE_REQUESTED]: CONTRACT_SOURCES,
   [BillingEventPatterns.WARRANTY_DEPOSIT_RELEASED]: CONTRACT_SOURCES,
+  [BillingEventPatterns.DEPOSIT_REFUND_REQUESTED]: CONTRACT_SOURCES,
 
   [MeteringEventPatterns.WINDOW_OPENED]: CONTRACT_SOURCES,
   [MeteringEventPatterns.SPIKE_DETECTED]: BILLING_SOURCES,
@@ -159,6 +171,7 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [SecurityEventPatterns.INTEGRITY_TAMPER_DETECTED]: CONTRACT_SOURCES,
   [TriggerEventPatterns.EXECUTED_SAFE]: CONTRACT_SOURCES,
   [TriggerEventPatterns.AWAITING_APPROVAL]: CONTRACT_SOURCES,
+  [AiDisputeEventPatterns.REQUESTED]: CONTRACT_SOURCES,
 };
 
 export function isAllowedEventSource(eventType: string, source?: string): boolean {

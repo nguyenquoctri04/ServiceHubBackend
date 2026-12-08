@@ -23,6 +23,9 @@ describe('InvoicesService', () => {
         findUnique: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue({ id: 'ledger-refund-1' }),
       },
+      settlementPlan: {
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
     };
     const prisma = customPrisma ?? {
       invoice: { findFirst: jest.fn().mockResolvedValue({ id: invoice.id }) },
@@ -225,6 +228,19 @@ describe('InvoicesService', () => {
   describe('handleContractActivationFailedEvent', () => {
     it('claims inbox, marks refund requested, increments revision and marks processed', async () => {
       const { service, inboxService, outboxService, tx } = makeService();
+      const paidInvoice = {
+        id: 'invoice-1',
+        invoiceNumber: 'INV-1',
+        contractId: 'contract-1',
+        customerId: 'customer-1',
+        providerId: 'provider-1',
+        total: 1000000,
+        revision: 1,
+        status: 'PAID',
+        payments: [],
+      };
+      tx.invoice.findUnique.mockResolvedValueOnce(paidInvoice);
+      tx.invoice.update.mockResolvedValueOnce({ ...paidInvoice, revision: 2 });
 
       const envelope: any = {
         id: 'evt-fail-1',
@@ -329,7 +345,7 @@ describe('InvoicesService', () => {
       expect(tx.ledger.create).toHaveBeenCalledWith(expect.objectContaining({
         data: expect.objectContaining({
           invoiceId: 'paid-invoice-1', type: 'REFUND', status: 'PENDING', amount: 125000,
-          violation_case_id: 'case-1', referenceId: 'DISPUTE-REFUND-case-1',
+          violationCaseId: 'case-1', referenceId: 'DISPUTE-REFUND-case-1',
         }),
       }));
       expect(outboxService.publishLocal).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({

@@ -50,6 +50,48 @@ export class CustomerServicesController {
         return this.service.getDetail(payload.serviceId, payload.customerId);
     }
 
+    @MessagePattern({ cmd: CustomerPatterns.CREATE_SERVICE_REPORT })
+    async createServiceReport(
+        @Payload() payload: {
+            serviceId: string;
+            reporterId: string;
+            reason: string;
+            providerId?: string;
+            type?: "CUSTOMER_CLOSE" | "PROVIDER_REOPEN";
+        },
+    ) {
+        return this.service.createServiceReport(payload);
+    }
+
+    @MessagePattern({ cmd: CustomerPatterns.GET_MY_SERVICE_REPORTS })
+    async getMyServiceReports(@Payload() payload: { reporterId: string }) {
+        return this.service.getMyServiceReports(payload.reporterId);
+    }
+
+    @MessagePattern({ cmd: CustomerPatterns.ADMIN_LIST_SERVICE_REPORTS })
+    async adminListServiceReports(@Payload() payload: {
+        status?: string;
+        type?: string;
+        page?: number;
+        limit?: number;
+    }) {
+        return this.service.adminListServiceReports(payload);
+    }
+
+    @MessagePattern({ cmd: CustomerPatterns.ADMIN_GET_SERVICE_REPORT_DETAIL })
+    async adminGetServiceReportDetail(@Payload() payload: { reportId: string }) {
+        return this.service.adminGetServiceReportDetail(payload.reportId);
+    }
+
+    @MessagePattern({ cmd: CustomerPatterns.ADMIN_REVIEW_SERVICE_REPORT })
+    async adminReviewServiceReport(@Payload() payload: {
+        reportId: string;
+        decision: "APPROVE" | "REJECT";
+        rejectionReason?: string;
+    }) {
+        return this.service.adminReviewServiceReport(payload);
+    }
+
     @MessagePattern({ cmd: CustomerPatterns.GET_RELATED_SERVICES })
     async getRelated(
         @Payload()

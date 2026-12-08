@@ -1,5 +1,6 @@
-import { Prisma } from "@prisma/client-catalog";
+import { Prisma, ServiceReportStatus, ServiceReportType, ServiceStatus } from "@prisma/client-catalog";
 import { Inject, Injectable } from "@nestjs/common";
+import { RpcException } from "@nestjs/microservices";
 import { PrismaService } from "../prisma/prisma.service";
 import {
     MarketplaceServiceDto,
@@ -30,6 +31,435 @@ export class CustomerServicesService {
 
         private readonly configService: ConfigService,
     ) {}
+
+    async adminListServiceReports(params: {
+        status?: string;
+        type?: string;
+        page?: number;
+        limit?: number;
+    }) {
+        const page = Math.max(1, Math.floor(params.page ?? 1));
+        const limit = Math.min(100, Math.max(1, Math.floor(params.limit ?? 20)));
+        const where: Prisma.ServiceReportWhereInput = {
+            ...(params.status && params.status !== "ALL" ? { status: params.status as any } : {}),
+            ...(params.type && params.type !== "ALL" ? { type: params.type as any } : {}),
+        };
+        const [total, data] = await this.prisma.$transaction([
+            this.prisma.serviceReport.count({ where }),
+            this.prisma.serviceReport.findMany({
+                where,
+                orderBy: { reportedAt: "desc" },
+                skip: (page - 1) * limit,
+                take: limit,
+                include: {
+                    service: {
+                        select: { id: true, name: true, providerId: true, status: true },
+                    },
+                },
+            }),
+        ]);
+        const customerIds = data
+            .filter((report) => report.type === ServiceReportType.CUSTOMER_CLOSE)
+            .map((report) => report.reporterId);
+        const providerIds = data
+            .filter((report) => report.type === ServiceReportType.PROVIDER_REOPEN)
+            .map((report) => report.reporterId);
+
+        const [customerNames, providers] = await Promise.all([
+            customerIds.length > 0
+                ? this.secureRpc.send<Record<string, string>>(
+                      this.identityClient,
+                      { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES },
+                      { identityIds: customerIds },
+                  )
+                : {},
+            providerIds.length > 0
+                ? this.secureRpc.send<Array<{ id: string; providerName: string }>>(
+                      this.identityClient,
+                      { cmd: CustomerPatterns.GET_PROVIDER_SUMMARY },
+                      { providerIds },
+                  )
+                : [],
+        ]);
+        const providerNames = new Map(
+            providers.map((provider) => [provider.id, provider.providerName] as const),
+        );
+
+        return {
+            data: data.map((report) => ({
+                ...report,
+                reporterName:
+                    report.type === ServiceReportType.CUSTOMER_CLOSE
+                        ? customerNames[report.reporterId] ?? "Khách hàng"
+                        : providerNames.get(report.reporterId) ?? "Nhà cung cấp",
+            })),
+            total,
+            page,
+            limit,
+            totalPages: Math.ceil(total / limit),
+        };
+    }
+
+    async adminGetServiceReportDetail(reportId: string) {
+        const now = new Date();
+        const report = await this.prisma.serviceReport.findUnique({
+            where: { id: reportId },
+            include: {
+                service: {
+                    include: {
+                        category: true,
+                        images: { orderBy: { displayOrder: "asc" } },
+                        prices: {
+                            where: {
+                                effectiveFrom: { lte: now },
+                                OR: [
+                                    { effectiveTo: null },
+                                    { effectiveTo: { gte: now } },
+                                ],
+                            },
+                            orderBy: { createdAt: "desc" },
+                            take: 1,
+                        },
+                        requirements: {
+                            where: { status: "ACTIVE" },
+                            include: {
+                                additionalService: {
+                                    include: {
+                                        prices: {
+                                            where: {
+                                                effectiveFrom: { lte: now },
+                                                OR: [
+                                                    { effectiveTo: null },
+                                                    { effectiveTo: { gte: now } },
+                                                ],
+                                            },
+                                            orderBy: { createdAt: "desc" },
+                                            take: 1,
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        });
+
+        if (!report) {
+            throw new RpcException({
+                statusCode: 404,
+                message: "Không tìm thấy báo cáo dịch vụ.",
+            });
+        }
+
+        const service = report.service;
+        const provider = await this.fetchProvider(service.providerId);
+
+        return {
+            id: service.id,
+            name: service.name,
+            description: service.description,
+            address: service.address,
+            status: service.status,
+            requiresContract: service.requiresContract,
+            image: service.images[0]?.imageUrl ?? null,
+            images: service.images.map((image) => image.imageUrl),
+            distanceKm: null,
+            category: { id: service.category.id, name: service.category.name },
+            provider,
+            prices: service.prices.map((price) => ({
+                id: price.id,
+                price: Number(price.price),
+                unit: price.unit,
+            })),
+            requiredServices: service.requirements.map((requirement) => ({
+                id: requirement.additionalService.id,
+                name: requirement.additionalService.name,
+                description: requirement.additionalService.description,
+                price:
+                    requirement.additionalService.prices[0]?.price != null
+                        ? Number(requirement.additionalService.prices[0].price)
+                        : null,
+                unit: requirement.additionalService.prices[0]?.unit ?? null,
+            })),
+        };
+    }
+
+    async adminReviewServiceReport(input: {
+        reportId: string;
+        decision: "APPROVE" | "REJECT";
+        rejectionReason?: string;
+    }) {
+        const rejectionReason = input.rejectionReason?.trim();
+        if (input.decision !== "APPROVE" && input.decision !== "REJECT") {
+            throw new RpcException({ statusCode: 400, message: "Quyết định xử lý báo cáo không hợp lệ." });
+        }
+        if (input.decision === "REJECT" && !rejectionReason) {
+            throw new RpcException({ statusCode: 400, message: "Vui lòng nhập lý do từ chối báo cáo." });
+        }
+
+        return this.prisma.$transaction(async (tx) => {
+            const report = await tx.serviceReport.findUnique({
+                where: { id: input.reportId },
+                include: { service: { select: { id: true, name: true, description: true } } },
+            });
+            if (!report) {
+                throw new RpcException({ statusCode: 404, message: "Không tìm thấy báo cáo dịch vụ." });
+            }
+            if (report.status !== ServiceReportStatus.PENDING) {
+                throw new RpcException({ statusCode: 409, message: "Báo cáo này đã được xử lý." });
+            }
+
+            const approved = input.decision === "APPROVE";
+            const isCustomerReport = report.type === ServiceReportType.CUSTOMER_CLOSE;
+            const serviceStatus = isCustomerReport
+                ? (approved ? ServiceStatus.REJECT : ServiceStatus.ACTIVE)
+                : (approved ? ServiceStatus.ACTIVE : ServiceStatus.REJECT);
+            const now = new Date();
+
+            const updated = await tx.serviceReport.updateMany({
+                where: { id: report.id, status: ServiceReportStatus.PENDING },
+                data: {
+                    status: approved ? ServiceReportStatus.APPROVED : ServiceReportStatus.REJECTED,
+                    rejectionReason: approved ? null : rejectionReason,
+                    handledAt: now,
+                },
+            });
+            if (updated.count !== 1) {
+                throw new RpcException({ statusCode: 409, message: "Báo cáo này vừa được xử lý bởi quản trị viên khác." });
+            }
+
+            await tx.service.update({
+                where: { id: report.serviceId },
+                data: { status: serviceStatus, updatedAt: now },
+            });
+
+            if (approved) {
+                const text = [report.service.name, report.service.description]
+                    .filter((value): value is string => Boolean(value?.trim()))
+                    .join("\n");
+                if (text) {
+                    await tx.toxicTrainingData.create({
+                        data: { text, label: isCustomerReport ? 1 : 0 },
+                    });
+                }
+            }
+
+            return {
+                ...report,
+                status: approved ? ServiceReportStatus.APPROVED : ServiceReportStatus.REJECTED,
+                rejectionReason: approved ? null : rejectionReason,
+                handledAt: now,
+                service: { ...report.service, status: serviceStatus },
+            };
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    }
+
+    async createServiceReport(payload: {
+        serviceId: string;
+        reporterId: string;
+        reason: string;
+        providerId?: string;
+        type?: ServiceReportType;
+    }) {
+        const {
+            serviceId,
+            reporterId,
+            reason,
+            providerId,
+            type = ServiceReportType.CUSTOMER_CLOSE,
+        } = payload;
+
+        if (!Object.values(ServiceReportType).includes(type)) {
+            throw new RpcException({ statusCode: 400, message: "Loại báo cáo dịch vụ không hợp lệ." });
+        }
+
+        if (type === ServiceReportType.CUSTOMER_CLOSE) {
+            const service = await this.prisma.service.findUnique({
+                where: { id: serviceId },
+                select: { id: true, providerId: true },
+            });
+            if (!service) {
+                throw new RpcException({ statusCode: 404, message: "Không tìm thấy dịch vụ." });
+            }
+
+            const restrictions = await this.secureRpc.send<{
+                platformBlocked: boolean;
+                blockedProviderIds: string[];
+                blockedServiceIds: string[];
+            }>(
+                this.contractClient,
+                { cmd: CustomerPatterns.GET_MARKETPLACE_RESTRICTIONS },
+                {
+                    customerId: reporterId,
+                    serviceIds: [serviceId],
+                    providerIds: [service.providerId],
+                },
+            );
+            if (restrictions.platformBlocked) {
+                throw new RpcException({ statusCode: 403, message: "Tài khoản của bạn hiện không thể gửi báo cáo." });
+            }
+        }
+
+        try {
+            return await this.prisma.$transaction(async (tx) => {
+                // Serialize reports from the same user so parallel requests cannot exceed the limit.
+                await tx.$queryRaw`WITH report_lock AS MATERIALIZED (
+                    SELECT pg_advisory_xact_lock(hashtext(${reporterId}))
+                ) SELECT TRUE AS acquired FROM report_lock`;
+
+                // Serialize reports for the same service and prevent two open reviews at once.
+                const lockedServices = await tx.$queryRaw<Array<{ id: string }>>`
+                    SELECT id FROM service WHERE id = ${serviceId}::uuid FOR UPDATE`;
+                if (lockedServices.length === 0) {
+                    throw new RpcException({ statusCode: 404, message: "Không tìm thấy dịch vụ." });
+                }
+
+                const service = await tx.service.findUnique({
+                    where: { id: serviceId },
+                    select: { id: true, status: true, providerId: true },
+                });
+                if (!service) {
+                    throw new RpcException({ statusCode: 404, message: "Không tìm thấy dịch vụ." });
+                }
+                if (type === ServiceReportType.CUSTOMER_CLOSE && service.status !== ServiceStatus.ACTIVE) {
+                    throw new RpcException({
+                        statusCode: 409,
+                        message: "Chỉ có thể báo cáo dịch vụ đang hoạt động.",
+                    });
+                }
+                if (type === ServiceReportType.PROVIDER_REOPEN) {
+                    if (!providerId || providerId !== service.providerId) {
+                        throw new RpcException({ statusCode: 403, message: "Bạn không có quyền gửi yêu cầu cho dịch vụ này." });
+                    }
+                    if (service.status !== ServiceStatus.PENDING) {
+                        throw new RpcException({ statusCode: 409, message: "Chỉ có thể yêu cầu mở lại dịch vụ đang chờ duyệt." });
+                    }
+                }
+
+                const previousReport = await tx.serviceReport.findFirst({
+                    where: {
+                        reporterId,
+                        serviceId,
+                        type,
+                        status: ServiceReportStatus.PENDING,
+                    },
+                    select: { id: true },
+                });
+                if (previousReport) {
+                    throw new RpcException({
+                        statusCode: 409,
+                        message: "Bạn đã báo cáo dịch vụ này trước đó.",
+                    });
+                }
+
+                if (type === ServiceReportType.PROVIDER_REOPEN) {
+                    const handledProviderReport = await tx.serviceReport.findFirst({
+                        where: {
+                            reporterId,
+                            serviceId,
+                            type: ServiceReportType.PROVIDER_REOPEN,
+                            status: { in: [ServiceReportStatus.APPROVED, ServiceReportStatus.REJECTED] },
+                        },
+                        select: { id: true },
+                    });
+                    if (!handledProviderReport) {
+                        throw new RpcException({
+                            statusCode: 409,
+                            message: "Nhà cung cấp chỉ có thể gửi lại yêu cầu sau khi báo cáo trước đã được xử lý.",
+                        });
+                    }
+                }
+
+                const openReport = await tx.serviceReport.findFirst({
+                    where: { serviceId, status: "PENDING" },
+                    select: { id: true },
+                });
+                if (openReport) {
+                    throw new RpcException({
+                        statusCode: 409,
+                        message: type === ServiceReportType.CUSTOMER_CLOSE
+                            ? "Dịch vụ này đang được xem xét báo cáo."
+                            : "Yêu cầu mở lại dịch vụ này đang được xem xét.",
+                    });
+                }
+
+                const pendingReportCount = await tx.serviceReport.count({
+                    where: {
+                        reporterId,
+                        type: ServiceReportType.CUSTOMER_CLOSE,
+                        status: "PENDING",
+                    },
+                });
+                if (type === ServiceReportType.CUSTOMER_CLOSE && pendingReportCount >= 10) {
+                    throw new RpcException({
+                        statusCode: 409,
+                        message: "Bạn đang có 10 báo cáo chờ xử lý. Vui lòng chờ các báo cáo được xử lý.",
+                    });
+                }
+
+                const report = await tx.serviceReport.create({
+                    data: { reporterId, serviceId, type, reason: reason.trim() },
+                });
+
+                await tx.service.update({
+                    where: { id: serviceId },
+                    data: { status: ServiceStatus.REVIEW, updatedAt: new Date() },
+                });
+
+                return report;
+            }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+        } catch (error) {
+            if (error instanceof RpcException) throw error;
+
+            if (
+                type === ServiceReportType.CUSTOMER_CLOSE &&
+                error instanceof Prisma.PrismaClientKnownRequestError &&
+                error.code === "P2002"
+            ) {
+                throw new RpcException({
+                    statusCode: 409,
+                    message: type === ServiceReportType.CUSTOMER_CLOSE
+                        ? "Bạn đã báo cáo dịch vụ này trước đó."
+                        : "Bạn đã gửi yêu cầu mở lại dịch vụ này trước đó.",
+                });
+            }
+
+            if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") {
+                throw new RpcException({
+                    statusCode: 409,
+                    message: "Yêu cầu báo cáo đang bị tranh chấp. Vui lòng thử lại.",
+                });
+            }
+
+            throw error;
+        }
+    }
+
+    async getMyServiceReports(reporterId: string) {
+        return this.prisma.serviceReport.findMany({
+            where: {
+                reporterId,
+                type: ServiceReportType.CUSTOMER_CLOSE,
+            },
+            orderBy: { reportedAt: "desc" },
+            select: {
+                id: true,
+                serviceId: true,
+                reason: true,
+                status: true,
+                rejectionReason: true,
+                reportedAt: true,
+                handledAt: true,
+                service: {
+                    select: {
+                        name: true,
+                        status: true,
+                    },
+                },
+            },
+        });
+    }
 
     async getActiveServicesForPopular() {
         return this.prisma.service.findMany({
@@ -627,7 +1057,8 @@ export class CustomerServicesService {
                             { effectiveTo: { gte: now } },
                         ],
                     },
-                    orderBy: { effectiveFrom: "desc" },
+                    orderBy: { createdAt: "desc" },
+                    take: 1,
                 },
                 requirements: {
                     where: { status: "ACTIVE" },
@@ -642,7 +1073,7 @@ export class CustomerServicesService {
                                             { effectiveTo: { gte: now } },
                                         ],
                                     },
-                                    orderBy: { effectiveFrom: "desc" },
+                                    orderBy: { createdAt: "desc" },
                                     take: 1,
                                 },
                             },

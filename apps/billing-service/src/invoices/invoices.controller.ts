@@ -83,6 +83,13 @@ export class InvoicesController {
     return this.service.remindInvoice(payload.providerId, payload.invoiceId);
   }
 
+  @MessagePattern({ cmd: ProviderBillingPatterns.CONTRACT_BILLING_SUMMARY })
+  async getContractBillingSummary(
+    @Payload() payload: { contractId: string; providerId?: string },
+  ) {
+    return this.service.getContractBillingSummary(payload.contractId, payload.providerId);
+  }
+
   // ── Saga Event Consumers ───────────────────────────────────────────────────
 
   @EventPattern(ContractEventPatterns.CANCELLED)
@@ -125,6 +132,11 @@ export class InvoicesController {
     await this.domainEventsConsumer?.handleEscrowOrWarrantyRelease(envelope);
   }
 
+  @EventPattern(BillingEventPatterns.DEPOSIT_REFUND_REQUESTED)
+  async handleDepositRefundRequested(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handleDepositRefundRequested(envelope);
+  }
+
   @EventPattern(ContractEventPatterns.SERVICE_AUTO_ACCEPTED)
   async handleServiceAutoAccepted(@Payload() envelope: EventEnvelope<any>) {
     await this.domainEventsConsumer?.handleLifecycleAck(envelope);
@@ -160,6 +172,16 @@ export class InvoicesController {
   @MessagePattern({ cmd: ProviderBillingPatterns.ADMIN_INVOICES_STATS })
   async adminGetStats() {
     return this.service.adminGetStats();
+  }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.ADMIN_PAID_INVOICES_BY_CONTRACT })
+  async adminPaidInvoicesByContract(@Payload() payload: { contractId: string }) {
+    return this.service.adminPaidInvoicesByContract(payload.contractId);
+  }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.CONTRACT_INVOICE_SETTLEMENT_STATUS })
+  async getContractInvoiceSettlementStatus(@Payload() payload: { contractId: string }) {
+    return this.service.getContractInvoiceSettlementStatus(payload.contractId);
   }
 
   @MessagePattern({ cmd: ProviderBillingPatterns.ADMIN_RECURRING_INVOICE_RUNS })

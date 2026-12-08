@@ -49,6 +49,7 @@ function currentBillingWindow(start: Date, now: Date, interval: number, unit: st
 export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
     private readonly logger = new Logger(CustomerContractsService.name);
     private paymentExpiryTimer?: NodeJS.Timeout;
+    private isProcessingPrepaymentDeadlines = false;
 
     constructor(
         private readonly prisma: PrismaService,
@@ -74,9 +75,18 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
 
     onModuleInit() {
         this.paymentExpiryTimer = setInterval(() => {
-            void this.processPrepaymentDeadlines().catch((error) => {
-                console.error("Unable to process prepayment contracts", error);
-            });
+            if (this.isProcessingPrepaymentDeadlines) return;
+            this.isProcessingPrepaymentDeadlines = true;
+            void this.processPrepaymentDeadlines()
+                .catch((error) => {
+                    this.logger.error(
+                        "Unable to process prepayment contracts",
+                        error?.stack ?? String(error),
+                    );
+                })
+                .finally(() => {
+                    this.isProcessingPrepaymentDeadlines = false;
+                });
         }, 60_000);
         this.paymentExpiryTimer.unref();
     }
@@ -488,6 +498,31 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             );
         }
 
+        const digitalSignature = await this.secureRpc.send<{ status?: string }>(
+            this.signatureClient,
+            { cmd: CustomerPatterns.GET_DIGITAL_SIGNATURE_IN_SETTING },
+            { identityId: customerId },
+        );
+        if (digitalSignature?.status !== "ACTIVE") {
+            throw new ForbiddenException(
+                "Tài khoản cần có chữ ký số đang hoạt động trước khi đăng ký dịch vụ.",
+            );
+        }
+
+        const refundPayoutProfile = await this.secureRpc.send<{
+            bin?: string | null;
+            accountNumber?: string | null;
+        }>(
+            this.identityClient,
+            { cmd: CustomerPatterns.GET_CUSTOMER_REFUND_PAYOUT_PROFILE },
+            { customerId },
+        );
+        if (!refundPayoutProfile?.bin || !refundPayoutProfile?.accountNumber) {
+            throw new BadRequestException(
+                "Vui lòng cập nhật ngân hàng và số tài khoản trước khi đăng ký dịch vụ.",
+            );
+        }
+
         if (quantity < 1) {
             throw new BadRequestException("Số lượng không hợp lệ");
         }
@@ -530,6 +565,34 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             throw new BadRequestException("Bạn không thể đặt dịch vụ này.");
         }
 
+        const draftContracts = await this.prisma.contract.findMany({
+            where: {
+                customerId,
+                status: "DRAFT",
+                services: { some: {} },
+            },
+            select: {
+                services: { select: { servicePriceId: true } },
+            },
+        });
+        const draftServicePriceIds = [...new Set(
+            draftContracts.flatMap((contract) =>
+                contract.services.map((service) => service.servicePriceId),
+            ),
+        )];
+        if (draftServicePriceIds.length > 0) {
+            const draftPriceDetails = await this.secureRpc.send<any[]>(
+                this.catalogClient,
+                { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
+                { servicePriceIds: draftServicePriceIds },
+            );
+            if (draftPriceDetails.some((price) => price.service?.id === priceInfo.serviceId)) {
+                throw new ConflictException(
+                    "Bạn đã có yêu cầu đăng ký dịch vụ này đang ở trạng thái nháp.",
+                );
+            }
+        }
+
         const now = new Date();
 
         const contractNumber = `CTR-${Date.now()}-${randomUUID()
@@ -538,6 +601,20 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             .toUpperCase()}`;
 
         const result = await this.prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${customerId}:${priceInfo.serviceId}`}, 0)) IS NULL AS "lockResult"`;
+            const existingDraft = await tx.contractService.findFirst({
+                where: {
+                    servicePriceId,
+                    contract: { customerId, status: "DRAFT" },
+                },
+                select: { id: true },
+            });
+            if (existingDraft) {
+                throw new ConflictException(
+                    "Bạn đã có yêu cầu đăng ký dịch vụ này đang ở trạng thái nháp.",
+                );
+            }
+
             const contract = await tx.contract.create({
                 data: {
                     providerId: providerId,
@@ -759,7 +836,6 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         customerId: string,
         query: { status?: string; page: number; pageSize: number },
     ) {
-        await this.processPrepaymentDeadlines();
         const where = this.buildUsedServicesWhere(customerId, query.status);
         const skip = (query.page - 1) * query.pageSize;
 
@@ -812,6 +888,8 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 return { ...base, status: "PENDING_PAYMENT" };
             case "ACTIVE":
                 return { ...base, status: "ACTIVE" };
+            case "WAIT":
+                return { ...base, status: "WAIT" };
             case "EXPIRED":
                 return { ...base, status: "EXPIRED" };
             case "TERMINATED":
@@ -837,6 +915,11 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                     actions: { select: { actionType: true } },
                 },
             },
+            renewalRequests: {
+                orderBy: { createdAt: "desc" as const },
+                take: 1,
+                select: { id: true, status: true, requestedEndDate: true, decisionNote: true },
+            },
         };
     }
 
@@ -850,6 +933,8 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 return "PENDING_PAYMENT";
             case "ACTIVE":
                 return "ACTIVE";
+            case "WAIT":
+                return "WAIT";
             case "EXPIRED":
                 return "EXPIRED";
             case "TERMINATED":
@@ -993,6 +1078,14 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                     createdAt: contract.createdAt.toISOString(),
                     updatedAt: contract.updatedAt.toISOString(),
                 },
+                renewalRequest: contract.renewalRequests?.[0]
+                    ? {
+                        id: contract.renewalRequests[0].id,
+                        status: contract.renewalRequests[0].status,
+                        requestedEndDate: contract.renewalRequests[0].requestedEndDate.toISOString().slice(0, 10),
+                        decisionNote: contract.renewalRequests[0].decisionNote,
+                    }
+                    : null,
                 contractService: contractService
                     ? {
                         id: contractService.id,
@@ -1282,6 +1375,112 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         return { contractId, status: "CANCELLED" as const };
     }
 
+    async requestContractRenewal(
+        customerId: string,
+        contractId: string,
+        requestedEndDate: string,
+    ) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(requestedEndDate)) {
+            throw new RpcException(new BadRequestException(
+                "Ngày kết thúc gia hạn phải có định dạng YYYY-MM-DD.",
+            ));
+        }
+        const requestedEnd = new Date(`${requestedEndDate}T00:00:00.000Z`);
+        if (!Number.isFinite(requestedEnd.getTime()) || requestedEnd.toISOString().slice(0, 10) !== requestedEndDate) {
+            throw new RpcException(new BadRequestException("Ngày kết thúc gia hạn không hợp lệ."));
+        }
+
+        const contract = await this.prisma.contract.findFirst({
+            where: { id: contractId, customerId },
+            include: {
+                revisions: {
+                    orderBy: { revisionNumber: "desc" },
+                    take: 1,
+                    select: { id: true, revisionNumber: true },
+                },
+            },
+        });
+        if (!contract) {
+            throw new RpcException(new NotFoundException("Không tìm thấy hợp đồng."));
+        }
+        if (contract.status !== "ACTIVE" || !contract.endDate) {
+            throw new RpcException(new ConflictException(
+                "Chỉ có thể yêu cầu gia hạn hợp đồng đang hoạt động và có ngày kết thúc.",
+            ));
+        }
+
+        const today = new Intl.DateTimeFormat("en-CA", {
+            timeZone: "Asia/Ho_Chi_Minh",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+        }).format(new Date());
+        const endDate = contract.endDate.toISOString().slice(0, 10);
+        const daysUntilEnd = Math.floor(
+            (Date.parse(`${endDate}T00:00:00.000Z`) - Date.parse(`${today}T00:00:00.000Z`)) / 86_400_000,
+        );
+        if (daysUntilEnd < 0 || daysUntilEnd > 7) {
+            throw new RpcException(new ConflictException(
+                "Chỉ có thể yêu cầu gia hạn trong 7 ngày trước ngày kết thúc hợp đồng.",
+            ));
+        }
+        if (requestedEndDate <= endDate) {
+            throw new RpcException(new BadRequestException(
+                "Ngày kết thúc mới phải sau ngày kết thúc hợp đồng hiện tại.",
+            ));
+        }
+
+        const overdueCheck = await this.secureRpc.send<{
+            hasOverdueInvoices: boolean;
+            overdueInvoiceCount: number;
+        }>(
+            this.billingClient,
+            { cmd: CustomerPatterns.CHECK_CONTRACT_OVERDUE_INVOICES },
+            { contractId, customerId },
+        );
+        if (overdueCheck?.hasOverdueInvoices) {
+            throw new RpcException(new ConflictException(
+                "Bạn cần thanh toán hết hóa đơn quá hạn trước khi yêu cầu gia hạn hợp đồng.",
+            ));
+        }
+
+        const existingRequest = await this.prisma.contractRenewalRequest.findFirst({
+            where: { contractId, status: { in: ["PENDING", "APPROVED"] } },
+            orderBy: { createdAt: "desc" },
+            include: { resultingContract: { select: { status: true } } },
+        });
+        if (
+            existingRequest?.status === "PENDING" ||
+            (existingRequest?.status === "APPROVED" &&
+                existingRequest.resultingContract?.status !== "CANCELLED")
+        ) {
+            throw new RpcException(new ConflictException(
+                "Hợp đồng đã có yêu cầu gia hạn đang xử lý hoặc đã được duyệt.",
+            ));
+        }
+
+        const request = await this.prisma.contractRenewalRequest.create({
+            data: {
+                contractId,
+                customerId,
+                providerId: contract.providerId,
+                currentEndDate: contract.endDate,
+                requestedEndDate: requestedEnd,
+                expectedContractRevision: contract.revision,
+                expectedContractRevisionId: contract.revisions[0]?.id ?? null,
+                status: "PENDING",
+                createdAt: new Date(),
+            },
+        });
+
+        return {
+            requestId: request.id,
+            contractId,
+            status: request.status,
+            requestedEndDate: request.requestedEndDate.toISOString().slice(0, 10),
+        };
+    }
+
     private async transitionAfterCustomerApproval(contractId: string) {
         const contract = await this.prisma.contract.findUnique({
             where: { id: contractId },
@@ -1298,11 +1497,13 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             ? await this.getServiceBillingFrequency(service.servicePriceId)
             : null;
         const isPrepayment = billingFrequency === "ONE_TIME";
+        const hasDeposit = Number(contract.depositAmount ?? 0) > 0;
+        const requiresPayment = isPrepayment || hasDeposit;
         const paymentDeadlineAt = contract.signedAt
             ? new Date(contract.signedAt.getTime() + 2 * 60 * 60 * 1000)
             : null;
         if (contract.status === "PENDING_PAYMENT" && paymentDeadlineAt) {
-            await this.createPrepaymentInvoice(contract);
+            await this.ensureContractPaymentInvoices(contract, isPrepayment, hasDeposit);
             return {
                 contractId,
                 status: contract.status,
@@ -1318,13 +1519,39 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         const signatures = await this.checkSignaturesComplete(contractId, contract.requireSignature);
 
         const now = new Date();
-        let nextStatus: "PENDING_SIGNATURE" | "PENDING_PAYMENT" | "ACTIVE";
-        if (isPrepayment) {
+        let nextStatus: "PENDING_SIGNATURE" | "PENDING_PAYMENT" | "ACTIVE" | "WAIT";
+        if (requiresPayment) {
             // Có yêu cầu trả trước -> Sau khi ký chuyển sang PENDING_PAYMENT chờ thanh toán
             nextStatus = "PENDING_PAYMENT";
         } else {
             // Không yêu cầu trả trước -> Chỉ sang ACTIVE nếu đã đủ chữ ký 2 bên (hoặc không cần ký)
-            nextStatus = signatures.fullySigned ? "ACTIVE" : "PENDING_SIGNATURE";
+            nextStatus = signatures.fullySigned
+                ? this.getContractStartStatus(contract.startDate, now)
+                : "PENDING_SIGNATURE";
+        }
+
+        if (nextStatus === "ACTIVE" && contract.renewedFromContractId) {
+            const renewalCheck = await this.secureRpc.send<{
+                canActivate: boolean;
+                cancelled: boolean;
+            }>(
+                this.billingClient,
+                { cmd: CustomerPatterns.FINALIZE_CONTRACT_RENEWAL },
+                { renewalContractId: contract.id, previousContractId: contract.renewedFromContractId },
+                30_000,
+            );
+            if (!renewalCheck?.canActivate) {
+                await this.prisma.contract.updateMany({
+                    where: { id: contract.id, status: "PENDING_SIGNATURE" },
+                    data: { status: "CANCELLED", updatedAt: now, revision: { increment: 1 } },
+                });
+                this.contractRealtime.emitStatusChanged({
+                    contractId: contract.id,
+                    status: "CANCELLED",
+                    recipientUserIds: [contract.providerId, contract.customerId],
+                });
+                return { contractId: contract.id, status: "CANCELLED", reason: "Hợp đồng cũ còn hóa đơn chưa thanh toán; khoản trả trước/đặt cọc đã thanh toán được đưa vào xử lý hoàn tiền." };
+            }
         }
 
         let updatedCount = 0;
@@ -1367,7 +1594,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 select: { status: true, signedAt: true },
             });
             if (current?.status === "PENDING_PAYMENT" && current.signedAt) {
-                await this.createPrepaymentInvoice(contract).catch((err) => {
+                await this.ensureContractPaymentInvoices(contract, isPrepayment, hasDeposit).catch((err) => {
                     console.warn("[transitionAfterCustomerApproval] Billing chưa sẵn sàng:", err?.message || err);
                 });
                 return {
@@ -1382,8 +1609,8 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             ));
         }
 
-        if (isPrepayment) {
-            await this.createPrepaymentInvoice({ ...contract, signedAt: now }).catch((err) => {
+        if (requiresPayment) {
+            await this.ensureContractPaymentInvoices({ ...contract, signedAt: now }, isPrepayment, hasDeposit).catch((err) => {
                 console.warn(
                     "[transitionAfterCustomerApproval] Billing Service chưa sẵn sàng (sẽ được cron processPrepaymentDeadlines thử lại):",
                     err?.message || err,
@@ -1401,7 +1628,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         return {
             contractId,
             status: nextStatus,
-            paymentDeadlineAt: isPrepayment
+            paymentDeadlineAt: requiresPayment
                 ? new Date(now.getTime() + 2 * 60 * 60 * 1000).toISOString()
                 : null,
             signedAt: now.toISOString(),
@@ -1411,7 +1638,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
     async activateContractAfterPrepayment(contractId: string) {
         const contract = await this.prisma.contract.findUnique({
             where: { id: contractId },
-            select: { id: true, status: true, providerId: true, customerId: true, requireSignature: true },
+            select: { id: true, status: true, providerId: true, customerId: true, requireSignature: true, startDate: true, revision: true, contractNumber: true, roomId: true, renewedFromContractId: true },
         });
         if (!contract) {
             throw new RpcException(new NotFoundException("Không tìm thấy hợp đồng."));
@@ -1434,22 +1661,62 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         }
 
         const now = new Date();
-        await this.prisma.contract.update({
-            where: { id: contractId },
-            data: {
-                status: "ACTIVE",
-                updatedAt: now,
-            },
+        const nextStatus = this.getContractStartStatus(contract.startDate, now);
+        if (nextStatus === "ACTIVE" && contract.renewedFromContractId) {
+            const renewalCheck = await this.secureRpc.send<{
+                canActivate: boolean;
+                cancelled: boolean;
+            }>(
+                this.billingClient,
+                { cmd: CustomerPatterns.FINALIZE_CONTRACT_RENEWAL },
+                { renewalContractId: contract.id, previousContractId: contract.renewedFromContractId },
+                30_000,
+            );
+            if (!renewalCheck?.canActivate) {
+                await this.prisma.contract.updateMany({
+                    where: { id: contract.id, status: "PENDING_PAYMENT" },
+                    data: { status: "CANCELLED", updatedAt: now, revision: { increment: 1 } },
+                });
+                this.contractRealtime.emitStatusChanged({
+                    contractId: contract.id,
+                    status: "CANCELLED",
+                    recipientUserIds: [contract.providerId, contract.customerId],
+                });
+                return { contractId: contract.id, status: "CANCELLED", reason: "Hợp đồng cũ còn hóa đơn chưa thanh toán; khoản trả trước/đặt cọc đã thanh toán được đưa vào xử lý hoàn tiền." };
+            }
+        }
+        await this.prisma.$transaction(async (tx) => {
+            const updated = await tx.contract.updateMany({
+                where: { id: contractId, status: "PENDING_PAYMENT" },
+                data: { status: nextStatus, updatedAt: now, revision: { increment: 1 } },
+            });
+            if (updated.count > 0 && nextStatus === "ACTIVE") {
+                await this.outboxService.publishLocal(tx, {
+                    aggregateType: "Contract",
+                    aggregateId: contract.id,
+                    aggregateRevision: contract.revision + 1,
+                    orderingKey: contract.id,
+                    eventType: ContractEventPatterns.ACTIVATED,
+                    payload: {
+                        contractId: contract.id,
+                        contractNumber: contract.contractNumber,
+                        providerId: contract.providerId,
+                        customerId: contract.customerId,
+                        roomId: contract.roomId,
+                        status: "ACTIVE",
+                    },
+                });
+            }
         });
 
         // Phát Socket Invalidation Event khi chuyển sang ACTIVE
         this.contractRealtime.emitStatusChanged({
             contractId,
-            status: "ACTIVE",
+            status: nextStatus,
             recipientUserIds: [contract.providerId, contract.customerId],
         });
 
-        return { contractId, status: "ACTIVE" };
+        return { contractId, status: nextStatus };
     }
 
     async notifyContractProviderSigned(input: {
@@ -1474,6 +1741,52 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         return detail?.service?.billingRule?.billingFrequency ?? null;
     }
 
+    private getContractStartStatus(startDate: Date, now: Date): "WAIT" | "ACTIVE" {
+        // startDate is stored as a calendar DATE. Compare calendar dates in the app timezone.
+        const today = new Intl.DateTimeFormat("en-CA", {
+            timeZone: "Asia/Ho_Chi_Minh",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+        }).format(now);
+        const startDay = startDate.toISOString().slice(0, 10);
+        return startDay > today ? "WAIT" : "ACTIVE";
+    }
+
+    private async ensureContractPaymentInvoices(
+        contract: {
+            id: string;
+            customerId: string;
+            providerId: string;
+            signedAt?: Date | null;
+            depositAmount?: Prisma.Decimal | number | null;
+            services: Array<{
+                servicePriceId: string;
+                quantity: Prisma.Decimal | null;
+            }>;
+        },
+        requiresPrepayment: boolean,
+        requiresDeposit: boolean,
+    ) {
+        const requiredPaymentCount = Number(requiresPrepayment) + Number(requiresDeposit);
+        if (requiresDeposit) {
+            await this.secureRpc.send(
+                this.billingClient,
+                { cmd: CustomerPatterns.CREATE_CONTRACT_DEPOSIT_INVOICE },
+                {
+                    contractId: contract.id,
+                    customerId: contract.customerId,
+                    providerId: contract.providerId,
+                    depositAmount: Number(contract.depositAmount),
+                    requiredPaymentCount,
+                },
+            );
+        }
+        if (requiresPrepayment) {
+            await this.createPrepaymentInvoice(contract, requiredPaymentCount);
+        }
+    }
+
     private async createPrepaymentInvoice(contract: {
         id: string;
         customerId: string;
@@ -1483,7 +1796,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             servicePriceId: string;
             quantity: Prisma.Decimal | null;
         }>;
-    }) {
+    }, requiredPaymentCount = 1) {
         const service = contract.services[0];
         if (!service) {
             throw new RpcException(new BadRequestException(
@@ -1511,6 +1824,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 quantity: Number(service.quantity ?? 1),
                 unit: priceDetail.unit,
                 unitPrice: Number(priceDetail.price),
+                requiredPaymentCount,
             },
         );
     }
@@ -1555,15 +1869,26 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         });
 
         await Promise.all(
-            pending.map((contract) =>
-                this.createPrepaymentInvoice(contract).catch((error) => {
+            pending.map(async (contract) => {
+                try {
+                    const service = contract.services[0];
+                    const frequency = service
+                        ? await this.getServiceBillingFrequency(service.servicePriceId)
+                        : null;
+                    const hasDeposit = Number(contract.depositAmount ?? 0) > 0;
+                    await this.ensureContractPaymentInvoices(
+                        contract,
+                        frequency === "ONE_TIME",
+                        hasDeposit,
+                    );
+                } catch (error) {
                     console.error(
-                        "Unable to ensure prepayment invoice for contract",
+                        "Unable to ensure required payment invoices for contract",
                         contract.id,
                         error,
                     );
-                }),
-            ),
+                }
+            }),
         );
     }
 }

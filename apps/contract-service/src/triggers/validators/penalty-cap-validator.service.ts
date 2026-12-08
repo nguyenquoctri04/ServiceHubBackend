@@ -16,6 +16,26 @@ export interface ValidationResult {
   warnings: string[];
 }
 
+export interface DisputeCapContext {
+  isB2B?: boolean;
+  contractMonthlyValue?: number | null;
+  depositAmount?: number | null;
+  claimedAmount?: number | null;
+  documentedDamageAmount?: number | null;
+  contractPenaltyPercentCap?: number | null;
+  violationType?: string;
+}
+
+export interface DisputeCapResult {
+  contractType: 'B2B' | 'B2C';
+  claimedAmount: number | null;
+  maxPenaltyCap: number | null;
+  maxRefundCap: number | null;
+  capValidationSource: string;
+  isPenaltyWithinCap: boolean;
+  validationNote: string;
+}
+
 @Injectable()
 export class PenaltyCapValidatorService {
   private readonly logger = new Logger(PenaltyCapValidatorService.name);
@@ -111,6 +131,102 @@ export class PenaltyCapValidatorService {
       isValid: errors.length === 0,
       errors,
       warnings,
+    };
+  }
+
+  /**
+   * Đánh giá tất định trần phạt vi phạm (maxPenaltyCap) và trần hoàn trả/bồi thường (maxRefundCap)
+   * cho một hồ sơ tranh chấp (Dispute Pre-Adjudication).
+   * Tuyệt đối tách biệt 2 ngưỡng và trả về null khi thiếu giá trị hợp đồng (không chia/nhân với 0).
+   */
+  public evaluateDisputeCaps(ctx: DisputeCapContext): DisputeCapResult {
+    const isB2B = Boolean(ctx.isB2B);
+    const contractType: 'B2B' | 'B2C' = isB2B ? 'B2B' : 'B2C';
+
+    const contractValue =
+      typeof ctx.contractMonthlyValue === 'number' &&
+        Number.isFinite(ctx.contractMonthlyValue) &&
+        ctx.contractMonthlyValue > 0
+        ? ctx.contractMonthlyValue
+        : null;
+
+    const depositAmount =
+      typeof ctx.depositAmount === 'number' &&
+        Number.isFinite(ctx.depositAmount) &&
+        ctx.depositAmount > 0
+        ? ctx.depositAmount
+        : null;
+
+    const documentedDamage =
+      typeof ctx.documentedDamageAmount === 'number' &&
+        Number.isFinite(ctx.documentedDamageAmount) &&
+        ctx.documentedDamageAmount > 0
+        ? ctx.documentedDamageAmount
+        : null;
+
+    const claimedAmount =
+      typeof ctx.claimedAmount === 'number' &&
+        Number.isFinite(ctx.claimedAmount) &&
+        ctx.claimedAmount > 0
+        ? Math.round(ctx.claimedAmount)
+        : null;
+
+    const statutoryPercent = isB2B
+      ? PenaltyCapValidatorService.MAX_B2B_PENALTY_PERCENT
+      : 20;
+    const agreedPercent =
+      typeof ctx.contractPenaltyPercentCap === 'number' &&
+        Number.isFinite(ctx.contractPenaltyPercentCap) &&
+        ctx.contractPenaltyPercentCap > 0
+        ? Math.min(statutoryPercent, ctx.contractPenaltyPercentCap)
+        : statutoryPercent;
+    const clampedByContract = agreedPercent < statutoryPercent;
+
+    let maxPenaltyCap: number | null = null;
+    if (contractValue !== null) {
+      maxPenaltyCap = Math.round((contractValue * agreedPercent) / 100);
+    }
+
+    const refundCandidates = [depositAmount, documentedDamage, contractValue].filter(
+      (v): v is number => v !== null && v > 0,
+    );
+    const maxRefundCap =
+      refundCandidates.length > 0 ? Math.round(Math.max(...refundCandidates)) : null;
+
+    const capValidationSource = isB2B
+      ? 'PenaltyCapValidatorService:rule-vn-commercial-law-8-percent'
+      : 'PenaltyCapValidatorService:rule-vn-consumer-law-2023';
+
+    let isPenaltyWithinCap = true;
+    let validationNote = '';
+    const capBasisLabel = clampedByContract
+      ? `trần thỏa thuận hợp đồng ${agreedPercent}% (thấp hơn trần luật định ${statutoryPercent}%)`
+      : isB2B
+        ? 'trần phạt vi phạm 8% theo Điều 301 Luật Thương mại 2005'
+        : 'ngưỡng bảo vệ người tiêu dùng theo Luật Bảo vệ quyền lợi NTD 2023';
+
+    if (maxPenaltyCap === null) {
+      validationNote =
+        'Hợp đồng chưa có số liệu giá trị kỳ dịch vụ nên không thể tính trần phạt vi phạm tự động.';
+    } else if (claimedAmount !== null) {
+      if (claimedAmount > maxPenaltyCap) {
+        isPenaltyWithinCap = false;
+        validationNote = `Yêu cầu phạt ${claimedAmount.toLocaleString('vi-VN')} VNĐ vượt ${capBasisLabel} (${maxPenaltyCap.toLocaleString('vi-VN')} VNĐ).`;
+      } else {
+        validationNote = `Yêu cầu phạt ${claimedAmount.toLocaleString('vi-VN')} VNĐ nằm trong ${capBasisLabel} (${maxPenaltyCap.toLocaleString('vi-VN')} VNĐ).`;
+      }
+    } else {
+      validationNote = `Trần phạt vi phạm tối đa theo ${capBasisLabel}: ${maxPenaltyCap.toLocaleString('vi-VN')} VNĐ.`;
+    }
+
+    return {
+      contractType,
+      claimedAmount,
+      maxPenaltyCap,
+      maxRefundCap,
+      capValidationSource,
+      isPenaltyWithinCap,
+      validationNote,
     };
   }
 }

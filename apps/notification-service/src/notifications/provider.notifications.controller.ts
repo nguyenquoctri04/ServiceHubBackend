@@ -132,4 +132,16 @@ export class ProviderNotificationsController {
     }>(data);
     return this.service.emitContractStatusChanged(payload);
   }
+
+  @MessagePattern({ cmd: NotificationPatterns.EMIT_DISPUTE_DOSSIER_READY })
+  async emitDisputeDossierReady(@Payload() data: any) {
+    const payload = extractPayload<{
+      caseId: string;
+      status: string;
+      updatedAt?: string;
+      eventId?: string;
+      recipientUserIds: string[];
+    }>(data);
+    return this.service.emitDisputeDossierReady(payload);
+  }
 }

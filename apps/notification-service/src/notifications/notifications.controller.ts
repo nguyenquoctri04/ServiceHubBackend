@@ -1,8 +1,7 @@
-﻿import { Controller, Logger, ValidationPipe } from '@nestjs/common';
+import { Controller, Logger, ValidationPipe } from '@nestjs/common';
 import { MessagePattern, EventPattern, Payload } from "@nestjs/microservices";
 import { NotificationPatterns } from "@app/common";
 import { NotificationsService } from './notifications.service';
-import { CreateAdminNotificationDto } from "./dto/create-admin-notification.dto";
 import { CreateEventNotificationDto } from "./dto/create-event-notification.dto";
 import { ListNotificationsDto } from "./dto/list-notifications.dto";
 import { MarkNotificationReadDto } from "./dto/mark-read.dto";
@@ -15,7 +14,7 @@ export class NotificationsController {
   constructor(
     private readonly service: NotificationsService,
     private readonly gateway: NotificationsGateway,
-  ) {}
+  ) { }
 
   @MessagePattern({ cmd: NotificationPatterns.PAYMENT_COMPLETED })
   emitPaymentCompleted(
@@ -33,49 +32,24 @@ export class NotificationsController {
     this.gateway.emitSessionDisplaced(payload.userId, { ip: payload.ip });
   }
 
-  // // â”€â”€ Provider / In-app patterns (HEAD) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-  // /**
-  //  * Láº¥y danh sÃ¡ch thÃ´ng bÃ¡o IN_APP cá»§a user.
-  //  * Caller: API Gateway â†’ GET /api/provider/notifications
-  //  */
-  // @MessagePattern({ cmd: 'notifications.getUserNotifications' })
-  // async getUserNotifications(
-  //   @Payload() data: { userId: string; providerId?: string },
-  // ) {
-  //   return this.service.getUserNotifications(data.userId, data.providerId);
-  // }
-
-  // @MessagePattern({ cmd: 'notifications.createInApp' })
-  // async createInAppNotification(
-  //   @Payload() data: { userId: string; providerId?: string; title: string; content: string },
-  // ) {
-  //   return this.service.createInAppNotification(data);
-  // }
-
-  // /**
-  //  * ÄÃ¡nh dáº¥u táº¥t cáº£ thÃ´ng bÃ¡o lÃ  Ä‘Ã£ Ä‘á»c.
-  //  * Caller: API Gateway â†’ PUT /api/provider/notifications/read-all
-  //  */
-  // @MessagePattern({ cmd: 'notifications.markAllRead' })
-  // async markAllReadProvider(
-  //   @Payload() data: { userId: string; providerId?: string },
-  // ) {
-  //   return this.service.markAllRead(data.userId, data.providerId);
-  // }
-
-  // /**
-  //  * ÄÃ¡nh dáº¥u má»™t thÃ´ng bÃ¡o cá»¥ thá»ƒ lÃ  Ä‘Ã£ Ä‘á»c.
-  //  * Caller: API Gateway â†’ PUT /api/provider/notifications/:id/read
-  //  */
-  // @MessagePattern({ cmd: 'notifications.markRead' })
-  // async markReadProvider(
-  //   @Payload() data: { notificationId: string; userId: string },
-  // ) {
-  //   return this.service.markReadInApp(data.notificationId, data.userId);
-  // }
-
-  // â”€â”€ Admin & Event & User Broadcast patterns â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  @MessagePattern({ cmd: NotificationPatterns.BANK_ACCOUNT_LOOKUP_RESULT })
+  emitBankAccountLookupResult(
+    @Payload() payload: {
+      userId: string;
+      requestId: string;
+      bankId: number;
+      numberCard: string;
+      accountName: string;
+    },
+  ) {
+    this.gateway.emitBankAccountLookupResult(payload.userId, {
+      requestId: payload.requestId,
+      bankId: payload.bankId,
+      numberCard: payload.numberCard,
+      accountName: payload.accountName,
+    });
+    return { success: true };
+  }
 
   @MessagePattern({ cmd: NotificationPatterns.ADMIN_CREATE })
   createAdminNotification(@Payload() payload: any) {
@@ -120,6 +94,11 @@ export class NotificationsController {
   @MessagePattern({ cmd: NotificationPatterns.USER_LIST })
   listForUser(@Payload() payload: ListNotificationsDto) {
     return this.service.listForUser(payload);
+  }
+
+  @MessagePattern({ cmd: NotificationPatterns.USER_DETAIL })
+  getUserNotificationDetail(@Payload() payload: MarkNotificationReadDto) {
+    return this.service.getDetailForUser(payload);
   }
 
   @MessagePattern({ cmd: NotificationPatterns.USER_MARK_READ })

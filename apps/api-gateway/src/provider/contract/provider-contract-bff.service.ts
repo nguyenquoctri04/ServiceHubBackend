@@ -4,7 +4,7 @@ import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
 import { ProviderContractPatterns, ProviderIdentityPatterns } from '@app/common/constants/provider.patterns';
 import { ProviderBillingPatterns } from '@app/common/constants/provider.billing.patterns';
 import { CatalogPatterns } from '@app/common/constants/catalog.patterns';
-import { ViolationQueryDto } from '../dto/contract.dto';
+import { ViolationQueryDto, RenewalRequestQueryDto } from '../dto/contract.dto';
 
 @Injectable()
 export class ProviderContractBffService {
@@ -101,6 +101,56 @@ export class ProviderContractBffService {
     if (!contract) return contract;
     const enriched = await this.enrichContracts(providerId, [contract]);
     return enriched[0];
+  }
+
+  async getRenewalRequests(providerId: string, query: RenewalRequestQueryDto) {
+    const response = await this.proxy.send<{
+      data: any[];
+      pagination: { page: number; limit: number; total: number; totalPages: number };
+    }>(
+      this.contractClient,
+      { cmd: ProviderContractPatterns.RENEWAL_REQUESTS_FIND },
+      { providerId, ...query },
+    );
+
+    const items = response?.data || [];
+    if (items.length === 0) {
+      return response;
+    }
+
+    const customerIds = [...new Set(items.map((item) => item.customerId).filter(Boolean))];
+    const roomIds = [...new Set(items.map((item) => item.contract?.roomId).filter(Boolean))];
+
+    const [identities, rooms] = await Promise.all([
+      customerIds.length > 0
+        ? this.proxy
+            .send<any[]>(this.identityClient, { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH }, { identityIds: customerIds })
+            .catch(() => [])
+        : [],
+      roomIds.length > 0
+        ? this.proxy
+            .send<any[]>(this.catalogClient, { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER }, { providerId, roomIds })
+            .catch(() => [])
+        : [],
+    ]);
+
+    const identitiesById = new Map((identities || []).map((id: any) => [id.id, id]));
+    const roomsById = new Map((rooms || []).map((r: any) => [r.id, r]));
+
+    return {
+      ...response,
+      data: items.map((item) => {
+        const customer = item.customerId ? identitiesById.get(item.customerId) : null;
+        const room = item.contract?.roomId ? roomsById.get(item.contract.roomId) : null;
+        return {
+          ...item,
+          customerName: customer?.fullName || customer?.email || customer?.phone || 'Khách hàng',
+          customerPhone: customer?.phone || '',
+          customerEmail: customer?.email || '',
+          roomName: room?.roomNumber || (item.contract?.roomId ? 'Chưa xếp phòng' : null),
+        };
+      }),
+    };
   }
 
   async getDraftByRequestNumber(providerId: string, contractNumber: string) {

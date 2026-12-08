@@ -4,6 +4,7 @@ import * as amqplib from 'amqplib';
 import { SERVICE_IDENTITY } from '../security/secure-rpc.service';
 import { ServiceIdentity } from '../security/hmac.type';
 import {
+  AiDisputeEventPatterns,
   BillingEventPatterns,
   ComplianceEventPatterns,
   ContractEventPatterns,
@@ -51,6 +52,7 @@ export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
     BillingEventPatterns.B2C_COMPENSATION_PROPOSED,
     BillingEventPatterns.ESCROW_RELEASE_REQUESTED,
     BillingEventPatterns.WARRANTY_DEPOSIT_RELEASED,
+    BillingEventPatterns.DEPOSIT_REFUND_REQUESTED,
   ],
 
   // contract_queue chỉ nhận explicit keys từ ngoài (tuyệt đối không bind contract.# hay billing.# tránh self-loop)
@@ -67,6 +69,7 @@ export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
     DisputeEventPatterns.RESOLVED,
     ViolationEventPatterns.CASE_CREATED,
     ViolationEventPatterns.APPEAL_RESOLVED,
+    AiDisputeEventPatterns.REQUESTED,
   ],
 
   // notification_queue chỉ bind tường minh các event mà NotificationEventsController / ConversationsController xử lý
@@ -90,6 +93,8 @@ export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
     ContractEventPatterns.PENALTY_ENFORCED,
     ContractEventPatterns.RESTRICTION_LIFTED,
     ContractEventPatterns.APPEAL_REMEDIED,
+    ContractEventPatterns.RENEWAL_APPROVED,
+    ContractEventPatterns.RENEWAL_REJECTED,
     BillingEventPatterns.INVOICE_ISSUED,
     BillingEventPatterns.PAYMENT_REMIND,
     BillingEventPatterns.INVOICE_PAID,
@@ -136,6 +141,8 @@ export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
     ContractEventPatterns.PENALTY_ENFORCED,
     ContractEventPatterns.RESTRICTION_LIFTED,
     ContractEventPatterns.APPEAL_REMEDIED,
+    ContractEventPatterns.RENEWAL_APPROVED,
+    ContractEventPatterns.RENEWAL_REJECTED,
     BillingEventPatterns.PENALTY_IMPOSED,
     BillingEventPatterns.REFUND_REQUESTED,
     BillingEventPatterns.ESCROW_RELEASE_REQUESTED,

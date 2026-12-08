@@ -64,26 +64,26 @@ model MeterReading {
 
 /// Hóa đơn công nợ trong Billing Service: các khoản dịch vụ, hợp đồng hoặc phạt cần khách hàng thanh toán.
 model Invoice {
-  id                     String           @id @default(uuid()) @db.Uuid
-  invoiceNumber          String           @unique @map("invoice_number")
-  customerId             String?          @map("customer_id") @db.Uuid
-  contractId             String?          @map("contract_id") @db.Uuid
-  billingPeriodId        String?          @map("billing_period_id") @db.Uuid
-  providerId             String           @map("provider_id") @db.Uuid
-  total                  Decimal          @db.Decimal(18, 2)
-  status                 InvoiceStatus
-  createdAt              DateTime         @map("created_at")
-  updatedAt              DateTime         @map("updated_at")
-  revision               Int              @default(1)
+  id                   String          @id @default(uuid()) @db.Uuid
+  invoiceNumber        String          @unique @map("invoice_number")
+  customerId           String?         @map("customer_id") @db.Uuid
+  contractId           String?         @map("contract_id") @db.Uuid
+  billingPeriodId      String?         @map("billing_period_id") @db.Uuid
+  providerId           String          @map("provider_id") @db.Uuid
+  total                Decimal         @db.Decimal(18, 2)
+  status               InvoiceStatus
+  createdAt            DateTime        @map("created_at")
+  updatedAt            DateTime        @map("updated_at")
+  revision             Int             @default(1)
   /// Phân loại nghiệp vụ của hóa đơn; dùng để phân biệt hóa đơn dịch vụ, hợp đồng và hóa đơn phạt.
-  purpose                InvoicePurpose   @default(SERVICE)
+  purpose              InvoicePurpose  @default(SERVICE)
   /// ID vụ vi phạm do Contract Service quản lý; liên kết hóa đơn phạt mà không tạo FK xuyên service.
-  violationCaseId        String?          @map("violation_case_id") @db.Uuid
-  required_payment_count Int              @default(1)
-  items                  InvoiceItem[]
-  ledgerEntries          Ledger[]
-  payments               Payment[]
-  settlement_plan        settlement_plan?
+  violationCaseId      String?         @map("violation_case_id") @db.Uuid
+  requiredPaymentCount Int             @default(1) @map("required_payment_count")
+  items                InvoiceItem[]
+  ledgerEntries        Ledger[]
+  payments             Payment[]
+  settlementPlan       SettlementPlan?
 
   @@index([customerId])
   @@index([contractId])
@@ -114,73 +114,176 @@ model InvoiceItem {
 }
 
 model Payment {
-  id              String           @id @default(uuid()) @db.Uuid
-  invoiceId       String           @map("invoice_id") @db.Uuid
-  paymentMethod   PaymentMethod    @map("payment_method")
-  paymentLinkId   String?          @unique @map("payment_link_id")
-  status          PaymentStatus
-  paidAt          DateTime?        @map("paid_at")
-  createdAt       DateTime         @map("created_at")
-  qrCode          String?          @map("qr_code")
-  checkOutUrl     String?          @map("check_out_url")
-  invoice         Invoice          @relation(fields: [invoiceId], references: [id])
-  settlement_plan settlement_plan?
+  id             String          @id @default(uuid()) @db.Uuid
+  invoiceId      String          @map("invoice_id") @db.Uuid
+  paymentMethod  PaymentMethod   @map("payment_method")
+  paymentLinkId  String?         @unique @map("payment_link_id")
+  status         PaymentStatus
+  paidAt         DateTime?       @map("paid_at")
+  createdAt      DateTime        @map("created_at")
+  qrCode         String?         @map("qr_code")
+  checkOutUrl    String?         @map("check_out_url")
+  invoice        Invoice         @relation(fields: [invoiceId], references: [id])
+  settlementPlan SettlementPlan?
 
   @@index([invoiceId])
   @@map("payment")
 }
 
 model PayoutBatch {
-  id                   String            @id @default(uuid()) @db.Uuid
-  batchId              String            @map("batch_id")
-  status               PayoutBatchStatus
-  createdAt            DateTime          @map("created_at")
-  idempotency_key      String?           @unique
-  request_reference_id String?           @unique
-  ledgerEntries        Ledger[]
+  id                 String            @id @default(uuid()) @db.Uuid
+  batchId            String            @map("batch_id")
+  status             PayoutBatchStatus
+  createdAt          DateTime          @map("created_at")
+  idempotencyKey     String?           @unique @map("idempotency_key")
+  requestReferenceId String?           @unique @map("request_reference_id")
+  ledgerEntries      Ledger[]
 
   @@map("payout_batch")
 }
 
 /// Sổ ghi nhận các khoản thu, chi, hoàn tiền và phân bổ thanh toán của Billing Service.
 model Ledger {
-  id                       String                 @id @default(uuid()) @db.Uuid
-  providerId               String                 @map("provider_id") @db.Uuid
-  invoiceId                String?                @map("invoice_id") @db.Uuid
-  payoutBatchId            String?                @map("payout_batch_id") @db.Uuid
-  type                     LedgerType
-  amount                   Decimal                @db.Decimal(18, 2)
-  currency                 String                 @default("VND")
-  status                   LedgerStatus
-  referenceId              String                 @unique @map("reference_id")
-  idempotencyKey           String?                @unique @map("idempotency_key")
-  externalTransactionId    String?                @unique @map("external_transaction_id")
-  errorMessage             String?                @map("error_message")
-  createdAt                DateTime               @default(now()) @map("created_at")
-  updatedAt                DateTime               @default(now()) @updatedAt @map("updated_at")
-  completedAt              DateTime?              @map("completed_at")
-  settlement_adjustment_id String?                @db.Uuid
-  settlement_tranche_id    String?                @db.Uuid
+  id                     String                @id @default(uuid()) @db.Uuid
+  providerId             String                @map("provider_id") @db.Uuid
+  invoiceId              String?               @map("invoice_id") @db.Uuid
+  payoutBatchId          String?               @map("payout_batch_id") @db.Uuid
+  type                   LedgerType
+  amount                 Decimal               @db.Decimal(18, 2)
+  currency               String                @default("VND")
+  status                 LedgerStatus
+  referenceId            String                @unique @map("reference_id")
+  idempotencyKey         String?               @unique @map("idempotency_key")
+  externalTransactionId  String?               @unique @map("external_transaction_id")
+  errorMessage           String?               @map("error_message")
+  createdAt              DateTime              @default(now()) @map("created_at")
+  updatedAt              DateTime              @default(now()) @updatedAt @map("updated_at")
+  completedAt            DateTime?             @map("completed_at")
+  settlementAdjustmentId String?               @map("settlement_adjustment_id") @db.Uuid
+  settlementTrancheId    String?               @map("settlement_tranche_id") @db.Uuid
   /// ID khách hàng liên quan đến giao dịch; là tham chiếu xuyên service, không tạo FK sang Identity DB.
-  customer_id              String?                @db.Uuid
-  recipient_account_number String?
-  recipient_bin            String?
+  customerId             String?               @map("customer_id") @db.Uuid
+  recipientAccountNumber String?               @map("recipient_account_number")
+  recipientBin           String?               @map("recipient_bin")
   /// ID vụ vi phạm liên quan đến khoản refund; Contract Service là service sở hữu dữ liệu vụ việc.
-  violation_case_id        String?                @db.Uuid
-  invoice                  Invoice?               @relation(fields: [invoiceId], references: [id])
-  payoutBatch              PayoutBatch?           @relation(fields: [payoutBatchId], references: [id])
-  settlement_adjustment    settlement_adjustment? @relation(fields: [settlement_adjustment_id], references: [id])
-  settlement_tranche       settlement_tranche?    @relation(fields: [settlement_tranche_id], references: [id])
+  violationCaseId        String?               @map("violation_case_id") @db.Uuid
+  invoice                Invoice?              @relation(fields: [invoiceId], references: [id])
+  payoutBatch            PayoutBatch?          @relation(fields: [payoutBatchId], references: [id])
+  settlementAdjustment   SettlementAdjustment? @relation(fields: [settlementAdjustmentId], references: [id])
+  settlementTranche      SettlementTranche?    @relation(fields: [settlementTrancheId], references: [id])
 
   @@index([providerId, type, status])
   @@index([providerId, createdAt])
   @@index([invoiceId])
+  @@index([customerId, type, status])
+  @@index([violationCaseId])
   @@index([payoutBatchId])
-  @@index([customer_id, type, status])
-  @@index([settlement_adjustment_id])
-  @@index([settlement_tranche_id, type, status])
-  @@index([violation_case_id])
+  @@index([settlementAdjustmentId])
+  @@index([settlementTrancheId, type, status])
   @@map("ledger")
+}
+
+model SettlementPlan {
+  id                  String                 @id @default(uuid()) @db.Uuid
+  invoiceId           String                 @unique @map("invoice_id") @db.Uuid
+  paymentId           String?                @unique @map("payment_id") @db.Uuid
+  providerId          String                 @map("provider_id") @db.Uuid
+  contractId          String?                @map("contract_id") @db.Uuid
+  billingPeriodId     String?                @map("billing_period_id") @db.Uuid
+  paymentKind         SettlementPaymentKind  @map("payment_kind")
+  grossPaidAmount     Decimal                @map("gross_paid_amount") @db.Decimal(18, 2)
+  paidAt              DateTime               @map("paid_at")
+  wasOverdueAtPayment Boolean                @default(false) @map("was_overdue_at_payment")
+  invoiceDueAt        DateTime?              @map("invoice_due_at")
+  contractStartAt     DateTime?              @map("contract_start_at") @db.Date
+  contractEndAt       DateTime?              @map("contract_end_at") @db.Date
+  periodStartAt       DateTime?              @map("period_start_at") @db.Date
+  periodEndAt         DateTime?              @map("period_end_at") @db.Date
+  ruleVersion         String                 @map("rule_version") @db.VarChar(32)
+  status              SettlementPlanStatus   @default(OPEN)
+  createdAt           DateTime               @default(now()) @map("created_at")
+  updatedAt           DateTime               @updatedAt @map("updated_at")
+  adjustments         SettlementAdjustment[]
+  invoice             Invoice                @relation(fields: [invoiceId], references: [id])
+  payment             Payment?               @relation(fields: [paymentId], references: [id])
+  tranches            SettlementTranche[]
+
+  @@index([providerId, status])
+  @@index([contractId])
+  @@map("settlement_plan")
+}
+
+model SettlementTranche {
+  id                    String                           @id @default(uuid()) @db.Uuid
+  settlementPlanId      String                           @map("settlement_plan_id") @db.Uuid
+  invoiceId             String                           @map("invoice_id") @db.Uuid
+  providerId            String                           @map("provider_id") @db.Uuid
+  sequence              Int
+  kind                  SettlementTrancheKind
+  amount                Decimal                          @db.Decimal(18, 2)
+  dueAt                 DateTime                         @map("due_at")
+  status                SettlementTrancheStatus          @default(SCHEDULED)
+  reservedAt            DateTime?                        @map("reserved_at")
+  paidAt                DateTime?                        @map("paid_at")
+  createdAt             DateTime                         @default(now()) @map("created_at")
+  updatedAt             DateTime                         @updatedAt @map("updated_at")
+  payoutLedgers         Ledger[]
+  adjustmentAllocations SettlementAdjustmentAllocation[]
+  settlementPlan        SettlementPlan                   @relation(fields: [settlementPlanId], references: [id])
+
+  @@unique([settlementPlanId, sequence])
+  @@index([providerId, status, dueAt])
+  @@index([invoiceId])
+  @@map("settlement_tranche")
+}
+
+model SettlementAdjustment {
+  id                      String                           @id @default(uuid()) @db.Uuid
+  settlementPlanId        String                           @map("settlement_plan_id") @db.Uuid
+  invoiceId               String                           @map("invoice_id") @db.Uuid
+  providerId              String                           @map("provider_id") @db.Uuid
+  type                    SettlementAdjustmentType
+  /// Tiền gốc ban đầu
+  basisAmount             Decimal                          @map("basis_amount") @db.Decimal(18, 2)
+  /// Số phần trăm
+  ratePercent             Decimal                          @map("rate_percent") @db.Decimal(7, 4)
+  /// Là phần trăm của số tiền gốc ban đầu
+  amount                  Decimal                          @db.Decimal(18, 2)
+  /// Số tiền còn lại nhà cung cấp phải trả
+  providerRecoveryAmount  Decimal                          @default(0) @map("provider_recovery_amount") @db.Decimal(18, 2)
+  /// Số tiền hệ thống đã thu hồi
+  providerRecoveredAmount Decimal                          @default(0) @map("provider_recovered_amount") @db.Decimal(18, 2)
+  status                  LedgerStatus                     @default(PENDING)
+  referenceId             String                           @unique @map("reference_id")
+  reason                  String?
+  completedAt             DateTime?                        @map("completed_at")
+  createdAt               DateTime                         @default(now()) @map("created_at")
+  updatedAt               DateTime                         @updatedAt @map("updated_at")
+  ledgerEntries           Ledger[]
+  settlementPlan          SettlementPlan                   @relation(fields: [settlementPlanId], references: [id])
+  allocations             SettlementAdjustmentAllocation[]
+
+  @@index([providerId, status, createdAt])
+  @@index([invoiceId])
+  @@map("settlement_adjustment")
+}
+
+model SettlementAdjustmentAllocation {
+  id                     String                               @id @default(uuid()) @db.Uuid
+  settlementAdjustmentId String                               @map("settlement_adjustment_id") @db.Uuid
+  settlementTrancheId    String                               @map("settlement_tranche_id") @db.Uuid
+  /// Giá trị không được lớn hơn amount của tranche
+  amount                 Decimal                              @db.Decimal(18, 2)
+  status                 SettlementAdjustmentAllocationStatus @default(RESERVED)
+  createdAt              DateTime                             @default(now()) @map("created_at")
+  updatedAt              DateTime                             @updatedAt @map("updated_at")
+  settlementAdjustment   SettlementAdjustment                 @relation(fields: [settlementAdjustmentId], references: [id])
+  settlementTranche      SettlementTranche                    @relation(fields: [settlementTrancheId], references: [id])
+
+  @@unique([settlementAdjustmentId, settlementTrancheId])
+  @@index([settlementTrancheId, status])
+  @@index([settlementAdjustmentId, status])
+  @@map("settlement_adjustment_allocation")
 }
 
 /// Lịch sử từng lần cron phát hành hóa đơn định kỳ để admin theo dõi trạng thái và kết quả.
@@ -313,99 +416,6 @@ model IdempotencyRecord {
   @@map("idempotency_record")
 }
 
-model settlement_adjustment {
-  id                               String                             @id @db.Uuid
-  settlement_plan_id               String                             @db.Uuid
-  invoice_id                       String                             @db.Uuid
-  provider_id                      String                             @db.Uuid
-  type                             SettlementAdjustmentType
-  basis_amount                     Decimal                            @db.Decimal(18, 2)
-  rate_percent                     Decimal                            @db.Decimal(7, 4)
-  amount                           Decimal                            @db.Decimal(18, 2)
-  provider_recovery_amount         Decimal                            @default(0) @db.Decimal(18, 2)
-  provider_recovered_amount        Decimal                            @default(0) @db.Decimal(18, 2)
-  status                           LedgerStatus                       @default(PENDING)
-  reference_id                     String                             @unique
-  reason                           String?
-  completed_at                     DateTime?
-  created_at                       DateTime                           @default(now())
-  updated_at                       DateTime
-  ledger                           Ledger[]
-  settlement_plan                  settlement_plan                    @relation(fields: [settlement_plan_id], references: [id])
-  settlement_adjustment_allocation settlement_adjustment_allocation[]
-
-  @@index([invoice_id])
-  @@index([provider_id, status, created_at])
-}
-
-model settlement_adjustment_allocation {
-  id                       String                               @id @db.Uuid
-  settlement_adjustment_id String                               @db.Uuid
-  settlement_tranche_id    String                               @db.Uuid
-  amount                   Decimal                              @db.Decimal(18, 2)
-  status                   SettlementAdjustmentAllocationStatus @default(RESERVED)
-  created_at               DateTime                             @default(now())
-  updated_at               DateTime
-  settlement_adjustment    settlement_adjustment                @relation(fields: [settlement_adjustment_id], references: [id])
-  settlement_tranche       settlement_tranche                   @relation(fields: [settlement_tranche_id], references: [id])
-
-  @@unique([settlement_adjustment_id, settlement_tranche_id])
-  @@index([settlement_adjustment_id, status])
-  @@index([settlement_tranche_id, status])
-}
-
-model settlement_plan {
-  id                     String                  @id @db.Uuid
-  invoice_id             String                  @unique @db.Uuid
-  payment_id             String?                 @unique @db.Uuid
-  provider_id            String                  @db.Uuid
-  contract_id            String?                 @db.Uuid
-  billing_period_id      String?                 @db.Uuid
-  payment_kind           SettlementPaymentKind
-  gross_paid_amount      Decimal                 @db.Decimal(18, 2)
-  paid_at                DateTime
-  was_overdue_at_payment Boolean                 @default(false)
-  invoice_due_at         DateTime?
-  contract_start_at      DateTime?               @db.Date
-  contract_end_at        DateTime?               @db.Date
-  period_start_at        DateTime?               @db.Date
-  period_end_at          DateTime?               @db.Date
-  rule_version           String                  @db.VarChar(32)
-  status                 SettlementPlanStatus    @default(OPEN)
-  created_at             DateTime                @default(now())
-  updated_at             DateTime
-  settlement_adjustment  settlement_adjustment[]
-  invoice                Invoice                 @relation(fields: [invoice_id], references: [id])
-  payment                Payment?                @relation(fields: [payment_id], references: [id])
-  settlement_tranche     settlement_tranche[]
-
-  @@index([contract_id])
-  @@index([provider_id, status])
-}
-
-model settlement_tranche {
-  id                               String                             @id @db.Uuid
-  settlement_plan_id               String                             @db.Uuid
-  invoice_id                       String                             @db.Uuid
-  provider_id                      String                             @db.Uuid
-  sequence                         Int
-  kind                             SettlementTrancheKind
-  amount                           Decimal                            @db.Decimal(18, 2)
-  due_at                           DateTime
-  status                           SettlementTrancheStatus            @default(SCHEDULED)
-  reserved_at                      DateTime?
-  paid_at                          DateTime?
-  created_at                       DateTime                           @default(now())
-  updated_at                       DateTime
-  ledger                           Ledger[]
-  settlement_adjustment_allocation settlement_adjustment_allocation[]
-  settlement_plan                  settlement_plan                    @relation(fields: [settlement_plan_id], references: [id])
-
-  @@unique([settlement_plan_id, sequence])
-  @@index([invoice_id])
-  @@index([provider_id, status, due_at])
-}
-
 enum MeterStatus {
   ACTIVE
   INACTIVE
@@ -426,6 +436,7 @@ enum InvoiceStatus {
   UNPAID
   PAID
   OVERDUE
+  CANCELLED
 }
 
 enum PaymentMethod {

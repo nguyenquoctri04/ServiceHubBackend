@@ -72,6 +72,23 @@ export interface CustomerInformation {
     contactInfo: ContactInfo;
 
     identityVerification: IdentityVerification;
+
+    bankAccount: CustomerBankAccount;
+}
+
+export interface CustomerBankAccount {
+    bin: string | null;
+    nameBank: string | null;
+    numberCard: string | null;
+}
+
+export interface BankOption {
+    id: number;
+    name: string;
+    code: string;
+    bin: string;
+    shortName: string;
+    logo: string;
 }
 
 export interface AccountSettings {
@@ -89,4 +106,6 @@ export interface AccountSettings {
     identityVerification: IdentityVerification;
 
     digitalSignature: DigitalSignature;
+
+    bankAccount: CustomerBankAccount;
 }

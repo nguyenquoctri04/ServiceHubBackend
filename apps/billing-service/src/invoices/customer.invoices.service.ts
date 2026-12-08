@@ -5,7 +5,6 @@ import { SecureRpcService } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { PrismaService } from "../prisma/prisma.service";
 import { CustomerInvoicesQueryDto } from "@app/common/dto/customer/billing";
-import { randomUUID } from "crypto";
 import { PayOSService } from "../payos/payos.service";
 import { CustomerPaymentsService } from "../payments/customer.payments.service";
 import { Prisma } from "@prisma/client-billing";
@@ -141,9 +140,10 @@ export class CustomerInvoicesService {
         quantity: number;
         unit: string;
         unitPrice: number;
+        requiredPaymentCount: number;
     }) {
         const existing = await this.prisma.invoice.findFirst({
-            where: { contractId: input.contractId },
+            where: { contractId: input.contractId, purpose: "CONTRACT_PREPAYMENT" },
             select: { id: true, status: true },
         });
         if (existing) return existing;
@@ -156,12 +156,14 @@ export class CustomerInvoicesService {
         try {
             return await this.prisma.invoice.create({
                 data: {
-                    invoiceNumber: `INV-PRE-${Date.now()}-${randomUUID().slice(0, 8).toUpperCase()}`,
+                    invoiceNumber: `INV-PRE-${input.contractId}`,
                     customerId: input.customerId,
                     contractId: input.contractId,
                     providerId: input.providerId,
                     total: amount,
                     status: "UNPAID",
+                    purpose: "CONTRACT_PREPAYMENT",
+                    requiredPaymentCount: input.requiredPaymentCount,
                     createdAt: now,
                     updatedAt: now,
                     items: {
@@ -179,7 +181,61 @@ export class CustomerInvoicesService {
             });
         } catch (error) {
             const duplicate = await this.prisma.invoice.findFirst({
-                where: { contractId: input.contractId },
+                where: { contractId: input.contractId, purpose: "CONTRACT_PREPAYMENT" },
+                select: { id: true, status: true },
+            });
+            if (duplicate) return duplicate;
+            throw error;
+        }
+    }
+
+    async createContractDepositInvoice(input: {
+        contractId: string;
+        customerId: string;
+        providerId: string;
+        depositAmount: number;
+        requiredPaymentCount: number;
+    }) {
+        const amount = Math.round(Number(input.depositAmount));
+        if (!Number.isSafeInteger(amount) || amount <= 0) {
+            throw new RpcException({ statusCode: 400, message: "Số tiền đặt cọc không hợp lệ." });
+        }
+
+        const existing = await this.prisma.invoice.findFirst({
+            where: { contractId: input.contractId, purpose: "CONTRACT_DEPOSIT" },
+            select: { id: true, status: true },
+        });
+        if (existing) return existing;
+
+        const now = new Date();
+        try {
+            return await this.prisma.invoice.create({
+                data: {
+                    invoiceNumber: `INV-DEP-${input.contractId}`,
+                    customerId: input.customerId,
+                    contractId: input.contractId,
+                    providerId: input.providerId,
+                    total: amount,
+                    status: "UNPAID",
+                    purpose: "CONTRACT_DEPOSIT",
+                    requiredPaymentCount: input.requiredPaymentCount,
+                    createdAt: now,
+                    updatedAt: now,
+                    items: {
+                        create: {
+                            quantity: 1,
+                            unit: "khoản đặt cọc",
+                            unitPrice: amount,
+                            amount,
+                            createdAt: now,
+                        },
+                    },
+                },
+                select: { id: true, status: true },
+            });
+        } catch (error) {
+            const duplicate = await this.prisma.invoice.findFirst({
+                where: { contractId: input.contractId, purpose: "CONTRACT_DEPOSIT" },
                 select: { id: true, status: true },
             });
             if (duplicate) return duplicate;
@@ -244,6 +300,12 @@ export class CustomerInvoicesService {
 
     async createQrCode(params: { invoiceId: string; customerId: string }) {
         let createdPaymentLinkId: string | undefined;
+        let confirmedPaidLink: {
+            invoiceId: string;
+            paymentLinkId: string;
+            paidAt: Date;
+            amountPaid: number;
+        } | undefined;
         const paymentLink = await this.prisma.$transaction(
             async (tx) => {
                 // Serialize link creation per invoice across all service instances.
@@ -253,12 +315,31 @@ export class CustomerInvoicesService {
                     ) IS NULL AS "lockResult"
                 `;
 
-                return this.createQrCodeWithLock(params, tx, (paymentLinkId) => {
-                    createdPaymentLinkId = paymentLinkId;
-                });
+                return this.createQrCodeWithLock(
+                    params,
+                    tx,
+                    (paymentLinkId) => {
+                        createdPaymentLinkId = paymentLinkId;
+                    },
+                    (payment) => {
+                        confirmedPaidLink = payment;
+                    },
+                );
             },
             { maxWait: 10_000, timeout: 30_000 },
         );
+
+        if (confirmedPaidLink) {
+            await this.customerPayments.markInvoicePaid(
+                confirmedPaidLink.invoiceId,
+                confirmedPaidLink.paymentLinkId,
+                confirmedPaidLink.paidAt,
+                confirmedPaidLink.amountPaid,
+            );
+            await this.customerPayments.removeReconciliation(
+                confirmedPaidLink.paymentLinkId,
+            );
+        }
 
         // Redis scheduling is best effort and happens after the DB commit, so a
         // Redis outage cannot roll back the durable payment-link record.
@@ -281,6 +362,12 @@ export class CustomerInvoicesService {
         params: { invoiceId: string; customerId: string },
         tx: Prisma.TransactionClient,
         onPaymentLinkCreated: (paymentLinkId: string) => void,
+        onPaymentLinkPaid: (payment: {
+            invoiceId: string;
+            paymentLinkId: string;
+            paidAt: Date;
+            amountPaid: number;
+        }) => void,
     ) {
         const { invoiceId, customerId } = params;
         const invoice = await tx.invoice.findFirst({
@@ -339,18 +426,14 @@ export class CustomerInvoicesService {
                 existingLink.status === "PAID"
                 // && existingLink.amountPaid >= Number(invoice.total)
             ) {
-                await this.customerPayments.markInvoicePaidInTransaction(
-                    tx,
-                    invoice.id,
-                    existingPayment.paymentLinkId,
-                    existingLink.paidAt
+                onPaymentLinkPaid({
+                    invoiceId: invoice.id,
+                    paymentLinkId: existingPayment.paymentLinkId,
+                    paidAt: existingLink.paidAt
                         ? new Date(existingLink.paidAt)
                         : new Date(),
-                    existingLink.amountPaid,
-                );
-                await this.customerPayments.removeReconciliation(
-                    existingPayment.paymentLinkId,
-                );
+                    amountPaid: existingLink.amountPaid,
+                });
                 return {
                     ...existingLink,
                     ...savedLinkData,
@@ -554,5 +637,19 @@ export class CustomerInvoicesService {
             invoice.id,
             payment.paymentLinkId,
         );
+    }
+
+    async hasOverdueInvoicesForContract(params: {
+        contractId: string;
+        customerId: string;
+    }) {
+        const count = await this.prisma.invoice.count({
+            where: {
+                contractId: params.contractId,
+                customerId: params.customerId,
+                status: "OVERDUE",
+            },
+        });
+        return { hasOverdueInvoices: count > 0, overdueInvoiceCount: count };
     }
 }

@@ -39,6 +39,7 @@ export class NotificationPatterns {
   public static readonly ADMIN_LIST_BROADCASTS = "notifications.admin.list-broadcasts";
   public static readonly EVENT_CREATE = "notifications.event.create";
   public static readonly USER_LIST = "notifications.user.list";
+  public static readonly USER_DETAIL = "notifications.user.detail";
   public static readonly USER_MARK_READ = "notifications.user.mark-read";
   public static readonly USER_MARK_ALL_READ =
     "notifications.user.mark-all-read";
@@ -60,7 +61,9 @@ export class NotificationPatterns {
     "notifications.emitContractStatusChanged";
   public static readonly PAYMENT_COMPLETED =
     "notifications.payment.completed";
-  public static readonly SESSION_DISPLACED = 'notifications.security.session_displaced';
+  public static readonly SESSION_DISPLACED = 'notification.session_displaced';
+  public static readonly BANK_ACCOUNT_LOOKUP_RESULT =
+    'notification.bank-account-lookup-result';
   public static readonly OPEN_DISPUTE_CONVERSATION =
     "notifications.conversations.open-dispute";
   public static readonly CLOSE_DISPUTE_CONVERSATION =
@@ -79,6 +82,10 @@ export class NotificationPatterns {
     "notifications.conversations.unread-count";
   public static readonly DELETE_CONVERSATION =
     "notifications.conversations.delete";
+  public static readonly GET_DISPUTE_MESSAGES_INTERNAL =
+    "notifications.conversations.get-dispute-messages-internal";
+  public static readonly EMIT_DISPUTE_DOSSIER_READY =
+    "notifications.emitDisputeDossierReady";
 }
 
 export class IdentityNotificationPatterns {

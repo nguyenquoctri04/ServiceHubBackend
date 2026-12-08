@@ -41,7 +41,7 @@ model Service {
   roomType           RoomType?            @relation(fields: [roomTypeId], references: [id])
   images             ServiceImage[]
   prices             ServicePrice[]
-  service_report     service_report[]
+  reports            ServiceReport[]
   requiredBy         ServiceRequirement[] @relation("AdditionalService")
   requirements       ServiceRequirement[] @relation("MainService")
 
@@ -50,6 +50,34 @@ model Service {
   @@index([billingRuleId])
   @@index([roomTypeId])
   @@map("service")
+}
+
+model ServiceReport {
+  id              String              @id @default(uuid()) @db.Uuid
+  reporterId      String              @map("reporter_id") @db.Uuid
+  serviceId       String              @map("service_id") @db.Uuid
+  reason          String
+  status          ServiceReportStatus @default(PENDING)
+  rejectionReason String?             @map("rejection_reason")
+  reportedAt      DateTime            @default(now()) @map("reported_at")
+  handledAt       DateTime?           @map("handled_at")
+  type            ServiceReportType   @default(CUSTOMER_CLOSE)
+  service         Service             @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@index([reporterId, serviceId, type, status])
+  @@index([serviceId, status])
+  @@index([reporterId, type, status])
+  @@map("service_report")
+}
+
+model ToxicTrainingData {
+  id     Int     @id @default(autoincrement())
+  text   String
+  label  Int
+  isUsed Boolean @default(false) @map("is_used")
+
+  @@index([isUsed])
+  @@map("toxic_training_data")
 }
 
 model ServiceBillingRule {
@@ -299,38 +327,23 @@ model InboxMessage {
   @@map("inbox_message")
 }
 
-model service_report {
-  id               String              @id @db.Uuid
-  reporter_id      String              @db.Uuid
-  service_id       String              @db.Uuid
-  reason           String
-  status           ServiceReportStatus @default(PENDING)
-  rejection_reason String?
-  reported_at      DateTime            @default(now())
-  handled_at       DateTime?
-  type             ServiceReportType   @default(CUSTOMER_CLOSE)
-  service          Service             @relation(fields: [service_id], references: [id], onDelete: Cascade)
-
-  @@index([reporter_id, service_id, type, status])
-  @@index([reporter_id, type, status])
-  @@index([service_id, status])
-}
-
-model toxic_training_data {
-  id      Int     @id @default(autoincrement())
-  text    String
-  label   Int
-  is_used Boolean @default(false)
-
-  @@index([is_used])
-}
-
 enum ServiceStatus {
   ACTIVE
   INACTIVE
   REJECT
   PENDING
   REVIEW
+}
+
+enum ServiceReportStatus {
+  PENDING
+  REJECTED
+  APPROVED
+}
+
+enum ServiceReportType {
+  CUSTOMER_CLOSE
+  PROVIDER_REOPEN
 }
 
 enum CalculationMethod {
@@ -375,15 +388,4 @@ enum RoomStatus {
   ACTIVE
   MAINTENANCE
   INACTIVE
-}
-
-enum ServiceReportStatus {
-  PENDING
-  REJECTED
-  APPROVED
-}
-
-enum ServiceReportType {
-  CUSTOMER_CLOSE
-  PROVIDER_REOPEN
 }

@@ -63,7 +63,7 @@ describe('LegalDocumentExpiryWorker', () => {
     expect(mockContractClient.emit).toHaveBeenCalledWith(
       ComplianceEventPatterns.DOCUMENT_EXPIRED,
       expect.objectContaining({
-        id: expect.stringMatching(/^exp_doc-expired-1_\d{4}-\d{2}-\d{2}$/),
+        id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/),
         specVersion: '1.0',
         eventType: ComplianceEventPatterns.DOCUMENT_EXPIRED,
         source: 'identity-service',
@@ -104,7 +104,7 @@ describe('LegalDocumentExpiryWorker', () => {
     expect(mockContractClient.emit).toHaveBeenCalledWith(
       ComplianceEventPatterns.DOCUMENT_EXPIRING,
       expect.objectContaining({
-        id: expect.stringMatching(/^warn_doc-expiring-1_\d{4}-\d{2}-\d{2}$/),
+        id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/),
         specVersion: '1.0',
         eventType: ComplianceEventPatterns.DOCUMENT_EXPIRING,
         source: 'identity-service',

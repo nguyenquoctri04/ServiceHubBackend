@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsArray, ValidateNested, IsUUID, IsNumber, IsBoolean, ArrayMinSize, IsIn, Max, MaxLength, Min } from 'class-validator';
+import { IsString, IsOptional, IsArray, ValidateNested, IsUUID, IsNumber, IsBoolean, ArrayMinSize, IsIn, Max, MaxLength, Min, MinLength, IsInt, IsDateString } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class ContractServiceDto {
@@ -126,4 +126,82 @@ export class ContractQueryDto {
   @IsString()
   @IsOptional()
   limit?: string;
+}
+
+export class RenewalRequestQueryDto {
+  @IsIn(['ALL', 'PENDING', 'APPROVED', 'REJECTED', 'CANCELLED', 'EXPIRED'])
+  @IsOptional()
+  status?: string;
+
+  @IsUUID()
+  @IsOptional()
+  contractId?: string;
+
+  @IsString()
+  @IsOptional()
+  page?: string;
+
+  @IsString()
+  @IsOptional()
+  limit?: string;
+}
+
+export class ApproveRenewalRequestDto {
+  @IsDateString({}, { message: 'Ngày kết thúc gia hạn phải đúng định dạng ISO (YYYY-MM-DD)' })
+  @IsOptional()
+  approvedEndDate?: string;
+
+  @IsNumber({}, { message: 'Tiền đặt cọc phải là số hợp lệ' })
+  @Min(0, { message: 'Tiền đặt cọc không được âm' })
+  @Max(999999999999, { message: 'Tiền đặt cọc vượt quá giới hạn cho phép' })
+  @IsOptional()
+  depositAmount?: number;
+
+  @IsBoolean()
+  @IsOptional()
+  requireSignature?: boolean;
+
+  @IsString()
+  @MaxLength(1000, { message: 'Ghi chú không được vượt quá 1000 ký tự' })
+  @IsOptional()
+  decisionNote?: string;
+
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  expectedContractRevision?: number;
+}
+
+export class RejectRenewalRequestDto {
+  @IsString({ message: 'Vui lòng nhập lý do từ chối gia hạn' })
+  @MinLength(5, { message: 'Lý do từ chối phải có ít nhất 5 ký tự' })
+  @MaxLength(1000, { message: 'Lý do từ chối không được vượt quá 1000 ký tự' })
+  decisionNote: string;
+}
+
+export class CreateProactiveRenewalDto {
+  @IsDateString({}, { message: 'Ngày kết thúc mới phải đúng định dạng ISO (YYYY-MM-DD)' })
+  @IsOptional()
+  newEndDate?: string;
+
+  @IsInt()
+  @Min(1, { message: 'Số tháng gia hạn tối thiểu là 1 tháng' })
+  @Max(60, { message: 'Số tháng gia hạn tối đa là 60 tháng' })
+  @IsOptional()
+  extensionMonths?: number;
+
+  @IsNumber({}, { message: 'Tiền đặt cọc phải là số hợp lệ' })
+  @Min(0, { message: 'Tiền đặt cọc không được âm' })
+  @Max(999999999999, { message: 'Tiền đặt cọc vượt quá giới hạn cho phép' })
+  @IsOptional()
+  depositAmount?: number;
+
+  @IsBoolean()
+  @IsOptional()
+  requireSignature?: boolean;
+
+  @IsString()
+  @MaxLength(1000, { message: 'Ghi chú không được vượt quá 1000 ký tự' })
+  @IsOptional()
+  note?: string;
 }

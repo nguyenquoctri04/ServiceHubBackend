@@ -32,9 +32,23 @@ export class CustomerInvoicesController {
             quantity: number;
             unit: string;
             unitPrice: number;
+            requiredPaymentCount: number;
         },
     ) {
         return this.service.createPrepaymentInvoice(payload);
+    }
+
+    @MessagePattern({ cmd: CustomerPatterns.CREATE_CONTRACT_DEPOSIT_INVOICE })
+    createContractDepositInvoice(
+        @Payload() payload: {
+            contractId: string;
+            customerId: string;
+            providerId: string;
+            depositAmount: number;
+            requiredPaymentCount: number;
+        },
+    ) {
+        return this.service.createContractDepositInvoice(payload);
     }
 
     @MessagePattern({
@@ -59,5 +73,12 @@ export class CustomerInvoicesController {
         @Payload() payload: { invoiceId: string; customerId: string },
     ) {
         return this.service.checkPaymentStatus(payload);
+    }
+
+    @MessagePattern({ cmd: CustomerPatterns.CHECK_CONTRACT_OVERDUE_INVOICES })
+    hasOverdueInvoicesForContract(
+        @Payload() payload: { contractId: string; customerId: string },
+    ) {
+        return this.service.hasOverdueInvoicesForContract(payload);
     }
 }

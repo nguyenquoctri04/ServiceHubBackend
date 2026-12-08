@@ -37,6 +37,7 @@ export const CUSTOMER_UNITS = CUSTOMER_CATALOG_SERVICE_PREFIX + "/units";
 export const CUSTOMER_CATALOG_ENDPOINT = {
     FETCH_HOME: "home",
     FETCH_SERVICE_DETAIL: "detail",
+    CREATE_SERVICE_REPORT: "detail/:id/reports",
 };
 
 /*
@@ -66,6 +67,7 @@ export const CUSTOMER_CONTRACT_ENDPOINT = {
     VIEW_CONTRACT: ":contractId/file",
     CONFIRM_TERMS: ":contractId/confirm-terms",
     CANCEL_SERVICE: ":contractId/cancel",
+    REQUEST_CONTRACT_RENEWAL: ":contractId/renewal-requests",
 };
 
 /*
@@ -87,6 +89,10 @@ export const CUSTOMER_IDENTITIES =
 export const CUSTOMER_IDENTITY_ENDPOINT = {
     FETCH_PROVIDER_DETAIL: "providers/:id/detail",
     FETCH_CUSTOMER_INFORMATION: "detail",
+    BANKS: "banks",
+    BANK_ACCOUNT: "bank-account",
+    BANK_ACCOUNT_LOOKUP: "bank-account/lookup",
+    BANK_ACCOUNT_LOOKUP_LEGACY: "bank-account/lookup-legacy",
     SUBMIT_EKYC: "submit",
     OCR: "ocr",
     VERIFY_FACE: "verify-face",

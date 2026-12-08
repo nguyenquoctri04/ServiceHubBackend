@@ -160,6 +160,21 @@ export class CustomerContractsController {
         );
     }
 
+    @MessagePattern({ cmd: CustomerPatterns.CREATE_CONTRACT_RENEWAL_REQUEST })
+    async createContractRenewalRequest(
+        @Payload() payload: {
+            customerId: string;
+            contractId: string;
+            requestedEndDate: string;
+        },
+    ) {
+        return this.service.requestContractRenewal(
+            payload.customerId,
+            payload.contractId,
+            payload.requestedEndDate,
+        );
+    }
+
     @MessagePattern({ cmd: CustomerPatterns.GET_CONTRACT_FILE_FOR_VIEWING })
     async getContractFileForViewing(
         @Payload() payload: { contractId: string; identityId: string },

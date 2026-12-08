@@ -12,7 +12,8 @@ import {
     type Webhook,
     type WebhookData,
 } from "@payos/node";
-import { NotificationPatterns, RedisService, OutboxService, BillingEventPatterns } from "@app/common";
+import { NotificationPatterns, RedisService, OutboxService, BillingEventPatterns, SecureRpcService } from "@app/common";
+import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { PrismaService } from "../prisma/prisma.service";
 import { PAYOS_CLIENT } from "../payos/payos.provider";
 import { firstValueFrom, timeout } from "rxjs";
@@ -31,6 +32,13 @@ const WORKER_BATCH_SIZE = 50;
 const WORKER_CONCURRENCY = 5;
 const WORKER_LEASE_MS = 60_000;
 
+interface SettlementContractContext {
+    id: string;
+    billingPeriods?: Array<{ id: string; periodStart: string; periodEnd: string }>;
+    service?: { billingRule?: { billingFrequency?: string } };
+    contract?: { startDate?: string; endDate?: string | null };
+}
+
 @Injectable()
 export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
     private readonly logger = new Logger(CustomerPaymentsService.name);
@@ -45,6 +53,9 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
         @Inject(PAYOS_CLIENT) private readonly payOS: PayOS,
         @Inject("NOTIFICATION_SERVICE")
         private readonly notificationClient: ClientProxy,
+        @Inject("CONTRACT_SERVICE")
+        private readonly contractClient: ClientProxy,
+        private readonly secureRpc: SecureRpcService,
     ) { }
 
     onModuleInit() {
@@ -436,12 +447,22 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             .exec();
     }
 
-    private async markInvoicePaid(
+    async markInvoicePaid(
         invoiceId: string,
         paymentLinkId: string,
         paidAt: Date,
         amountPaid: number,
     ): Promise<boolean> {
+        const payment = await this.prisma.payment.findUnique({
+            where: { paymentLinkId },
+            include: { invoice: true },
+        });
+        const settlementContext = payment?.invoice.contractId && payment.invoice.purpose !== "CONTRACT_DEPOSIT"
+            ? await this.getSettlementContractContext(
+                  payment.invoice.customerId,
+                  payment.invoice.contractId,
+              )
+            : null;
         return this.prisma.$transaction(async (tx) => {
             return this.markInvoicePaidInTransaction(
                 tx,
@@ -449,6 +470,7 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
                 paymentLinkId,
                 paidAt,
                 amountPaid,
+                settlementContext,
             );
         });
     }
@@ -459,6 +481,7 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
         paymentLinkId: string,
         paidAt: Date,
         amountPaid: number,
+        settlementContext: SettlementContractContext | null = null,
     ): Promise<boolean> {
         const payment = await tx.payment.findUnique({
             where: { paymentLinkId },
@@ -470,6 +493,21 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             !Number.isFinite(amountPaid)
         ) {
             return false;
+        }
+
+        if (
+            payment.invoice.contractId &&
+            ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"].includes(payment.invoice.purpose)
+        ) {
+            // Serialize payments for the same contract so two simultaneous invoice payments
+            // cannot both miss the final all-paid condition.
+            await tx.$queryRaw<Array<{ id: string }>>`
+                SELECT id::text AS id
+                FROM invoice
+                WHERE contract_id = ${payment.invoice.contractId}::uuid
+                ORDER BY id
+                FOR UPDATE
+            `;
         }
 
         let transitionedToPaid = false;
@@ -499,24 +537,46 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
         });
 
         // Ghi Outbox để kích hoạt Hợp đồng và phát tán sự kiện (Saga)
-        if (transitionedToPaid && payment.invoice.contractId) {
-            await this.outboxService.publishLocal(tx, {
-                eventType: BillingEventPatterns.INVOICE_PAID,
-                aggregateType: 'INVOICE',
-                aggregateId: invoiceId,
-                aggregateRevision: (payment.invoice.revision || 1) + 1,
-                orderingKey: payment.invoice.contractId,
-                payload: {
-                    invoiceId,
-                    invoiceNumber: payment.invoice.invoiceNumber,
+        if (
+            transitionedToPaid &&
+            payment.invoice.contractId &&
+            ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"].includes(payment.invoice.purpose)
+        ) {
+            const requiredInvoices = await tx.invoice.aggregate({
+                where: {
                     contractId: payment.invoice.contractId,
-                    customerId: payment.invoice.customerId,
-                    providerId: payment.invoice.providerId,
-                    amount: Number(payment.invoice.total),
-                    paymentMethod: 'TRANSFER',
-                    paidAt,
+                    purpose: { in: ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"] },
+                },
+                _max: { requiredPaymentCount: true },
+            });
+            const paidRequiredInvoiceCount = await tx.invoice.count({
+                where: {
+                    contractId: payment.invoice.contractId,
+                    purpose: { in: ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"] },
+                    status: "PAID",
                 },
             });
+            const expectedPaymentCount = requiredInvoices._max.requiredPaymentCount ?? 1;
+            // Chỉ phát sự kiện kích hoạt khi tất cả hóa đơn bắt buộc (cọc/trả trước) đã thanh toán.
+            if (paidRequiredInvoiceCount >= expectedPaymentCount) {
+                await this.outboxService.publishLocal(tx, {
+                    eventType: BillingEventPatterns.INVOICE_PAID,
+                    aggregateType: 'INVOICE',
+                    aggregateId: invoiceId,
+                    aggregateRevision: (payment.invoice.revision || 1) + 1,
+                    orderingKey: payment.invoice.contractId,
+                    payload: {
+                        invoiceId,
+                        invoiceNumber: payment.invoice.invoiceNumber,
+                        contractId: payment.invoice.contractId,
+                        customerId: payment.invoice.customerId,
+                        providerId: payment.invoice.providerId,
+                        amount: Number(payment.invoice.total),
+                        paymentMethod: 'TRANSFER',
+                        paidAt,
+                    },
+                });
+            }
         }
 
         // One credit record per invoice makes repeated webhooks/retries idempotent.
@@ -529,7 +589,7 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             create: {
                 providerId: payment.invoice.providerId,
                 invoiceId: payment.invoice.id,
-                type: "INCOME",
+                type: payment.invoice.purpose === "CONTRACT_DEPOSIT" ? "DEPOSIT" : "INCOME",
                 amount: amountPaid,
                 currency: "VND",
                 status: "SUCCEEDED",
@@ -546,7 +606,128 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             },
         });
 
+        if (payment.invoice.purpose !== "CONTRACT_DEPOSIT") {
+            await this.ensureSettlementPlan(
+                tx,
+                payment,
+                amountPaid,
+                payment.paidAt ?? paidAt,
+                settlementContext,
+            );
+        }
+
         return transitionedToPaid;
+    }
+
+    private async getSettlementContractContext(
+        customerId: string | null,
+        contractId: string,
+    ): Promise<SettlementContractContext> {
+        if (!customerId) {
+            throw new Error(`Invoice contract ${contractId} has no customer.`);
+        }
+        return this.secureRpc.send<SettlementContractContext>(
+            this.contractClient,
+            { cmd: CustomerPatterns.GET_USED_SERVICE_DETAIL },
+            { customerId, contractId },
+            10_000,
+        );
+    }
+
+    private async ensureSettlementPlan(
+        tx: Prisma.TransactionClient,
+        payment: Prisma.PaymentGetPayload<{ include: { invoice: true } }>,
+        grossPaidAmount: number,
+        paidAt: Date,
+        context: SettlementContractContext | null,
+    ) {
+        const invoice = payment.invoice;
+        if (await tx.settlementPlan.findUnique({ where: { invoiceId: invoice.id } })) {
+            return;
+        }
+
+        const frequency = context?.service?.billingRule?.billingFrequency;
+        const paymentKind = frequency === "RECURRING" ? "PERIODIC" : "ONE_TIME";
+        const period = context?.billingPeriods?.find(
+            (candidate) => candidate.id === invoice.billingPeriodId,
+        );
+        const contractStartAt = context?.contract?.startDate
+            ? new Date(context.contract.startDate)
+            : null;
+        const contractEndAt = context?.contract?.endDate
+            ? new Date(context.contract.endDate)
+            : null;
+        const periodStartAt = period ? new Date(period.periodStart) : null;
+        const periodEndAt = period ? new Date(period.periodEnd) : null;
+        if (paymentKind === "PERIODIC" && (!periodStartAt || !periodEndAt)) {
+            throw new Error(`Invoice ${invoice.id} is missing its contract billing period.`);
+        }
+        const durationStart = paymentKind === "PERIODIC" ? periodStartAt : contractStartAt;
+        const durationEnd = paymentKind === "PERIODIC" ? periodEndAt : contractEndAt;
+        const durationDays = durationStart && durationEnd
+            ? Math.max(1, Math.ceil((durationEnd.getTime() - durationStart.getTime()) / 86_400_000))
+            : 1;
+        const wasOverdueAtPayment = invoice.status === "OVERDUE";
+        const tranches: Array<{ sequence: number; kind: "INITIAL_20_PERCENT" | "INSTALLMENT" | "FINAL" | "OVERDUE_FULL"; amount: number; dueAt: Date }> = [];
+
+        if (paymentKind === "PERIODIC" && wasOverdueAtPayment) {
+            tranches.push({ sequence: 1, kind: "OVERDUE_FULL", amount: grossPaidAmount, dueAt: paidAt });
+        } else if (!context) {
+            // Các hóa đơn không gắn hợp đồng giữ hành vi cũ: toàn bộ khoản thu được chi ngay.
+            tranches.push({ sequence: 1, kind: "OVERDUE_FULL", amount: grossPaidAmount, dueAt: paidAt });
+        } else {
+            const initialAmount = Math.round(grossPaidAmount * 0.2);
+            const heldAmount = grossPaidAmount - initialAmount;
+            const installmentCount = Math.max(1, Math.ceil(durationDays / 15));
+            const baseAmount = Math.floor(heldAmount / installmentCount);
+            const scheduleAnchor = paymentKind === "ONE_TIME" && contractStartAt && contractStartAt > paidAt
+                ? contractStartAt
+                : paidAt;
+            tranches.push({ sequence: 1, kind: "INITIAL_20_PERCENT", amount: initialAmount, dueAt: paidAt });
+            for (let index = 1; index <= installmentCount; index += 1) {
+                const amount = index === installmentCount
+                    ? heldAmount - baseAmount * (installmentCount - 1)
+                    : baseAmount;
+                const scheduledAt = scheduleAnchor.getTime() + index * 15 * 86_400_000;
+                const dueAt = new Date(
+                    durationEnd && durationEnd > scheduleAnchor
+                        ? Math.min(scheduledAt, durationEnd.getTime())
+                        : scheduledAt,
+                );
+                tranches.push({
+                    sequence: index + 1,
+                    kind: index === installmentCount ? "FINAL" : "INSTALLMENT",
+                    amount,
+                    dueAt,
+                });
+            }
+        }
+
+        await tx.settlementPlan.create({
+            data: {
+                invoiceId: invoice.id,
+                paymentId: payment.id,
+                providerId: invoice.providerId,
+                contractId: invoice.contractId,
+                billingPeriodId: invoice.billingPeriodId,
+                paymentKind,
+                grossPaidAmount,
+                paidAt,
+                wasOverdueAtPayment,
+                contractStartAt,
+                contractEndAt,
+                periodStartAt,
+                periodEndAt,
+                ruleVersion: "SETTLEMENT_V1",
+                tranches: {
+                    create: tranches.map((tranche) => ({
+                        ...tranche,
+                        invoiceId: invoice.id,
+                        providerId: invoice.providerId,
+                    })),
+                },
+            },
+        });
     }
 
     private async markPaymentFailed(invoiceId: string, paymentLinkId: string) {

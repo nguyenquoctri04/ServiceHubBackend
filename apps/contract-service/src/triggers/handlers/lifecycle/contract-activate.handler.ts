@@ -23,10 +23,20 @@ export class ContractActivateHandler implements ITriggerHandler {
       };
     }
 
+    const today = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+    const nextStatus = contract.startDate.toISOString().slice(0, 10) < today
+      ? ContractStatus.WAIT
+      : ContractStatus.ACTIVE;
+
     await tx.contract.update({
       where: { id: contract.id },
       data: {
-        status: ContractStatus.ACTIVE,
+        status: nextStatus,
         signedAt: contract.signedAt || now,
         updatedAt: now,
         revision: { increment: 1 },
@@ -67,7 +77,7 @@ export class ContractActivateHandler implements ITriggerHandler {
       });
     }
 
-    await outboxService.publishLocal(tx, {
+    if (nextStatus === ContractStatus.ACTIVE) await outboxService.publishLocal(tx, {
       aggregateType: 'Contract',
       aggregateId: contract.id,
       aggregateRevision: contract.revision + 1,
@@ -87,7 +97,7 @@ export class ContractActivateHandler implements ITriggerHandler {
     return {
       success: true,
       actionTaken: 'ACTIVATED_CONTRACT',
-      resultPayload: { activated: true },
+      resultPayload: { activated: nextStatus === ContractStatus.ACTIVE, status: nextStatus },
     };
   }
 }

@@ -4,6 +4,7 @@ import {
   IdentityNotificationPatterns,
   NotificationEventType,
   NotificationTargetTypeValue,
+  ProviderIdentityPatterns,
   SecureRpcService,
 } from "@app/common";
 import {
@@ -301,11 +302,12 @@ export class NotificationsService implements OnModuleInit {
     const take = offset + limit;
     const userId = dto.userId || "00000000-0000-0000-0000-000000000000";
 
-    // adminView=true (admin xem toàn hệ thống) → không filter theo userId
-    // User thường → bắt buộc filter theo userId, nếu không có userId thì trả rỗng
+    // Mỗi người nhận có một bản ghi riêng: USER/ROLE/ALL đã được mở rộng thành recipientIds lúc tạo.
+    // Vì vậy luôn lọc userId cho người dùng thường; bỏ lọc sẽ làm lộ bản ghi của người nhận khác.
+    // adminView=true (admin xem toàn hệ thống) mới được bỏ lọc userId.
     const where: Prisma.NotificationWhereInput = dto.adminView
       ? {}
-      : { userId };
+      : { userId, channel: NotificationChannel.IN_APP };
 
     if (!dto.adminView) {
       Object.assign(where, dto.unreadOnly ? { status: { not: NotificationStatus.READ } } : {});
@@ -346,6 +348,7 @@ export class NotificationsService implements OnModuleInit {
       this.unreadCount(userId),
     ]);
 
+    const senderNames = await this.getSenderNameMap(items);
     const mappedItems = items.map((item) => {
       const payloadObj = (item.payload || {}) as Record<string, unknown>;
       const notifType = payloadObj["type"] as string | undefined;
@@ -392,6 +395,7 @@ export class NotificationsService implements OnModuleInit {
         title,
         content,
         targetType: item.targetType || "ALL",
+        senderName: this.getSenderName(item.actorId, item.createdBy, senderNames),
       };
     });
 
@@ -458,11 +462,16 @@ export class NotificationsService implements OnModuleInit {
       where: {
         id: dto.notificationId,
         userId: dto.userId,
+        channel: NotificationChannel.IN_APP,
       },
     });
 
     if (!notification) {
       throw new NotFoundException("Notification not found");
+    }
+
+    if (notification.status === NotificationStatus.READ) {
+      return notification;
     }
 
     const updated = await this.prisma.notification.update({
@@ -479,10 +488,127 @@ export class NotificationsService implements OnModuleInit {
     return updated;
   }
 
+  async getDetailForUser(dto: MarkNotificationReadDto) {
+    const ownerWhere = {
+      id: dto.notificationId,
+      userId: dto.userId,
+      channel: NotificationChannel.IN_APP,
+    };
+    const newlyRead = await this.prisma.notification.updateMany({
+      where: { ...ownerWhere, status: { not: NotificationStatus.READ } },
+      data: {
+        status: NotificationStatus.READ,
+        readAt: new Date(),
+      },
+    });
+    const result = await this.prisma.notification.findFirst({
+      where: ownerWhere,
+      include: { template: true },
+    });
+
+    if (result) {
+      if (newlyRead.count > 0) {
+        this.gateway.emitRead(dto.userId, result.id);
+        this.gateway.emitUnreadCount(dto.userId, await this.unreadCount(dto.userId));
+      }
+
+      const senderNames = await this.getSenderNameMap([result]);
+      return {
+        ...result,
+        senderName: this.getSenderName(result.actorId, result.createdBy, senderNames),
+      };
+    }
+
+    const broadcastRecipient = await this.prisma.adminBroadcastRecipient.findFirst({
+      where: { id: dto.notificationId, userId: dto.userId },
+      include: { broadcast: true },
+    });
+    if (!broadcastRecipient) {
+      // Dùng cùng một phản hồi cho thông báo không tồn tại và thông báo của người khác.
+      throw new NotFoundException("Notification not found");
+    }
+
+    let readAt = broadcastRecipient.readAt;
+    let status = broadcastRecipient.status;
+    if (broadcastRecipient.status !== NotificationStatus.READ) {
+      const updatedBroadcast = await this.prisma.adminBroadcastRecipient.update({
+        where: { id: broadcastRecipient.id },
+        data: { status: NotificationStatus.READ, readAt: new Date() },
+      });
+      readAt = updatedBroadcast.readAt;
+      status = updatedBroadcast.status;
+      this.gateway.emitRead(dto.userId, broadcastRecipient.id);
+      this.gateway.emitUnreadCount(dto.userId, await this.unreadCount(dto.userId));
+    }
+
+    const { broadcast } = broadcastRecipient;
+    return {
+      id: broadcastRecipient.id,
+      userId: broadcastRecipient.userId,
+      templateId: null,
+      kind: NotificationKind.BROADCAST,
+      eventType: null,
+      targetType: broadcast.targetType,
+      actorId: null,
+      createdBy: broadcast.createdBy,
+      entityType: null,
+      entityId: null,
+      payload: broadcast.payload,
+      title: broadcast.title,
+      content: broadcast.content,
+      channel: broadcast.channel,
+      status,
+      sendAt: broadcast.sendAt,
+      deliveredAt: broadcastRecipient.deliveredAt,
+      readAt,
+      createdAt: broadcastRecipient.createdAt,
+      updatedAt: broadcastRecipient.updatedAt,
+      source: "ADMIN_BROADCAST" as const,
+      senderName: "Quản trị viên",
+    };
+  }
+
+  private async getSenderNameMap(
+    notifications: Array<{ actorId: string | null; createdBy: string | null }>,
+  ): Promise<Map<string, string>> {
+    const identityIds = [...new Set(
+      notifications.flatMap((item) => [item.actorId, item.createdBy]).filter((id): id is string => Boolean(id)),
+    )];
+    if (identityIds.length === 0) return new Map();
+
+    try {
+      const identities = await this.secureRpc.send<Array<{ id: string; fullName?: string | null }>>(
+        this.identityClient,
+        { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
+        { identityIds },
+      );
+      return new Map(identities.map((identity) => [identity.id, identity.fullName?.trim() || ""]));
+    } catch (error) {
+      this.logger.warn(
+        `Could not resolve notification sender names: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return new Map();
+    }
+  }
+
+  private getSenderName(
+    actorId: string | null,
+    createdBy: string | null,
+    senderNames: Map<string, string>,
+  ): string {
+    const senderId = actorId ?? createdBy;
+    const resolvedName = senderId ? senderNames.get(senderId) : undefined;
+    if (resolvedName) return resolvedName;
+    if (createdBy) return "Quản trị viên";
+    if (actorId) return "Người gửi";
+    return "Hệ thống";
+  }
+
   async markAllRead(userId: string) {
     const now = new Date();
     const where: Prisma.NotificationWhereInput = {
       userId,
+      channel: NotificationChannel.IN_APP,
       status: { not: NotificationStatus.READ },
     };
 
@@ -509,7 +635,7 @@ export class NotificationsService implements OnModuleInit {
   async unreadCount(userId: string) {
     const [notificationCount, broadcastCount] = await Promise.all([
       this.prisma.notification.count({
-        where: { userId, status: { not: NotificationStatus.READ } },
+        where: { userId, channel: NotificationChannel.IN_APP, status: { not: NotificationStatus.READ } },
       }),
       this.prisma.adminBroadcastRecipient.count({
         where: { userId, status: { not: NotificationStatus.READ } },

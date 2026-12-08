@@ -73,6 +73,20 @@ export class NotificationsGateway
       .emit("contract.signature-status.changed.v1", payload);
   }
 
+  emitDisputeDossierReady(
+    userId: string,
+    payload: {
+      eventId: string;
+      caseId: string;
+      status: string;
+      updatedAt: string;
+    },
+  ) {
+    this.server
+      .to(this.getUserRoom(userId))
+      .emit("DISPUTE_DOSSIER_READY", payload);
+  }
+
   emitChatMessage(userId: string, message: unknown) {
     this.server.to(this.getUserRoom(userId)).emit('chat:message', message);
   }
@@ -106,6 +120,20 @@ export class NotificationsGateway
     this.server
       .to(this.getUserRoom(userId))
       .emit("payment:completed", payload);
+  }
+
+  emitBankAccountLookupResult(
+    userId: string,
+    payload: {
+      requestId: string;
+      bankId: number;
+      numberCard: string;
+      accountName: string;
+    },
+  ) {
+    this.server
+      .to(this.getUserRoom(userId))
+      .emit("bank:account-lookup-result", payload);
   }
 
   emitSessionDisplaced(userId: string, payload: { ip?: string }) {

@@ -48,6 +48,45 @@ export class CustomerIdentitiesController {
         return this.service.getCustomerInformation(payload.customerId);
     }
 
+    @MessagePattern({ cmd: CustomerPatterns.GET_CUSTOMER_REFUND_PAYOUT_PROFILE })
+    async getCustomerRefundPayoutProfile(@Payload() payload: { customerId: string }) {
+        return this.service.getCustomerRefundPayoutProfile(payload.customerId);
+    }
+
+    @MessagePattern({ cmd: CustomerPatterns.GET_BANKS })
+    async getBanks() {
+        return this.service.getBanks();
+    }
+
+    @MessagePattern({ cmd: CustomerPatterns.UPDATE_CUSTOMER_BANK_ACCOUNT })
+    async updateCustomerBankAccount(
+        @Payload() payload: { customerId: string; bankId: number; numberCard: string },
+    ) {
+        return this.service.updateCustomerBankAccount(payload);
+    }
+
+    @MessagePattern({ cmd: CustomerPatterns.LOOKUP_CUSTOMER_BANK_ACCOUNT })
+    async lookupCustomerBankAccount(
+        @Payload() payload: {
+            customerId: string;
+            bankId: number;
+            numberCard: string;
+        },
+    ) {
+        return this.service.lookupCustomerBankAccount(payload);
+    }
+
+    @MessagePattern({ cmd: CustomerPatterns.LOOKUP_CUSTOMER_BANK_ACCOUNT_LEGACY })
+    async lookupCustomerBankAccountLegacy(
+        @Payload() payload: {
+            customerId: string;
+            bankId: number;
+            numberCard: string;
+        },
+    ) {
+        return this.service.lookupCustomerBankAccountLegacy(payload);
+    }
+
     @MessagePattern({ cmd: CustomerPatterns.GET_SIGNATURE_INFOR })
     async getSignatureInfo(
         @Payload()

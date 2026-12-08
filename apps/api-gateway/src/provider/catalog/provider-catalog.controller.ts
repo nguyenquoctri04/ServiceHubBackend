@@ -7,6 +7,7 @@ import {
   Param,
   Post,
   Put,
+  ParseUUIDPipe,
   Query,
   UseGuards,
   BadRequestException,
@@ -35,6 +36,8 @@ import {
 } from '../dto/property.dto';
 import { CurrentUserPayload } from '../provider.controller';
 import { AuditEmitterService } from '../../shared/audit-emitter.service';
+import { CreateServiceReportDto } from '../../customer/catalog/services/dto/create-service-report.dto';
+import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 
 @Controller('api/provider/catalog')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -124,6 +127,26 @@ export class ProviderCatalogController {
       description: `Cập nhật dịch vụ: ${dto.name || serviceId}`,
     });
     return result;
+  }
+
+  @Post('services/:id/reports')
+  async requestServiceReopening(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('id', new ParseUUIDPipe()) serviceId: string,
+    @Body() dto: CreateServiceReportDto,
+  ) {
+    const providerId = await this.providerCache.resolveActiveProvider(user);
+    return this.proxy.send(
+      this.catalogClient,
+      { cmd: CustomerPatterns.CREATE_SERVICE_REPORT },
+      {
+        serviceId,
+        reporterId: providerId,
+        providerId,
+        reason: dto.reason,
+        type: 'PROVIDER_REOPEN',
+      },
+    );
   }
 
   @Get('properties')

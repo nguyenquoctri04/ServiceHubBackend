@@ -23,6 +23,9 @@ describe('ProviderInsight DTO & Validation', () => {
       expect(validateRouteAllowlist('/provider/violations/')).toBe('/provider/violations');
       expect(validateRouteAllowlist('/provider/catalog')).toBe('/provider/catalog');
       expect(validateRouteAllowlist('/provider/meter-reading')).toBe('/provider/meter-reading');
+      expect(validateRouteAllowlist('/provider/dashboard')).toBe('/provider/dashboard');
+      expect(validateRouteAllowlist('/provider/revenue')).toBe('/provider/revenue');
+      expect(validateRouteAllowlist('/provider/settings')).toBe('/provider/settings');
       expect(validateRouteAllowlist('/provider/customers/cust-101')).toBe(
         '/provider/customers/cust-101',
       );

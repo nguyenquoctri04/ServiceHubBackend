@@ -390,7 +390,7 @@ describe('Subphase 4.1: Lifecycle & Signing Triggers (10 Triggers)', () => {
     it('should emit deposit refund due notification after 15 days of expiry', async () => {
       const result = await depositRefundDue.execute({
         executionId: 'exec-ref-1',
-        contract: { id: 'c-ref', contractNumber: 'CTR-REFUND', providerId: 'p-1', customerId: 'cust-1', revision: 1 } as any,
+        contract: { id: 'c-ref', contractNumber: 'CTR-REFUND', providerId: 'p-1', customerId: 'cust-1', depositAmount: 5_000_000, revision: 1 } as any,
         triggerVersion: {} as any,
         inputSnapshot: {},
         tx: mockTx,
@@ -402,6 +402,10 @@ describe('Subphase 4.1: Lifecycle & Signing Triggers (10 Triggers)', () => {
       expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
         mockTx,
         expect.objectContaining({ eventType: 'contract.deposit_refund_due.v1' }),
+      );
+      expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
+        mockTx,
+        expect.objectContaining({ eventType: 'billing.deposit_refund_requested.v1' }),
       );
     });
   });

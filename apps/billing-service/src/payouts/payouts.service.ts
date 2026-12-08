@@ -5,6 +5,7 @@ import type { PayOS, Payout, PayoutBatchRequest } from "@payos/node";
 import {
     type LedgerStatus,
     type PayoutBatchStatus,
+    Prisma,
 } from "@prisma/client-billing";
 import {
     NotificationPatterns,
@@ -12,6 +13,7 @@ import {
     SecureRpcService,
 } from "@app/common";
 import { ProviderIdentityPatterns } from "@app/common/constants/provider.patterns";
+import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { randomUUID } from "node:crypto";
 import { firstValueFrom, from, timeout } from "rxjs";
 import { PrismaService } from "../prisma/prisma.service";
@@ -24,6 +26,8 @@ const PAYOUT_RETRY_DEDUPE_PREFIX = "payouts:retry:dedupe:";
 const PAYOUT_RETRY_DONE_PREFIX = "payouts:retry:done:";
 const PAYOUT_RETRY_DEDUPE_TTL_SECONDS = 90 * 24 * 60 * 60;
 const PAYOUT_RETRY_DONE_TTL_SECONDS = 365 * 24 * 60 * 60;
+const CUSTOMER_REFUND_WORKER_LOCK_KEY = "billing:customer-refunds:daily-lock";
+const CUSTOMER_REFUND_PAGE_SIZE = 100;
 const PAYOUT_RETRY_LOCK_SECONDS = 15 * 60;
 const PAYOUT_RETRY_BATCH_SIZE = 10;
 const PAYOS_REQUEST_TIMEOUT_MS = 30_000;
@@ -46,6 +50,12 @@ export interface PayoutRetryJob {
     request?: PayoutBatchRequest;
     invoiceMap?: Record<string, string[]>;
     invoiceAmounts?: Record<string, Record<string, number>>;
+    trancheMap?: Record<string, Array<{
+        trancheId: string;
+        invoiceId: string;
+        amount: number;
+        recoveryAllocations: Array<{ adjustmentId: string; amount: number }>;
+    }>>;
     payoutId?: string;
     providerIds?: string[];
     attempt: number;
@@ -63,11 +73,16 @@ interface ProviderPayoutProfile {
     bin?: string;
 }
 
-interface EligibleInvoice {
+interface EligibleTranche {
+    trancheId: string;
     invoiceId: string;
-    invoiceNumber: string;
     providerId: string;
+    grossAmount: number;
+}
+
+interface ReservedTranche extends EligibleTranche {
     amount: number;
+    recoveryAllocations: Array<{ adjustmentId: string; amount: number }>;
 }
 
 @Injectable()
@@ -172,22 +187,36 @@ export class PayoutsService {
      * gom số dư theo nhà cung cấp rồi gửi một batch đến PayOS.
      */
     async runScheduledPayout(): Promise<void> {
-        const eligibleInvoices = await this.findEligibleInvoices();
-        if (eligibleInvoices.length === 0) {
-            this.logger.log("No paid invoice balance is eligible for payout.");
+        const dueTranches = await this.findEligibleTranches();
+        if (dueTranches.length === 0) {
+            this.logger.log("No scheduled settlement tranche is due for payout.");
             return;
         }
 
-        const invoicesByProvider =
-            this.groupInvoicesByProvider(eligibleInvoices);
         const providerProfiles = await this.getProviderProfiles([
-            ...invoicesByProvider.keys(),
+            ...new Set(dueTranches.map((tranche) => tranche.providerId)),
         ]);
+        const payoutCandidates = dueTranches.filter((tranche) => {
+            const profile = providerProfiles.get(tranche.providerId);
+            return Boolean(profile?.bin && profile.accountNumber);
+        });
+        if (payoutCandidates.length === 0) return;
+
+        const reservedTranches = await this.reserveDueTranches(payoutCandidates);
+        if (reservedTranches.length === 0) return;
+        const tranchesByProvider = new Map<string, ReservedTranche[]>();
+        for (const tranche of reservedTranches) {
+            const items = tranchesByProvider.get(tranche.providerId) ?? [];
+            items.push(tranche);
+            tranchesByProvider.set(tranche.providerId, items);
+        }
+
         const invoiceMap: Record<string, string[]> = {};
         const invoiceAmounts: Record<string, Record<string, number>> = {};
+        const trancheMap: NonNullable<PayoutRetryJob["trancheMap"]> = {};
         const payoutItems: ProviderPayoutInstruction[] = [];
 
-        for (const [providerId, providerInvoices] of invoicesByProvider) {
+        for (const [providerId, providerTranches] of tranchesByProvider) {
             const profile = providerProfiles.get(providerId);
             if (!profile) {
                 this.logger.warn(
@@ -202,8 +231,8 @@ export class PayoutsService {
                 continue;
             }
 
-            const amount = providerInvoices.reduce(
-                (sum, invoice) => sum + invoice.amount,
+            const amount = providerTranches.reduce(
+                (sum, tranche) => sum + tranche.amount,
                 0,
             );
             if (!Number.isSafeInteger(amount) || amount <= 0) {
@@ -213,15 +242,19 @@ export class PayoutsService {
                 continue;
             }
 
-            invoiceMap[providerId] = providerInvoices.map(
-                (invoice) => invoice.invoiceId,
-            );
-            invoiceAmounts[providerId] = Object.fromEntries(
-                providerInvoices.map((invoice) => [
-                    invoice.invoiceId,
-                    invoice.amount,
-                ]),
-            );
+            const amountsByInvoice: Record<string, number> = {};
+            for (const tranche of providerTranches) {
+                amountsByInvoice[tranche.invoiceId] =
+                    (amountsByInvoice[tranche.invoiceId] ?? 0) + tranche.amount;
+            }
+            invoiceMap[providerId] = Object.keys(amountsByInvoice);
+            invoiceAmounts[providerId] = amountsByInvoice;
+            trancheMap[providerId] = providerTranches.map((tranche) => ({
+                trancheId: tranche.trancheId,
+                invoiceId: tranche.invoiceId,
+                amount: tranche.amount,
+                recoveryAllocations: tranche.recoveryAllocations,
+            }));
             payoutItems.push({
                 // Dùng ID nhà cung cấp để ghép giao dịch trả về với invoiceMap.
                 referenceId: providerId,
@@ -255,6 +288,7 @@ export class PayoutsService {
             request,
             invoiceMap,
             invoiceAmounts,
+            trancheMap,
             attempt: 0,
         });
         // Giữ chỗ các khoản phân bổ hóa đơn trước đợt chi trả kế tiếp.
@@ -264,6 +298,549 @@ export class PayoutsService {
         this.logger.log(
             `Queued payout batch ${referenceId} for the Redis worker.`,
         );
+    }
+
+    /** Tạo yêu cầu hoàn tiền từ quyết định REFUND của admin; event có thể được phát lại an toàn. */
+    async handleViolationRefundApproved(data: {
+        violationCaseId: string;
+        invoiceId: string;
+        contractId: string;
+        customerId: string;
+        providerId: string;
+        adminId: string;
+        ratePercent?: number;
+        refundAmount: number;
+        refundMode: "PERCENTAGE" | "AMOUNT";
+        reason: string;
+    }): Promise<void> {
+        const referenceId = `VIOLATION_REFUND:${data.violationCaseId}:${data.invoiceId}`;
+        const existing = await this.prisma.ledger.findUnique({ where: { referenceId } });
+        if (existing) return;
+
+        const invoice = await this.prisma.invoice.findUnique({
+            where: { id: data.invoiceId },
+            include: { settlementPlan: true },
+        });
+        if (
+            !invoice || invoice.status !== "PAID" ||
+            invoice.contractId !== data.contractId ||
+            invoice.customerId !== data.customerId ||
+            invoice.providerId !== data.providerId
+        ) {
+            throw new Error("Hóa đơn không thuộc hợp đồng hoặc khách hàng của báo cáo vi phạm, hoặc chưa được thanh toán.");
+        }
+        if (!invoice.settlementPlan) {
+            throw new Error(`Invoice ${invoice.id} has no settlement plan for refund allocation.`);
+        }
+        if (!Number.isSafeInteger(data.refundAmount) || data.refundAmount <= 0) {
+            throw new Error("Số tiền hoàn không hợp lệ.");
+        }
+        if (data.refundMode === "PERCENTAGE" && (!Number.isFinite(data.ratePercent) || data.ratePercent <= 0 || data.ratePercent > 100)) {
+            throw new Error("Tỷ lệ hoàn tiền phải nằm trong khoảng lớn hơn 0% đến 100%.");
+        }
+
+        const income = await this.prisma.ledger.findFirst({
+            where: { invoiceId: invoice.id, type: "INCOME", status: "SUCCEEDED" },
+            orderBy: { completedAt: "desc" },
+            select: { amount: true },
+        });
+        const basisAmount = Number(income?.amount ?? 0);
+        const refundAmount = data.refundAmount;
+        if (refundAmount > basisAmount) {
+            throw new Error("Số tiền hoàn vượt quá khoản tiền khách hàng đã thanh toán trên hóa đơn được chọn.");
+        }
+
+        const profile = await this.getCustomerRefundPayoutProfile(data.customerId).catch((error) => {
+            this.logger.warn(`Customer ${data.customerId} has no refund bank profile yet: ${this.errorMessage(error)}`);
+            return null;
+        });
+
+        await this.prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${invoice.id}, 0)) IS NULL AS "lockResult"`;
+            const duplicate = await tx.ledger.findUnique({ where: { referenceId } });
+            if (duplicate) return;
+
+            const existingRefunds = await tx.ledger.aggregate({
+                where: {
+                    invoiceId: invoice.id,
+                    type: "REFUND",
+                    status: { in: ["PENDING", "PROCESSING", "SUCCEEDED", "UNKNOWN"] },
+                },
+                _sum: { amount: true },
+            });
+            if (Number(existingRefunds._sum.amount ?? 0) + refundAmount > basisAmount) {
+                throw new Error("Tổng tiền hoàn được duyệt vượt quá số tiền khách hàng đã thanh toán.");
+            }
+
+            // Hold back the refund amount from this provider's future tranches.
+            // If those tranches are insufficient, the remaining amount stays
+            // outstanding and is recovered from later tranches.
+            const providerRecoveryAmount = refundAmount;
+            const adjustmentReference = `REFUND_ADJUSTMENT:${data.violationCaseId}:${invoice.id}`;
+            const adjustment = await tx.settlementAdjustment.create({
+                data: {
+                    settlementPlanId: invoice.settlementPlan!.id,
+                    invoiceId: invoice.id,
+                    providerId: invoice.providerId,
+                    type: "CUSTOMER_REFUND",
+                    basisAmount,
+                    ratePercent: data.refundMode === "PERCENTAGE" ? data.ratePercent : null,
+                    amount: refundAmount,
+                    providerRecoveryAmount,
+                    providerRecoveredAmount: 0,
+                    status: "PENDING",
+                    referenceId: adjustmentReference,
+                    reason: data.reason,
+                    completedAt: null,
+                },
+            });
+
+            await tx.ledger.create({
+                data: {
+                    providerId: invoice.providerId,
+                    customerId: data.customerId,
+                    invoiceId: invoice.id,
+                    violationCaseId: data.violationCaseId,
+                    settlementAdjustmentId: adjustment.id,
+                    type: "REFUND",
+                    amount: refundAmount,
+                    currency: "VND",
+                    status: "PENDING",
+                    referenceId,
+                    idempotencyKey: `customer-refund:${referenceId}:0`,
+                    recipientBin: profile?.bin ?? null,
+                    recipientAccountNumber: profile?.accountNumber ?? null,
+                    errorMessage: data.reason,
+                },
+            });
+        });
+    }
+
+    /**
+     * Chỉ cho phép kích hoạt hợp đồng gia hạn khi hóa đơn của hợp đồng cũ đã tất toán.
+     * Nếu còn hóa đơn chưa trả, hợp đồng gia hạn bị hủy và các khoản cọc/trả trước đã thu
+     * được đưa vào hàng đợi hoàn tiền theo cơ chế Ledger hiện có.
+     */
+    async finalizeContractRenewal(input: {
+        renewalContractId: string;
+        previousContractId: string;
+    }): Promise<{ canActivate: boolean; cancelled: boolean; reason?: string }> {
+        const renewal = await this.prisma.invoice.findMany({
+            where: { contractId: input.renewalContractId },
+            include: { settlementPlan: true },
+        });
+        const oldUnpaidCount = await this.prisma.invoice.count({
+            where: {
+                contractId: input.previousContractId,
+                status: { not: "PAID" },
+            },
+        });
+        if (oldUnpaidCount === 0) return { canActivate: true, cancelled: false };
+
+        const paidUpfront = renewal.filter(
+            (invoice) => invoice.status === "PAID" &&
+                ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"].includes(invoice.purpose),
+        );
+        const customerIds = [...new Set(paidUpfront.map((invoice) => invoice.customerId).filter((id): id is string => Boolean(id)))];
+        const profiles = new Map<string, { bin: string | null; accountNumber: string | null }>();
+        for (const customerId of customerIds) {
+            const profile = await this.getCustomerRefundPayoutProfile(customerId).catch((error) => {
+                this.logger.warn(`No refund destination for renewal customer ${customerId}: ${this.errorMessage(error)}`);
+                return { bin: null, accountNumber: null };
+            });
+            profiles.set(customerId, profile);
+        }
+
+        await this.prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${input.renewalContractId}, 0)) IS NULL AS "lockResult"`;
+
+            const currentUnpaidCount = await tx.invoice.count({
+                where: {
+                    contractId: input.previousContractId,
+                    status: { not: "PAID" },
+                },
+            });
+            if (currentUnpaidCount === 0) return;
+
+            const currentPaidUpfront = await tx.invoice.findMany({
+                where: {
+                    contractId: input.renewalContractId,
+                    status: "PAID",
+                    purpose: { in: ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"] },
+                },
+                include: { settlementPlan: true },
+            });
+
+            for (const invoice of currentPaidUpfront) {
+                if (!invoice.customerId) {
+                    throw new Error(`Paid renewal invoice ${invoice.id} has no customerId; refusing to cancel without a refund destination owner.`);
+                }
+                const refundReference = `RENEWAL_REFUND:${input.renewalContractId}:${invoice.id}`;
+                if (await tx.ledger.findUnique({ where: { referenceId: refundReference }, select: { id: true } })) continue;
+
+                const sourceType = invoice.purpose === "CONTRACT_DEPOSIT" ? "DEPOSIT" : "INCOME";
+                const source = await tx.ledger.findFirst({
+                    where: { invoiceId: invoice.id, type: sourceType, status: "SUCCEEDED" },
+                    orderBy: { completedAt: "desc" },
+                });
+                if (!source) {
+                    throw new Error(`Paid renewal invoice ${invoice.id} has no successful ${sourceType} ledger; renewal cancellation was rolled back.`);
+                }
+                const amount = Number(source.amount);
+                if (!Number.isSafeInteger(amount) || amount <= 0) {
+                    throw new Error(`Paid renewal invoice ${invoice.id} has an invalid collected amount; renewal cancellation was rolled back.`);
+                }
+                if (invoice.purpose === "CONTRACT_PREPAYMENT" && !invoice.settlementPlan) {
+                    throw new Error(`Paid prepayment invoice ${invoice.id} has no settlement plan; renewal cancellation was rolled back.`);
+                }
+
+                let adjustmentId: string | undefined;
+                if (invoice.purpose === "CONTRACT_PREPAYMENT" && invoice.settlementPlan) {
+                    const priorProviderPayouts = await tx.ledger.aggregate({
+                        where: { invoiceId: invoice.id, type: "PAYOUT", status: "SUCCEEDED" },
+                        _sum: { amount: true },
+                    });
+                    const providerRecoveryAmount = Math.min(
+                        amount,
+                        Number(priorProviderPayouts._sum.amount ?? 0),
+                    );
+                    const adjustment = await tx.settlementAdjustment.create({
+                        data: {
+                            settlementPlanId: invoice.settlementPlan.id,
+                            invoiceId: invoice.id,
+                            providerId: invoice.providerId,
+                            type: "CUSTOMER_REFUND",
+                            basisAmount: amount,
+                            ratePercent: 100,
+                            amount,
+                            providerRecoveryAmount,
+                            providerRecoveredAmount: 0,
+                            status: providerRecoveryAmount > 0 ? "PENDING" : "SUCCEEDED",
+                            referenceId: `RENEWAL_REFUND_ADJUSTMENT:${input.renewalContractId}:${invoice.id}`,
+                            reason: `Hoàn tiền do hóa đơn hợp đồng cũ ${input.previousContractId} chưa được thanh toán.`,
+                            completedAt: providerRecoveryAmount > 0 ? null : new Date(),
+                        },
+                    });
+                    adjustmentId = adjustment.id;
+                    await tx.settlementTranche.updateMany({
+                        where: { settlementPlanId: invoice.settlementPlan.id, status: { in: ["SCHEDULED", "RESERVED"] } },
+                        data: { status: "CANCELLED", reservedAt: null },
+                    });
+                    await tx.settlementPlan.update({
+                        where: { id: invoice.settlementPlan.id },
+                        data: { status: "CANCELLED" },
+                    });
+                }
+
+                const profile = invoice.customerId ? profiles.get(invoice.customerId) : undefined;
+                await tx.ledger.create({
+                    data: {
+                        providerId: invoice.providerId,
+                        customerId: invoice.customerId,
+                        invoiceId: invoice.id,
+                        settlementAdjustmentId: adjustmentId,
+                        type: "REFUND",
+                        amount,
+                        currency: "VND",
+                        status: "PENDING",
+                        referenceId: refundReference,
+                        idempotencyKey: `renewal-refund:${input.renewalContractId}:${invoice.id}`,
+                        recipientBin: profile?.bin ?? null,
+                        recipientAccountNumber: profile?.accountNumber ?? null,
+                        errorMessage: `Hoàn tiền gia hạn: hóa đơn hợp đồng cũ ${input.previousContractId} chưa tất toán.`,
+                    },
+                });
+            }
+
+            await tx.invoice.updateMany({
+                where: {
+                    contractId: input.renewalContractId,
+                    status: { in: ["UNPAID", "OVERDUE"] },
+                },
+                data: { status: "CANCELLED", revision: { increment: 1 }, updatedAt: new Date() },
+            });
+            await tx.settlementPlan.updateMany({
+                where: { contractId: input.renewalContractId, status: "OPEN" },
+                data: { status: "CANCELLED" },
+            });
+        });
+
+        return {
+            canActivate: false,
+            cancelled: true,
+            reason: "Hóa đơn của hợp đồng cũ chưa được thanh toán; hợp đồng gia hạn đã bị hủy và khoản cọc/trả trước đã thanh toán được đưa vào xử lý hoàn tiền.",
+        };
+    }
+
+    /** Chạy mỗi ngày lúc 02:00; các yêu cầu lỗi hoặc đang chờ sẽ được kiểm tra lại ở lượt sau. */
+    @Cron("0 0 2 * * *", {
+        name: "customer-refund-payout-daily",
+        timeZone: "Asia/Ho_Chi_Minh",
+    })
+    async processCustomerRefundsDaily(): Promise<void> {
+        const token = randomUUID();
+        const client = this.redis.getClient();
+        const acquired = await client.set(CUSTOMER_REFUND_WORKER_LOCK_KEY, token, "EX", 60 * 60 * 3, "NX");
+        if (acquired !== "OK") return;
+        try {
+            // Đọc hết danh sách trước khi xử lý để không tạo một batch cho mỗi trang.
+            // Cursor theo id kết hợp thứ tự createdAt/id giúp phân trang ổn định.
+            const refunds: Array<{
+                id: string;
+                createdAt: Date;
+                payoutBatchId: string | null;
+                customerId: string | null;
+                invoice: { customerId: string | null } | null;
+            }> = [];
+            let cursorId: string | undefined;
+            while (true) {
+                const page = await this.prisma.ledger.findMany({
+                    where: {
+                        type: "REFUND",
+                        status: { in: ["PENDING", "PROCESSING", "UNKNOWN"] },
+                        OR: [
+                            { customerId: { not: null } },
+                            { invoice: { is: { customerId: { not: null } } } },
+                        ],
+                    },
+                    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+                    ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+                    take: CUSTOMER_REFUND_PAGE_SIZE,
+                    select: {
+                        id: true,
+                        createdAt: true,
+                        payoutBatchId: true,
+                        customerId: true,
+                        invoice: { select: { customerId: true } },
+                    },
+                });
+                refunds.push(...page);
+                if (page.length < CUSTOMER_REFUND_PAGE_SIZE) break;
+                cursorId = page[page.length - 1].id;
+            }
+
+            if (refunds.length === 0) return;
+            this.logger.log(`Loaded ${refunds.length} customer refund ledgers before grouping.`);
+
+            // Các batch đã có (ví dụ lần chạy trước bị gián đoạn) được đối soát một lần.
+            const existingBatchIds = new Set(
+                refunds.map((refund) => refund.payoutBatchId).filter((id): id is string => Boolean(id)),
+            );
+            for (const batchId of existingBatchIds) {
+                try {
+                    await this.processCustomerRefundBatch(batchId);
+                } catch (error) {
+                    this.logger.error(`Customer refund batch ${batchId} failed: ${this.errorMessage(error)}`);
+                }
+            }
+
+            // Chỉ các khoản chưa gắn batch mới được gom theo khách hàng để tạo batch.
+            const refundsByCustomer = new Map<string, string[]>();
+            for (const refund of refunds) {
+                if (refund.payoutBatchId) continue;
+                const customerId = refund.customerId ?? refund.invoice?.customerId;
+                if (!customerId) {
+                    this.logger.warn(`Refund ledger ${refund.id} is missing customerId; skipped.`);
+                    continue;
+                }
+                const customerRefunds = refundsByCustomer.get(customerId) ?? [];
+                customerRefunds.push(refund.id);
+                refundsByCustomer.set(customerId, customerRefunds);
+            }
+
+            for (const [customerId, ledgerIds] of refundsByCustomer) {
+                try {
+                    const batchId = await this.createCustomerRefundBatch(customerId, ledgerIds);
+                    if (batchId) await this.processCustomerRefundBatch(batchId);
+                } catch (error) {
+                    this.logger.error(`Customer ${customerId} refund batch failed: ${this.errorMessage(error)}`);
+                }
+            }
+        } finally {
+            await this.releaseLock(CUSTOMER_REFUND_WORKER_LOCK_KEY, token);
+        }
+    }
+
+    private async createCustomerRefundBatch(customerId: string, ledgerIds: string[]): Promise<string | null> {
+        const profile = await this.getCustomerRefundPayoutProfile(customerId);
+        if (!profile.bin || !profile.accountNumber) {
+            this.logger.warn(`Customer ${customerId} has not completed bank details; refunds stay pending.`);
+            return null;
+        }
+
+        const requestReferenceId = randomUUID();
+        const idempotencyKey = randomUUID();
+        const localBatchId = await this.prisma.$transaction(async (tx) => {
+            const ledgers = await tx.ledger.findMany({
+                where: {
+                    id: { in: ledgerIds },
+                    type: "REFUND",
+                    payoutBatchId: null,
+                    status: { in: ["PENDING", "PROCESSING", "UNKNOWN"] },
+                },
+                select: { id: true },
+            });
+            if (ledgers.length === 0) return null;
+
+            const batch = await tx.payoutBatch.create({
+                data: {
+                    // Rỗng cho biết yêu cầu đã được lưu nhưng chưa nhận được ID từ PayOS.
+                    batchId: "",
+                    requestReferenceId,
+                    idempotencyKey,
+                    status: "DRAFTING",
+                    createdAt: new Date(),
+                },
+            });
+            await tx.ledger.updateMany({
+                where: { id: { in: ledgers.map((ledger) => ledger.id) }, payoutBatchId: null },
+                data: {
+                    customerId,
+                    payoutBatchId: batch.id,
+                    recipientBin: profile.bin,
+                    recipientAccountNumber: profile.accountNumber,
+                    status: "PROCESSING",
+                    updatedAt: new Date(),
+                },
+            });
+            return batch.id;
+        });
+
+        if (!localBatchId) {
+            const attached = await this.prisma.ledger.findFirst({
+                where: { id: { in: ledgerIds }, payoutBatch: { is: { requestReferenceId } } },
+                select: { payoutBatchId: true },
+            });
+            return attached?.payoutBatchId ?? null;
+        }
+        return localBatchId;
+    }
+
+    private async processCustomerRefundBatch(localBatchId: string): Promise<void> {
+        const batch = await this.prisma.payoutBatch.findUnique({
+            where: { id: localBatchId },
+            include: {
+                ledgerEntries: {
+                    where: { type: "REFUND", status: { in: ["PENDING", "PROCESSING", "UNKNOWN"] } },
+                    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+                },
+            },
+        });
+        if (!batch || batch.ledgerEntries.length === 0) return;
+
+        let externalBatchId = batch.batchId;
+        if (!externalBatchId) {
+            if (!batch.requestReferenceId || !batch.idempotencyKey) {
+                throw new Error(`Refund batch ${batch.id} is missing its saved request keys.`);
+            }
+            const payouts = batch.ledgerEntries.map((ledger) => {
+                const amount = Math.round(Number(ledger.amount));
+                if (!Number.isSafeInteger(amount) || amount <= 0 || !ledger.recipientBin || !ledger.recipientAccountNumber) {
+                    throw new Error(`Refund ledger ${ledger.id} has an invalid amount or bank destination.`);
+                }
+                return {
+                    referenceId: ledger.id,
+                    amount,
+                    description: "Hoan tien ServiceHub",
+                    toBin: ledger.recipientBin,
+                    toAccountNumber: ledger.recipientAccountNumber,
+                };
+            });
+            const request: PayoutBatchRequest = {
+                referenceId: batch.requestReferenceId,
+                validateDestination: true,
+                category: null,
+                payouts,
+            };
+            const created = await this.withTimeout(this.payOS.payouts.batch.create(request, batch.idempotencyKey));
+            externalBatchId = created.id;
+            await this.prisma.payoutBatch.update({
+                where: { id: batch.id },
+                data: { batchId: externalBatchId, status: created.approvalState as PayoutBatchStatus },
+            });
+        }
+
+        const result = await this.withTimeout(this.payOS.payouts.get(externalBatchId));
+        await this.persistCustomerRefundBatchResult(batch.id, result);
+    }
+
+    private async persistCustomerRefundBatchResult(batchId: string, result: Payout): Promise<void> {
+        await this.prisma.$transaction(async (tx) => {
+            const batch = await tx.payoutBatch.findUnique({ where: { id: batchId } });
+            if (!batch) throw new Error(`Refund payout batch ${batchId} not found.`);
+            await tx.payoutBatch.update({
+                where: { id: batchId },
+                data: { batchId: result.id, status: result.approvalState as PayoutBatchStatus },
+            });
+
+            const ledgers = await tx.ledger.findMany({
+                where: { payoutBatchId: batchId, type: "REFUND" },
+            });
+            const transactionsByReference = new Map(
+                (result.transactions ?? []).map((transaction) => [transaction.referenceId, transaction]),
+            );
+            const now = new Date();
+            for (const ledger of ledgers) {
+                // Không hạ trạng thái đã được xác nhận thành công bởi một luồng khác.
+                if (ledger.status === "SUCCEEDED") continue;
+                const transaction = transactionsByReference.get(ledger.id);
+                if (!transaction || Number(transaction.amount) !== Math.round(Number(ledger.amount))) {
+                    await tx.ledger.update({
+                        where: { id: ledger.id },
+                        data: {
+                            status: "UNKNOWN",
+                            errorMessage: !transaction
+                                ? "PayOS response did not include this refund transaction."
+                                : `PayOS refund amount mismatch: expected ${ledger.amount}, received ${transaction.amount}.`,
+                            updatedAt: now,
+                        },
+                    });
+                    continue;
+                }
+
+                const status = this.mapTransactionStatus(transaction.state);
+                if (status === "FAILED" || status === "CANCELLED") {
+                    await tx.ledger.update({
+                        where: { id: ledger.id },
+                        data: {
+                            status: "PENDING",
+                            payoutBatchId: null,
+                            idempotencyKey: `customer-refund:${ledger.referenceId}:retry:${now.getTime()}:${randomUUID()}`,
+                            externalTransactionId: transaction.id ?? undefined,
+                            errorMessage: transaction.errorMessage ?? `PayOS refund payout ${status.toLowerCase()}; retry next day.`,
+                            updatedAt: now,
+                        },
+                    });
+                    continue;
+                }
+
+                await tx.ledger.update({
+                    where: { id: ledger.id },
+                    data: {
+                        status,
+                        externalTransactionId: transaction.id ?? undefined,
+                        errorMessage: transaction.errorMessage ?? null,
+                        completedAt: status === "SUCCEEDED" ? now : null,
+                        updatedAt: now,
+                    },
+                });
+            }
+        });
+    }
+
+    private async getCustomerRefundPayoutProfile(customerId: string): Promise<{ bin: string | null; accountNumber: string | null }> {
+        const profile = await this.secureRpc.send<{
+            customerId: string;
+            bin: string | null;
+            accountNumber: string | null;
+            bankName?: string | null;
+        }>(
+            this.identityClient,
+            { cmd: CustomerPatterns.GET_CUSTOMER_REFUND_PAYOUT_PROFILE },
+            { customerId },
+            10_000,
+        );
+        return { bin: profile.bin, accountNumber: profile.accountNumber };
     }
 
     /** Lưu job thử lại trước khi chi để có thể khôi phục nếu tiến trình bị dừng đột ngột. */
@@ -468,6 +1045,7 @@ export class PayoutsService {
                     providerId: true,
                     amount: true,
                     status: true,
+                    settlementTrancheId: true,
                 },
             });
             const entriesByProvider = new Map<string, typeof entries>();
@@ -518,6 +1096,22 @@ export class PayoutsService {
                     },
                 });
 
+                for (const entry of providerEntries) {
+                    if (!entry.settlementTrancheId) continue;
+                    if (ledgerStatus === "SUCCEEDED") {
+                        await this.completeTranchePayout(
+                            tx,
+                            entry.settlementTrancheId,
+                            Number(entry.amount),
+                        );
+                    } else if (["FAILED", "CANCELLED"].includes(ledgerStatus)) {
+                        await this.releaseTrancheReservation(
+                            tx,
+                            entry.settlementTrancheId,
+                        );
+                    }
+                }
+
                 // externalTransactionId là duy nhất trong Ledger nên chỉ lưu trên một dòng phân bổ.
                 if (transaction.id) {
                     await tx.ledger.update({
@@ -556,6 +1150,123 @@ export class PayoutsService {
         });
     }
 
+    private async completeTranchePayout(
+        tx: Prisma.TransactionClient,
+        trancheId: string,
+        amountPaidToProvider: number,
+    ) {
+        const now = new Date();
+        const trancheUpdate = await tx.settlementTranche.updateMany({
+            where: { id: trancheId, status: "RESERVED" },
+            data: { status: "PAID", paidAt: now },
+        });
+        if (!trancheUpdate.count) return;
+        const trancheInvoice = await tx.settlementTranche.findUnique({
+            where: { id: trancheId },
+            select: { invoiceId: true, settlementPlan: { select: { status: true } } },
+        });
+        // If the plan was cancelled (for example, contract activation failed),
+        // a reserved payout that completed late creates additional recovery debt.
+        // For a normal partial refund, the adjustment is already allocated over
+        // the remaining tranches, so increasing its target here would deduct twice.
+        if (trancheInvoice?.settlementPlan.status === "CANCELLED") {
+            const refundAdjustments = await tx.settlementAdjustment.findMany({
+                where: {
+                    invoiceId: trancheInvoice.invoiceId,
+                    type: "CUSTOMER_REFUND",
+                    status: { in: ["PENDING", "PROCESSING"] },
+                },
+            });
+            for (const adjustment of refundAdjustments) {
+                const remainingRefund = Math.max(
+                    0,
+                    Number(adjustment.amount) - Number(adjustment.providerRecoveryAmount),
+                );
+                const additionalRecovery = Math.min(amountPaidToProvider, remainingRefund);
+                if (additionalRecovery > 0) {
+                    await tx.settlementAdjustment.update({
+                        where: { id: adjustment.id },
+                        data: { providerRecoveryAmount: { increment: additionalRecovery } },
+                    });
+                }
+            }
+        }
+        const allocations = await tx.settlementAdjustmentAllocation.findMany({
+            where: { settlementTrancheId: trancheId, status: "RESERVED" },
+        });
+        for (const allocation of allocations) {
+            const changed = await tx.settlementAdjustmentAllocation.updateMany({
+                where: { id: allocation.id, status: "RESERVED" },
+                data: { status: "APPLIED", updatedAt: now },
+            });
+            if (!changed.count) continue;
+            const adjustment = await tx.settlementAdjustment.update({
+                where: { id: allocation.settlementAdjustmentId },
+                data: { providerRecoveredAmount: { increment: allocation.amount } },
+            });
+            const recoveryReference = `PROVIDER_RECOVERY:${allocation.settlementAdjustmentId}:${trancheId}`;
+            await tx.ledger.upsert({
+                where: { referenceId: recoveryReference },
+                create: {
+                    providerId: adjustment.providerId,
+                    invoiceId: adjustment.invoiceId,
+                    settlementAdjustmentId: adjustment.id,
+                    settlementTrancheId: trancheId,
+                    type: "PROVIDER_RECOVERY",
+                    amount: allocation.amount,
+                    currency: "VND",
+                    status: "SUCCEEDED",
+                    referenceId: recoveryReference,
+                    completedAt: now,
+                },
+                update: {
+                    status: "SUCCEEDED",
+                    completedAt: now,
+                },
+            });
+            await tx.settlementAdjustment.update({
+                where: { id: adjustment.id },
+                data: {
+                    status: Number(adjustment.providerRecoveredAmount) >= Number(adjustment.providerRecoveryAmount)
+                        ? "SUCCEEDED"
+                        : "PROCESSING",
+                    completedAt: Number(adjustment.providerRecoveredAmount) >= Number(adjustment.providerRecoveryAmount)
+                        ? now
+                        : null,
+                },
+            });
+        }
+        const tranche = await tx.settlementTranche.findUnique({
+            where: { id: trancheId },
+            select: { settlementPlanId: true },
+        });
+        if (tranche) {
+            const openCount = await tx.settlementTranche.count({
+                where: { settlementPlanId: tranche.settlementPlanId, status: { not: "PAID" } },
+            });
+            if (openCount === 0) {
+                await tx.settlementPlan.update({
+                    where: { id: tranche.settlementPlanId },
+                    data: { status: "SETTLED" },
+                });
+            }
+        }
+    }
+
+    private async releaseTrancheReservation(
+        tx: Prisma.TransactionClient,
+        trancheId: string,
+    ) {
+        await tx.settlementAdjustmentAllocation.updateMany({
+            where: { settlementTrancheId: trancheId, status: "RESERVED" },
+            data: { status: "RELEASED", updatedAt: new Date() },
+        });
+        await tx.settlementTranche.updateMany({
+            where: { id: trancheId, status: "RESERVED" },
+            data: { status: "SCHEDULED", reservedAt: null },
+        });
+    }
+
     /** Chỉ thông báo cho nhà cung cấp sau khi PayOS xác nhận giao dịch chi thành công. */
     async notifyProviders(
         providerIds: string[],
@@ -584,72 +1295,206 @@ export class PayoutsService {
         return failedProviderIds;
     }
 
-    private async findEligibleInvoices(): Promise<EligibleInvoice[]> {
-        const credits = await this.prisma.ledger.findMany({
+    private async findEligibleTranches(): Promise<EligibleTranche[]> {
+        const rows = await this.prisma.settlementTranche.findMany({
             where: {
-                type: "INCOME",
-                status: "SUCCEEDED",
-                invoiceId: { not: null },
-                invoice: { is: { status: "PAID" } },
-            },
-            include: {
-                invoice: {
-                    select: { id: true, invoiceNumber: true, providerId: true },
+                status: "SCHEDULED",
+                dueAt: { lte: new Date() },
+                settlementPlan: {
+                    is: {
+                        status: "OPEN",
+                        invoice: { is: { status: "PAID" } },
+                    },
                 },
             },
-        });
-        if (credits.length === 0) return [];
-
-        const invoiceIds = credits
-            .map((credit) => credit.invoiceId!)
-            .filter(Boolean);
-        const debits = await this.prisma.ledger.findMany({
-            where: {
-                type: "PAYOUT",
-                invoiceId: { in: invoiceIds },
-                status: {
-                    in: ["PENDING", "PROCESSING", "SUCCEEDED", "UNKNOWN"],
-                },
+            orderBy: [{ dueAt: "asc" }, { sequence: "asc" }],
+            take: 2_000,
+            select: {
+                id: true,
+                invoiceId: true,
+                providerId: true,
+                amount: true,
             },
-            select: { invoiceId: true, amount: true },
         });
-        const debitedByInvoice = new Map<string, number>();
-        for (const debit of debits) {
-            if (!debit.invoiceId) continue;
-            debitedByInvoice.set(
-                debit.invoiceId,
-                (debitedByInvoice.get(debit.invoiceId) ?? 0) +
-                    Number(debit.amount),
-            );
-        }
-
-        const eligible: EligibleInvoice[] = [];
-        for (const credit of credits) {
-            if (!credit.invoice) continue;
-            const remaining =
-                Number(credit.amount) -
-                (debitedByInvoice.get(credit.invoiceId!) ?? 0);
-            if (!Number.isSafeInteger(remaining) || remaining <= 0) continue;
-            eligible.push({
-                invoiceId: credit.invoice.id,
-                invoiceNumber: credit.invoice.invoiceNumber,
-                providerId: credit.invoice.providerId,
-                amount: remaining,
-            });
-        }
-        return eligible;
+        return rows.map((row) => ({
+            trancheId: row.id,
+            invoiceId: row.invoiceId,
+            providerId: row.providerId,
+            grossAmount: Number(row.amount),
+        }));
     }
 
-    private groupInvoicesByProvider(
-        invoices: EligibleInvoice[],
-    ): Map<string, EligibleInvoice[]> {
-        const grouped = new Map<string, EligibleInvoice[]>();
-        for (const invoice of invoices) {
-            const providerInvoices = grouped.get(invoice.providerId) ?? [];
-            providerInvoices.push(invoice);
-            grouped.set(invoice.providerId, providerInvoices);
+    /** Khóa từng nhà cung cấp, phân bổ nợ vào các tranche đến hạn rồi giữ chỗ trước khi gọi PayOS. */
+    private async reserveDueTranches(
+        candidates: EligibleTranche[],
+    ): Promise<ReservedTranche[]> {
+        return this.prisma.$transaction(async (tx) => {
+            const result: ReservedTranche[] = [];
+            const providerIds = [...new Set(candidates.map((item) => item.providerId))];
+            for (const providerId of providerIds) {
+                await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${providerId}, 0))`;
+                const providerCandidates = candidates.filter((item) => item.providerId === providerId);
+                const tranches = await tx.settlementTranche.findMany({
+                    where: {
+                        id: { in: providerCandidates.map((item) => item.trancheId) },
+                        status: "SCHEDULED",
+                        dueAt: { lte: new Date() },
+                    },
+                    orderBy: [{ dueAt: "asc" }, { sequence: "asc" }],
+                });
+                const adjustments = await tx.settlementAdjustment.findMany({
+                    where: {
+                        providerId,
+                        status: { in: ["PENDING", "PROCESSING"] },
+                    },
+                    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+                    include: { allocations: { where: { status: "RESERVED" } } },
+                });
+                const outstandingByAdjustment = new Map<string, number>();
+                for (const adjustment of adjustments) {
+                    const reserved = adjustment.allocations.reduce(
+                        (sum, allocation) => sum + Number(allocation.amount),
+                        0,
+                    );
+                    outstandingByAdjustment.set(
+                        adjustment.id,
+                        Math.max(
+                            0,
+                            Number(adjustment.providerRecoveryAmount) -
+                                Number(adjustment.providerRecoveredAmount) - reserved,
+                        ),
+                    );
+                }
+
+                for (const tranche of tranches) {
+                    const allocations: Array<{ adjustmentId: string; amount: number }> = [];
+                    let capacity = Number(tranche.amount);
+                    if (!Number.isSafeInteger(capacity) || capacity <= 0) {
+                        throw new Error(`Invalid settlement tranche amount ${tranche.id}.`);
+                    }
+                    for (const adjustment of adjustments) {
+                        if (capacity <= 0) break;
+                        const outstanding = outstandingByAdjustment.get(adjustment.id) ?? 0;
+                        if (outstanding <= 0) continue;
+                        const amount = Math.min(capacity, outstanding);
+                        const existing = await tx.settlementAdjustmentAllocation.findUnique({
+                            where: {
+                                settlementAdjustmentId_settlementTrancheId: {
+                                    settlementAdjustmentId: adjustment.id,
+                                    settlementTrancheId: tranche.id,
+                                },
+                            },
+                        });
+                        if (existing) {
+                            if (existing.status === "RELEASED") {
+                                await tx.settlementAdjustmentAllocation.update({
+                                    where: { id: existing.id },
+                                    data: { amount, status: "RESERVED", updatedAt: new Date() },
+                                });
+                            } else if (existing.status !== "RESERVED" || Number(existing.amount) !== amount) {
+                                throw new Error(`Conflicting recovery allocation for tranche ${tranche.id}.`);
+                            }
+                        } else {
+                            await tx.settlementAdjustmentAllocation.create({
+                                data: {
+                                    settlementAdjustmentId: adjustment.id,
+                                    settlementTrancheId: tranche.id,
+                                    amount,
+                                    status: "RESERVED",
+                                },
+                            });
+                        }
+                        allocations.push({ adjustmentId: adjustment.id, amount });
+                        capacity -= amount;
+                        outstandingByAdjustment.set(adjustment.id, outstanding - amount);
+                    }
+
+                    if (capacity === 0) {
+                        await this.completeRecoveryOnlyTranche(tx, tranche.id, allocations);
+                        continue;
+                    }
+                    await tx.settlementTranche.update({
+                        where: { id: tranche.id },
+                        data: { status: "RESERVED", reservedAt: new Date() },
+                    });
+                    result.push({
+                        trancheId: tranche.id,
+                        invoiceId: tranche.invoiceId,
+                        providerId,
+                        grossAmount: Number(tranche.amount),
+                        amount: capacity,
+                        recoveryAllocations: allocations,
+                    });
+                }
+            }
+            return result;
+        }, { maxWait: 10_000, timeout: 30_000 });
+    }
+
+    private async completeRecoveryOnlyTranche(
+        tx: import("@prisma/client-billing").Prisma.TransactionClient,
+        trancheId: string,
+        allocations: Array<{ adjustmentId: string; amount: number }>,
+    ) {
+        const now = new Date();
+        await tx.settlementTranche.update({
+            where: { id: trancheId },
+            data: { status: "PAID", reservedAt: now, paidAt: now },
+        });
+        for (const allocation of allocations) {
+            const updated = await tx.settlementAdjustmentAllocation.updateMany({
+                where: {
+                    settlementAdjustmentId: allocation.adjustmentId,
+                    settlementTrancheId: trancheId,
+                    status: "RESERVED",
+                },
+                data: { status: "APPLIED", updatedAt: now },
+            });
+            if (!updated.count) continue;
+            const adjustment = await tx.settlementAdjustment.update({
+                where: { id: allocation.adjustmentId },
+                data: { providerRecoveredAmount: { increment: allocation.amount } },
+            });
+            await tx.ledger.upsert({
+                where: { referenceId: `PROVIDER_RECOVERY:${allocation.adjustmentId}:${trancheId}` },
+                create: {
+                    providerId: adjustment.providerId,
+                    invoiceId: adjustment.invoiceId,
+                    settlementAdjustmentId: adjustment.id,
+                    settlementTrancheId: trancheId,
+                    type: "PROVIDER_RECOVERY",
+                    amount: allocation.amount,
+                    currency: "VND",
+                    status: "SUCCEEDED",
+                    referenceId: `PROVIDER_RECOVERY:${allocation.adjustmentId}:${trancheId}`,
+                    completedAt: now,
+                },
+                update: { amount: allocation.amount, status: "SUCCEEDED", completedAt: now },
+            });
+            await tx.settlementAdjustment.update({
+                where: { id: adjustment.id },
+                data: {
+                    status: Number(adjustment.providerRecoveredAmount) >= Number(adjustment.providerRecoveryAmount)
+                        ? "SUCCEEDED"
+                        : "PROCESSING",
+                    completedAt: Number(adjustment.providerRecoveredAmount) >= Number(adjustment.providerRecoveryAmount)
+                        ? now
+                        : null,
+                },
+            });
         }
-        return grouped;
+        const tranche = await tx.settlementTranche.findUnique({
+            where: { id: trancheId },
+            select: { settlementPlanId: true },
+        });
+        if (tranche && await tx.settlementTranche.count({
+            where: { settlementPlanId: tranche.settlementPlanId, status: { not: "PAID" } },
+        }) === 0) {
+            await tx.settlementPlan.update({
+                where: { id: tranche.settlementPlanId },
+                data: { status: "SETTLED" },
+            });
+        }
     }
 
     private async getProviderProfiles(
@@ -701,14 +1546,25 @@ export class PayoutsService {
             if (
                 !Number.isSafeInteger(allocatedTotal) ||
                 allocatedTotal !== item.amount ||
-                allocatedInvoiceIds.length !== invoiceIds.length ||
-                allocatedInvoiceIds.some(
-                    (invoiceId) => !invoiceIds.includes(invoiceId),
-                )
+                allocatedInvoiceIds.length !== new Set(invoiceIds).size ||
+                allocatedInvoiceIds.some((invoiceId) => !invoiceIds.includes(invoiceId))
             ) {
                 throw new Error(
                     `Payout amount does not match invoice allocation for provider ${providerId}.`,
                 );
+            }
+            if (job.trancheMap) {
+                const tranches = job.trancheMap[providerId];
+                const trancheTotal = tranches?.reduce((sum, tranche) => sum + tranche.amount, 0) ?? 0;
+                const trancheIds = tranches?.map((tranche) => tranche.trancheId) ?? [];
+                if (
+                    !tranches?.length ||
+                    trancheTotal !== item.amount ||
+                    new Set(trancheIds).size !== trancheIds.length ||
+                    trancheIds.some((id) => !id)
+                ) {
+                    throw new Error(`Payout request does not match settlement tranches for provider ${providerId}.`);
+                }
             }
         }
 
@@ -737,9 +1593,76 @@ export class PayoutsService {
                 });
             }
 
-            for (const [providerId, amountsByInvoice] of Object.entries(
-                invoiceAmounts,
-            )) {
+            if (job.trancheMap) {
+                for (const [providerId, trancheItems] of Object.entries(job.trancheMap)) {
+                    const amountByInvoice: Record<string, number> = {};
+                    for (const trancheItem of trancheItems) {
+                        amountByInvoice[trancheItem.invoiceId] =
+                            (amountByInvoice[trancheItem.invoiceId] ?? 0) + trancheItem.amount;
+                        const tranche = await tx.settlementTranche.findUnique({
+                            where: { id: trancheItem.trancheId },
+                            select: { providerId: true, invoiceId: true, amount: true, status: true },
+                        });
+                        if (
+                            !tranche || tranche.providerId !== providerId ||
+                            tranche.invoiceId !== trancheItem.invoiceId ||
+                            tranche.status !== "RESERVED"
+                        ) {
+                            throw new Error(`Settlement tranche ${trancheItem.trancheId} is not reserved for this payout.`);
+                        }
+                        const activeAllocations = await tx.settlementAdjustmentAllocation.findMany({
+                            where: { settlementTrancheId: trancheItem.trancheId, status: "RESERVED" },
+                            select: { settlementAdjustmentId: true, amount: true },
+                        });
+                        const allocationAmount = activeAllocations.reduce((sum, item) => sum + Number(item.amount), 0);
+                        const expectedAllocation = trancheItem.recoveryAllocations.reduce((sum, item) => sum + item.amount, 0);
+                        if (
+                            Number(tranche.amount) - allocationAmount !== trancheItem.amount ||
+                            allocationAmount !== expectedAllocation
+                        ) {
+                            throw new Error(`Recovery allocation changed for tranche ${trancheItem.trancheId}.`);
+                        }
+                        for (const expected of trancheItem.recoveryAllocations) {
+                            if (!activeAllocations.some((item) =>
+                                item.settlementAdjustmentId === expected.adjustmentId && Number(item.amount) === expected.amount
+                            )) {
+                                throw new Error(`Missing reserved provider recovery for tranche ${trancheItem.trancheId}.`);
+                            }
+                        }
+                        const referenceId = `PAYOUT:${job.referenceId}:${providerId}:${trancheItem.trancheId}`;
+                        const existing = await tx.ledger.findUnique({ where: { referenceId } });
+                        if (existing) {
+                            if (
+                                existing.providerId !== providerId ||
+                                existing.invoiceId !== trancheItem.invoiceId ||
+                                existing.settlementTrancheId !== trancheItem.trancheId ||
+                                Number(existing.amount) !== trancheItem.amount ||
+                                existing.payoutBatchId !== batchId
+                            ) throw new Error(`Conflicting payout ledger reservation ${referenceId}.`);
+                            continue;
+                        }
+                        await tx.ledger.create({
+                            data: {
+                                providerId,
+                                invoiceId: trancheItem.invoiceId,
+                                settlementTrancheId: trancheItem.trancheId,
+                                payoutBatchId: batchId,
+                                type: "PAYOUT",
+                                amount: trancheItem.amount,
+                                currency: "VND",
+                                status: "PENDING",
+                                referenceId,
+                                idempotencyKey: `${job.idempotencyKey}:${providerId}:${trancheItem.trancheId}`,
+                                createdAt: new Date(),
+                                updatedAt: new Date(),
+                            },
+                        });
+                    }
+                    if (JSON.stringify(amountByInvoice) !== JSON.stringify(invoiceAmounts[providerId] ?? {})) {
+                        throw new Error(`Invoice allocation does not match tranche payout for provider ${providerId}.`);
+                    }
+                }
+            } else for (const [providerId, amountsByInvoice] of Object.entries(invoiceAmounts)) {
                 const item = request.payouts.find(
                     (payout) => payout.referenceId === providerId,
                 );

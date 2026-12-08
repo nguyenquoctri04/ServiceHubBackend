@@ -16,7 +16,7 @@
     "start:m2": "concurrently -n \"CONTRACT,SIGNATURE\" -c \"blue.bold,green.bold\" \"nest start contract-service --watch\" \"nest start signature-service --watch\"",
     "start:m3": "concurrently -n \"GATEWAY,IDENTITY,BILLING,NOTIF,AUDIT\" -c \"cyan,blue,yellow.bold,magenta.bold,white.bold\" \"nest start api-gateway --watch\" \"nest start identity-service --watch\" \"nest start billing-service --watch\" \"nest start notification-service --watch\" \"nest start audit-service --watch\"",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
-    "test": "jest",
+    "test": "jest --runInBand",
     "prisma:generate": "prisma generate --schema=apps/identity-service/prisma/schema.prisma && prisma generate --schema=apps/catalog-service/prisma/schema.prisma && prisma generate --schema=apps/contract-service/prisma/schema.prisma && prisma generate --schema=apps/signature-service/prisma/schema.prisma && prisma generate --schema=apps/billing-service/prisma/schema.prisma && prisma generate --schema=apps/notification-service/prisma/schema.prisma && prisma generate --schema=apps/audit-service/prisma/schema.prisma",
     "prisma:reset": "prisma migrate reset --schema=apps/identity-service/prisma/schema.prisma --force && prisma migrate reset --schema=apps/catalog-service/prisma/schema.prisma --force && prisma migrate reset --schema=apps/contract-service/prisma/schema.prisma --force && prisma migrate reset --schema=apps/signature-service/prisma/schema.prisma --force && prisma migrate reset --schema=apps/billing-service/prisma/schema.prisma --force && prisma migrate reset --schema=apps/notification-service/prisma/schema.prisma --force && prisma migrate reset --schema=apps/audit-service/prisma/schema.prisma --force",
     "prisma:reset:identity": "prisma migrate reset --schema=apps/identity-service/prisma/schema.prisma --force",
@@ -28,6 +28,8 @@
     "prisma:reset:audit": "prisma migrate reset --schema=apps/audit-service/prisma/schema.prisma --force",
     "prisma:pull": "prisma db pull --schema=apps/identity-service/prisma/schema.prisma && prisma db pull --schema=apps/catalog-service/prisma/schema.prisma && prisma db pull --schema=apps/contract-service/prisma/schema.prisma && prisma db pull --schema=apps/signature-service/prisma/schema.prisma && prisma db pull --schema=apps/billing-service/prisma/schema.prisma && prisma db pull --schema=apps/notification-service/prisma/schema.prisma && prisma db pull --schema=apps/audit-service/prisma/schema.prisma",
     "prisma:push": "prisma db push --schema=apps/identity-service/prisma/schema.prisma && prisma db push --schema=apps/catalog-service/prisma/schema.prisma && prisma db push --schema=apps/contract-service/prisma/schema.prisma && prisma db push --schema=apps/signature-service/prisma/schema.prisma && prisma db push --schema=apps/billing-service/prisma/schema.prisma && prisma db push --schema=apps/notification-service/prisma/schema.prisma && prisma db push --schema=apps/audit-service/prisma/schema.prisma",
+    "prisma:migrate:contract": "prisma db execute --file=apps/contract-service/prisma/migrations/20261205_document_vectors_fts/migration.sql --schema=apps/contract-service/prisma/schema.prisma && prisma db execute --file=apps/contract-service/prisma/migrations/20261206_contract_renewal_constraints/migration.sql --schema=apps/contract-service/prisma/schema.prisma",
+    "prisma:migrate": "npm run prisma:migrate:contract",
     "seed:identity": "npx tsx apps/identity-service/prisma/seed.ts",
     "seed:admin": "npx tsx apps/identity-service/prisma/seed-admin.ts",
     "seed:catalog": "npx tsx apps/catalog-service/prisma/seed.ts",
@@ -36,7 +38,13 @@
     "seed:billing": "npx tsx apps/billing-service/prisma/seed.ts",
     "seed:notification": "npx tsx apps/notification-service/prisma/seed.ts",
     "seed:audit": "npx tsx apps/audit-service/prisma/seed.ts",
-    "seed": "npm run seed:identity && npm run seed:catalog && npm run seed:contract && npm run seed:signature && npm run seed:billing && npm run seed:notification && npm run seed:audit"
+    "seed": "npm run seed:identity && npm run seed:catalog && npm run seed:contract && npm run seed:signature && npm run seed:billing && npm run seed:notification && npm run seed:audit",
+    "eval:ai": "npx tsx evals/run-eval.ts run",
+    "eval:ai:dry": "npx tsx evals/run-eval.ts run --dry-run",
+    "eval:ai:generate": "npx tsx evals/run-eval.ts generate",
+    "eval:ai:grade": "npx tsx evals/run-eval.ts grade",
+    "eval:ai:compare": "npx tsx evals/run-eval.ts compare",
+    "eval:ai:calibrate": "npx tsx evals/run-eval.ts calibrate"
   },
   "dependencies": {
     "@nestjs/axios": "^12.0.1",

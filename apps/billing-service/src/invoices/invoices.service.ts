@@ -49,17 +49,40 @@ export class InvoicesService {
     const page = query.page ? Number(query.page) : 1;
     const limit = query.limit ? Number(query.limit) : 10;
     const skip = (page - 1) * limit;
+    const orderBy = this.resolveInvoiceOrderBy(query.sortBy);
 
     const [total, data] = await Promise.all([
       this.prisma.invoice.count({ where }),
       this.prisma.invoice.findMany({
         where, skip, take: limit,
-        orderBy: { createdAt: 'desc' },
+        orderBy,
         include: { items: true, payments: true },
       }),
     ]);
 
     return { data, total, page, limit };
+  }
+
+  private resolveInvoiceOrderBy(
+    sortBy?: string,
+  ): Prisma.InvoiceOrderByWithRelationInput | Prisma.InvoiceOrderByWithRelationInput[] {
+    if (!sortBy?.trim()) {
+      return { createdAt: 'desc' };
+    }
+
+    const [rawField, rawDirection] = sortBy.trim().split(':');
+    const direction: Prisma.SortOrder = rawDirection?.toLowerCase() === 'asc' ? 'asc' : 'desc';
+
+    switch (rawField) {
+      case 'total':
+        return [{ total: direction }, { createdAt: 'desc' }];
+      case 'updatedAt':
+        return [{ updatedAt: direction }, { createdAt: 'desc' }];
+      case 'createdAt':
+        return { createdAt: direction };
+      default:
+        return { createdAt: 'desc' };
+    }
   }
 
   async getRevenueSummary(providerId: string) {

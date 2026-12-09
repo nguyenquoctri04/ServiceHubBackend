@@ -90,6 +90,22 @@ describe('InvoicesService', () => {
 
     expect(prisma.invoice.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ providerId: 'provider-1', contractId: { in: ['contract-1', 'contract-2'] } }),
+      orderBy: { createdAt: 'desc' },
+    }));
+  });
+
+  it('sorts provider invoices by total descending when sortBy=total:desc is requested', async () => {
+    const prisma = {
+      invoice: { count: jest.fn().mockResolvedValue(0), findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const { service } = makeService(prisma);
+
+    await service.findInvoices('provider-1', { status: 'OVERDUE', sortBy: 'total:desc', page: 1, limit: 4 } as any);
+
+    expect(prisma.invoice.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ providerId: 'provider-1', status: 'OVERDUE' }),
+      orderBy: [{ total: 'desc' }, { createdAt: 'desc' }],
+      take: 4,
     }));
   });
 

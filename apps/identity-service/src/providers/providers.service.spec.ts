@@ -6,6 +6,7 @@ import { RpcException } from '@nestjs/microservices';
 import { UpdateProviderProfileDto } from './dto/update-provider-profile.dto';
 import { CreateProviderDto } from './dto/create-provider.dto';
 import { CreateLegalDocumentDto } from './dto/create-legal-document.dto';
+import { RedisService } from '@app/common';
 
 const mockPrismaService = {
   provider: {
@@ -27,6 +28,12 @@ const mockConfigService = {
   get: jest.fn().mockReturnValue('5'),
 };
 
+const mockRedisService = {
+  get: jest.fn().mockResolvedValue(null),
+  set: jest.fn().mockResolvedValue('OK'),
+  del: jest.fn().mockResolvedValue(1),
+};
+
 describe('ProvidersService', () => {
   let service: ProvidersService;
   let prisma: typeof mockPrismaService;
@@ -37,6 +44,7 @@ describe('ProvidersService', () => {
         ProvidersService,
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: ConfigService, useValue: mockConfigService },
+        { provide: RedisService, useValue: mockRedisService },
       ],
     }).compile();
 

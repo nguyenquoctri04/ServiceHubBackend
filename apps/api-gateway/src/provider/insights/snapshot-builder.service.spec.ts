@@ -203,4 +203,84 @@ describe('SnapshotBuilderService', () => {
     expect(snapshot.contracts.topExpiring[0].daysUntilExpiration).toBe(0);
     expect(snapshot.contracts.topExpiring[1].daysUntilExpiration).toBe(30); // fallback for invalid date
   });
+
+  it('classifies occupied, reserved, maintenance/inactive, and active-hierarchy vacant rooms accurately and forwards actorId', async () => {
+    mockGatewayProxyService.send.mockImplementation((_client: any, pattern: any, data: any) => {
+      if (pattern.cmd === CatalogPatterns.ROOMS_FIND_BY_PROVIDER) {
+        return Promise.resolve([
+          {
+            id: 'r-vacant',
+            roomNumber: '101',
+            status: 'ACTIVE',
+            floor: { status: 'ACTIVE', block: { status: 'ACTIVE', property: { id: 'prop-1', status: 'ACTIVE' } } },
+          },
+          {
+            id: 'r-occupied',
+            roomNumber: '102',
+            status: 'ACTIVE',
+            floor: { status: 'ACTIVE', block: { status: 'ACTIVE', property: { id: 'prop-1', status: 'ACTIVE' } } },
+          },
+          {
+            id: 'r-reserved',
+            roomNumber: '103',
+            status: 'ACTIVE',
+            floor: { status: 'ACTIVE', block: { status: 'ACTIVE', property: { id: 'prop-1', status: 'ACTIVE' } } },
+          },
+          {
+            id: 'r-maint',
+            roomNumber: '104',
+            status: 'MAINTENANCE',
+            floor: { status: 'ACTIVE', block: { status: 'ACTIVE', property: { id: 'prop-1', status: 'ACTIVE' } } },
+          },
+          {
+            id: 'r-inactive-parent',
+            roomNumber: '105',
+            status: 'ACTIVE',
+            floor: { status: 'INACTIVE', block: { status: 'ACTIVE', property: { id: 'prop-1', status: 'ACTIVE' } } },
+          },
+          {
+            id: 'r-other-prop',
+            roomNumber: '201',
+            status: 'ACTIVE',
+            floor: { status: 'ACTIVE', block: { status: 'ACTIVE', property: { id: 'prop-2', status: 'ACTIVE' } } },
+          },
+        ]);
+      }
+      if (pattern.cmd === ProviderContractPatterns.FIND_ACTIVE_BY_ROOM_IDS) {
+        expect(data.includePending).toBe(true);
+        return Promise.resolve([
+          { id: 'c-1', roomId: 'r-occupied', status: 'ACTIVE' },
+          { id: 'c-2', roomId: 'r-reserved', status: 'PENDING_SIGNATURE' },
+        ]);
+      }
+      if (pattern.cmd === ProviderContractPatterns.VIOLATIONS_COUNT) {
+        if (data.type === 'REPORTED_BY_ME') return Promise.resolve(2);
+        if (data.type === 'REPORTED_AGAINST_ME') return Promise.resolve(1);
+        return Promise.resolve(3);
+      }
+      if (pattern.cmd === ProviderContractPatterns.VIOLATIONS_FIND) {
+        return Promise.resolve([]);
+      }
+      return Promise.resolve({});
+    });
+
+    const snapshot = await service.buildSnapshot('provider-1', '2026-12', 'prop-1', undefined, 'actor-1');
+
+    expect(snapshot.occupancy).toEqual({
+      totalRooms: 5,
+      occupiedRooms: 1,
+      reservedRooms: 1,
+      vacantRooms: 1,
+      unavailableRooms: 2,
+      occupancyRate: 20,
+    });
+    expect(snapshot.violations.reportedCount).toBe(3);
+    expect(snapshot.violations.customerViolationsCount).toBe(2);
+    expect(snapshot.violations.providerComplaintsCount).toBe(1);
+    expect(mockGatewayProxyService.send).toHaveBeenCalledWith(
+      expect.anything(),
+      { cmd: ProviderContractPatterns.VIOLATIONS_FIND },
+      expect.objectContaining({ providerId: 'provider-1', actorId: 'actor-1' }),
+    );
+  });
 });

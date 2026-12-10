@@ -583,6 +583,17 @@ export class CustomerViolationsService {
             const resolvedLiableParty = resolvedFinding === "NO_VIOLATION"
                 ? null
                 : (data.liablePartyType ?? (ruleTarget === "CUSTOMER" || ruleTarget === "PROVIDER" ? ruleTarget : null));
+            if (actionType === ViolationActionType.FINE && resolvedLiableParty !== "CUSTOMER") {
+                throw new RpcException({
+                    statusCode: 409,
+                    message: resolvedLiableParty === "PROVIDER"
+                        ? "Billing hiện chỉ hỗ trợ hóa đơn phạt khách hàng. Không thể lập hóa đơn phạt provider để tránh thu nhầm khách hàng."
+                        : "Chưa xác định được bên chịu phạt. Hãy kết luận rõ đối tượng vi phạm trước khi lập hóa đơn.",
+                });
+            }
+            if (actionType !== ViolationActionType.NO_ACTION && resolvedFinding === "NO_VIOLATION") {
+                throw new RpcException({ statusCode: 400, message: "Không thể áp dụng chế tài khi kết luận không có vi phạm." });
+            }
 
             const result = await this.prisma.$transaction(async (tx) => {
                 const latest = await tx.violationCase.findUnique({
@@ -654,6 +665,8 @@ export class CustomerViolationsService {
                             contractId: item.contractId,
                             providerId: item.providerId,
                             customerId: item.contract.customerId,
+                            liablePartyType: resolvedLiableParty,
+                            liablePartyId: item.contract.customerId,
                             fineAmount: Number(data.amount),
                             reason,
                         },

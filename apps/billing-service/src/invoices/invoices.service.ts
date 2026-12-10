@@ -804,6 +804,8 @@ export class InvoicesService {
     purpose?: string;
     providerId: string;
     customerId: string;
+    liablePartyType?: 'CUSTOMER' | 'PROVIDER';
+    liablePartyId?: string;
     fineAmount?: number;
     reason?: string;
   }>) {
@@ -818,10 +820,13 @@ export class InvoicesService {
     if (!claimed) return;
 
     try {
-      const { violationCaseId, contractId, providerId, customerId, fineAmount, reason } = envelope.payload || {};
+      const { violationCaseId, contractId, providerId, customerId, liablePartyType, liablePartyId, fineAmount, reason } = envelope.payload || {};
       const amount = Number(fineAmount);
       if (!violationCaseId || !providerId || !customerId || !Number.isFinite(amount) || amount <= 0) {
         throw new Error('Dữ liệu lập hóa đơn phạt vi phạm không hợp lệ.');
+      }
+      if (liablePartyType === 'PROVIDER' || (liablePartyId && liablePartyId !== customerId)) {
+        throw new Error('Billing hiện chỉ hỗ trợ hóa đơn phạt khách hàng; từ chối sự kiện để tránh lập hóa đơn sai đối tượng.');
       }
 
       await this.prisma.$transaction(async (tx) => {

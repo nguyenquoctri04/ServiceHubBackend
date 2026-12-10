@@ -53,6 +53,7 @@ export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
     BillingEventPatterns.ESCROW_RELEASE_REQUESTED,
     BillingEventPatterns.WARRANTY_DEPOSIT_RELEASED,
     BillingEventPatterns.DEPOSIT_REFUND_REQUESTED,
+    BillingEventPatterns.VIOLATION_REFUND_APPROVED,
   ],
 
   // contract_queue chỉ nhận explicit keys từ ngoài (tuyệt đối không bind contract.# hay billing.# tránh self-loop)
@@ -70,6 +71,8 @@ export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
     ViolationEventPatterns.CASE_CREATED,
     ViolationEventPatterns.APPEAL_RESOLVED,
     AiDisputeEventPatterns.REQUESTED,
+    ContractEventPatterns.SERVICE_COMPLETED,
+    ContractEventPatterns.ACTIVATED,
   ],
 
   // notification_queue chỉ bind tường minh các event mà NotificationEventsController / ConversationsController xử lý

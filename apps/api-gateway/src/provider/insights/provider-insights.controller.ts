@@ -31,6 +31,7 @@ export class ProviderInsightsController {
       query.period,
       query.propertyId,
       query.serviceId,
+      user?.id,
     );
   }
 

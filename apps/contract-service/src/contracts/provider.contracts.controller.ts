@@ -27,8 +27,8 @@ export class ProviderContractsController {
   }
 
   @MessagePattern({ cmd: ProviderContractPatterns.UPDATE })
-  async updateContract(@Payload() payload: { providerId: string; contractId: string; dto: UpdateContractPayload }) {
-    return this.providerContractsService.updateContract(payload.providerId, payload.contractId, payload.dto);
+  async updateContract(@Payload() payload: { providerId: string; providerType?: 'PROPERTY_MANAGER' | 'EXTERNAL_SERVICE'; contractId: string; dto: UpdateContractPayload }) {
+    return this.providerContractsService.updateContract(payload.providerId, payload.contractId, payload.dto, payload.providerType);
   }
 
   @MessagePattern({ cmd: ProviderContractPatterns.SEND })
@@ -98,8 +98,13 @@ export class ProviderContractsController {
   }
 
   @MessagePattern({ cmd: ProviderContractPatterns.FIND_ACTIVE_BY_ROOM_IDS })
-  async findActiveContractsByRoomIds(@Payload() payload: { providerId: string; roomIds: string[] }) {
-    return this.providerContractsService.findActiveContractsByRoomIds(payload.providerId, payload.roomIds);
+  async findActiveContractsByRoomIds(@Payload() payload: { providerId: string; roomIds: string[]; includePending?: boolean }) {
+    return this.providerContractsService.findActiveContractsByRoomIds(payload.providerId, payload.roomIds, payload.includePending);
+  }
+
+  @MessagePattern({ cmd: ProviderContractPatterns.FIND_OCCUPIED_ROOM_IDS })
+  async findOccupiedRoomIds(@Payload() payload: { providerId: string; roomIds: string[]; excludeContractId?: string }) {
+    return this.providerContractsService.findOccupiedRoomIds(payload.providerId, payload.roomIds, payload.excludeContractId);
   }
 
   @MessagePattern({ cmd: ProviderContractPatterns.HAS_ROOM_REFERENCES })

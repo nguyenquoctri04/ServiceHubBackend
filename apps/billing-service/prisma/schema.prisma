@@ -77,9 +77,9 @@ model Invoice {
   revision             Int             @default(1)
   /// Phân loại nghiệp vụ của hóa đơn; dùng để phân biệt hóa đơn dịch vụ, hợp đồng và hóa đơn phạt.
   purpose              InvoicePurpose  @default(SERVICE)
+  requiredPaymentCount Int             @default(1) @map("required_payment_count")
   /// ID vụ vi phạm do Contract Service quản lý; liên kết hóa đơn phạt mà không tạo FK xuyên service.
   violationCaseId      String?         @map("violation_case_id") @db.Uuid
-  requiredPaymentCount Int             @default(1) @map("required_payment_count")
   items                InvoiceItem[]
   ledgerEntries        Ledger[]
   payments             Payment[]
@@ -289,27 +289,27 @@ model SettlementAdjustmentAllocation {
 /// Lịch sử từng lần cron phát hành hóa đơn định kỳ để admin theo dõi trạng thái và kết quả.
 model RecurringInvoiceRun {
   /// ID của lần chạy.
-  id            String                      @id @default(uuid()) @db.Uuid
+  id           String                     @id @default(uuid()) @db.Uuid
   /// Nguồn kích hoạt: lần khởi động service hoặc lịch cron hằng ngày.
-  triggerType   RecurringInvoiceRunTrigger  @map("trigger_type")
+  triggerType  RecurringInvoiceRunTrigger @map("trigger_type")
   /// Trạng thái thực thi, bao gồm RUNNING để phát hiện lần chạy bị treo.
-  status        RecurringInvoiceRunStatus
+  status       RecurringInvoiceRunStatus
   /// Thời điểm bắt đầu chạy.
-  startedAt     DateTime                    @map("started_at")
+  startedAt    DateTime                   @map("started_at")
   /// Thời điểm kết thúc; null khi lần chạy vẫn đang RUNNING.
-  finishedAt    DateTime?                   @map("finished_at")
+  finishedAt   DateTime?                  @map("finished_at")
   /// Tổng số kỳ hóa đơn nhận từ Contract Service.
-  scanned       Int                         @default(0)
+  scanned      Int                        @default(0)
   /// Số hóa đơn mới được tạo.
-  created       Int                         @default(0)
+  created      Int                        @default(0)
   /// Số kỳ bỏ qua vì đã có hóa đơn hoặc không có dòng tính tiền.
-  skipped       Int                         @default(0)
+  skipped      Int                        @default(0)
   /// Số kỳ không thể xử lý.
-  failed        Int                         @default(0)
+  failed       Int                        @default(0)
   /// Lỗi đầu tiên gặp trong lần chạy, nếu có.
-  errorMessage  String?                     @map("error_message") @db.Text
+  errorMessage String?                    @map("error_message")
   /// Thời điểm tạo bản ghi giám sát.
-  createdAt     DateTime                    @default(now()) @map("created_at")
+  createdAt    DateTime                   @default(now()) @map("created_at")
 
   @@index([startedAt])
   @@index([status, startedAt])

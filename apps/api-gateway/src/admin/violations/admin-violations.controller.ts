@@ -62,9 +62,12 @@ export class AdminViolationsController {
   async handleAction(
     @Param('id') id: string,
     @Body() body: {
-      action: 'FINE' | 'RESTRICT' | 'DISMISS';
+      action: 'FINE' | 'REFUND' | 'RESTRICT' | 'DISMISS';
       reason: string;
       amount?: number;
+      invoiceId?: string;
+      refundMode?: 'PERCENTAGE' | 'AMOUNT';
+      ratePercent?: number;
       restrictionScope?: 'PLATFORM' | 'PROVIDER' | 'SERVICE';
       restrictionDays?: number;
       liablePartyType?: 'CUSTOMER' | 'PROVIDER';
@@ -79,6 +82,9 @@ export class AdminViolationsController {
         action: body.action,
         reason: body.reason,
         amount: body.amount,
+        invoiceId: body.invoiceId,
+        refundMode: body.refundMode,
+        ratePercent: body.ratePercent,
         restrictionScope: body.restrictionScope,
         restrictionDays: body.restrictionDays,
         liablePartyType: body.liablePartyType,

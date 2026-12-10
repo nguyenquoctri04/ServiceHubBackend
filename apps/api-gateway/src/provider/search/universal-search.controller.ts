@@ -25,9 +25,9 @@ export class UniversalSearchController {
     if (typeof this.providerCache.resolveActiveProviderContext === 'function') {
       const { providerId, providerType } =
         await this.providerCache.resolveActiveProviderContext(user);
-      return this.searchService.search(providerId, dto, providerType);
+      return this.searchService.search(providerId, dto, providerType, user?.id);
     }
     const providerId = await this.providerCache.resolveActiveProvider(user);
-    return this.searchService.search(providerId, dto);
+    return this.searchService.search(providerId, dto, undefined, user?.id);
   }
 }

@@ -46,6 +46,7 @@ export class AdminViolationAppealsService {
       this.contractClient,
       { cmd: AiDisputePatterns.DRAFT_RESOLUTION },
       { caseId, adminId },
+      35000,
     );
   }
 

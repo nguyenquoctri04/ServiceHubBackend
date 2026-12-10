@@ -1206,6 +1206,60 @@ export class InvoicesService {
     };
   }
 
+  /**
+   * Kiểm tra toàn bộ công nợ hóa đơn của một khách hàng đối với một nhà cung cấp.
+   * Bao gồm mọi hóa đơn gắn customerId hoặc gắn các contractId thuộc cặp (providerId, customerId).
+   */
+  async getCustomerInvoiceSettlementStatus(
+    providerId: string,
+    customerId: string,
+    contractIds: string[] = [],
+  ) {
+    const normalizedProviderId = typeof providerId === 'string' ? providerId.trim() : '';
+    const normalizedCustomerId = typeof customerId === 'string' ? customerId.trim() : '';
+    if (!normalizedProviderId || !normalizedCustomerId) {
+      throw new RpcException({
+        statusCode: 400,
+        message: 'Thiếu providerId hoặc customerId để kiểm tra công nợ khách hàng.',
+      });
+    }
+
+    const normalizedContractIds = Array.isArray(contractIds)
+      ? [...new Set(contractIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))]
+      : [];
+
+    const scopeWhere: Prisma.InvoiceWhereInput =
+      normalizedContractIds.length > 0
+        ? {
+            providerId: normalizedProviderId,
+            OR: [
+              { customerId: normalizedCustomerId },
+              { contractId: { in: normalizedContractIds } },
+            ],
+          }
+        : {
+            providerId: normalizedProviderId,
+            customerId: normalizedCustomerId,
+          };
+
+    const [totalInvoices, paidInvoices, unsettledInvoices] = await Promise.all([
+      this.prisma.invoice.count({ where: scopeWhere }),
+      this.prisma.invoice.count({ where: { ...scopeWhere, status: 'PAID' } }),
+      this.prisma.invoice.count({
+        where: { ...scopeWhere, status: { in: ['UNPAID', 'OVERDUE'] } },
+      }),
+    ]);
+
+    return {
+      providerId: normalizedProviderId,
+      customerId: normalizedCustomerId,
+      totalInvoices,
+      paidInvoices,
+      unsettledInvoices,
+      isSettled: unsettledInvoices === 0,
+    };
+  }
+
   // ─── Admin: thống kê hóa đơn toàn sàn (dashboard) ────────────────────────
   async adminGetStats() {
     const [total, unpaid, overdue, recent] = await Promise.all([

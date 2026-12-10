@@ -385,4 +385,91 @@ describe('InvoicesService', () => {
       expect(inboxService.markFailed).toHaveBeenCalledWith(expect.anything(), 'billing-violation-refund-consumer', 'evt-refund-over');
     });
   });
+
+  describe('getCustomerInvoiceSettlementStatus', () => {
+    it('counts all customer invoices with the provider including contractIds fallback', async () => {
+      const prisma = {
+        invoice: {
+          count: jest
+            .fn()
+            .mockResolvedValueOnce(4)
+            .mockResolvedValueOnce(2)
+            .mockResolvedValueOnce(2),
+        },
+      };
+      const { service } = makeService(prisma);
+
+      const result = await service.getCustomerInvoiceSettlementStatus('provider-1', 'customer-1', [
+        'contract-1',
+        'contract-2',
+        'contract-1',
+      ]);
+
+      expect(result).toEqual({
+        providerId: 'provider-1',
+        customerId: 'customer-1',
+        totalInvoices: 4,
+        paidInvoices: 2,
+        unsettledInvoices: 2,
+        isSettled: false,
+      });
+      expect(prisma.invoice.count).toHaveBeenNthCalledWith(1, {
+        where: {
+          providerId: 'provider-1',
+          OR: [
+            { customerId: 'customer-1' },
+            { contractId: { in: ['contract-1', 'contract-2'] } },
+          ],
+        },
+      });
+      expect(prisma.invoice.count).toHaveBeenNthCalledWith(3, {
+        where: {
+          providerId: 'provider-1',
+          OR: [
+            { customerId: 'customer-1' },
+            { contractId: { in: ['contract-1', 'contract-2'] } },
+          ],
+          status: { in: ['UNPAID', 'OVERDUE'] },
+        },
+      });
+    });
+
+    it('queries by providerId and customerId when contractIds is empty and marks isSettled=true when unsettledInvoices=0', async () => {
+      const prisma = {
+        invoice: {
+          count: jest
+            .fn()
+            .mockResolvedValueOnce(0)
+            .mockResolvedValueOnce(0)
+            .mockResolvedValueOnce(0),
+        },
+      };
+      const { service } = makeService(prisma);
+
+      const result = await service.getCustomerInvoiceSettlementStatus('provider-1', 'customer-1');
+
+      expect(result).toEqual({
+        providerId: 'provider-1',
+        customerId: 'customer-1',
+        totalInvoices: 0,
+        paidInvoices: 0,
+        unsettledInvoices: 0,
+        isSettled: true,
+      });
+      expect(prisma.invoice.count).toHaveBeenNthCalledWith(1, {
+        where: { providerId: 'provider-1', customerId: 'customer-1' },
+      });
+    });
+
+    it('throws 400 RpcException when providerId or customerId is missing', async () => {
+      const { service } = makeService();
+
+      await expect(service.getCustomerInvoiceSettlementStatus('', 'customer-1')).rejects.toMatchObject({
+        error: expect.objectContaining({ statusCode: 400 }),
+      });
+      await expect(service.getCustomerInvoiceSettlementStatus('provider-1', '')).rejects.toMatchObject({
+        error: expect.objectContaining({ statusCode: 400 }),
+      });
+    });
+  });
 });

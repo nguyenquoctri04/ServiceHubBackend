@@ -184,6 +184,17 @@ export class InvoicesController {
     return this.service.getContractInvoiceSettlementStatus(payload.contractId);
   }
 
+  @MessagePattern({ cmd: ProviderBillingPatterns.CUSTOMER_INVOICE_SETTLEMENT_STATUS })
+  async getCustomerInvoiceSettlementStatus(
+    @Payload() payload: { providerId: string; customerId: string; contractIds?: string[] },
+  ) {
+    return this.service.getCustomerInvoiceSettlementStatus(
+      payload.providerId,
+      payload.customerId,
+      payload.contractIds,
+    );
+  }
+
   @MessagePattern({ cmd: ProviderBillingPatterns.ADMIN_RECURRING_INVOICE_RUNS })
   async adminGetRecurringInvoiceRuns(@Payload() payload: { page?: number; limit?: number }) {
     return this.service.adminGetRecurringInvoiceRuns(payload);

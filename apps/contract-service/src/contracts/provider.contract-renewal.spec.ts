@@ -64,8 +64,14 @@ describe('ProviderContractsService - Contract Renewal', () => {
   });
 
   describe('findRenewalRequests', () => {
-    it('returns paginated renewal requests enriched with invoiceSettlementSummary', async () => {
+    it('returns paginated renewal requests enriched with customer-level invoiceSettlementSummary for the provider', async () => {
       const prisma = {
+        contract: {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'ctr-old-1', customerId: 'cust-1' },
+            { id: 'ctr-other-2', customerId: 'cust-1' },
+          ]),
+        },
         contractRenewalRequest: {
           findMany: jest.fn().mockResolvedValue([makePendingRequest({ contract: makeOriginalContract(), resultingContract: null })]),
           count: jest.fn().mockResolvedValue(1),
@@ -73,7 +79,8 @@ describe('ProviderContractsService - Contract Renewal', () => {
       };
       const secureRpc = {
         send: jest.fn().mockResolvedValue({
-          contractId: 'ctr-old-1',
+          providerId: 'prov-1',
+          customerId: 'cust-1',
           totalInvoices: 3,
           paidInvoices: 2,
           unsettledInvoices: 1,
@@ -87,23 +94,87 @@ describe('ProviderContractsService - Contract Renewal', () => {
       expect(result.pagination).toEqual({ page: 1, limit: 20, total: 1, totalPages: 1 });
       expect(result.data).toHaveLength(1);
       expect(result.data[0].invoiceSettlementSummary).toEqual(
-        expect.objectContaining({ unsettledInvoices: 1, isSettled: false }),
+        expect.objectContaining({ contractId: 'ctr-old-1', unsettledInvoices: 1, isSettled: false }),
       );
       expect(secureRpc.send).toHaveBeenCalledWith(
         expect.anything(),
-        { cmd: ProviderBillingPatterns.CONTRACT_INVOICE_SETTLEMENT_STATUS },
-        { contractId: 'ctr-old-1' },
+        { cmd: ProviderBillingPatterns.CUSTOMER_INVOICE_SETTLEMENT_STATUS },
+        { providerId: 'prov-1', customerId: 'cust-1', contractIds: ['ctr-old-1', 'ctr-other-2'] },
+        5000,
+      );
+    });
+  });
+
+  describe('findOneContract', () => {
+    it('enriches invoiceSettlementSummary using all customer invoices with the provider', async () => {
+      const prisma = {
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({
+            ...makeOriginalContract(),
+            files: [],
+            renewedFromContract: null,
+            renewedToContracts: [],
+            renewalRequests: [makePendingRequest()],
+          }),
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'ctr-old-1', customerId: 'cust-1' },
+            { id: 'ctr-other-2', customerId: 'cust-1' },
+          ]),
+        },
+      };
+      const secureRpc = {
+        send: jest.fn().mockImplementation((_client, pattern) => {
+          if (pattern?.cmd === ProviderBillingPatterns.CUSTOMER_INVOICE_SETTLEMENT_STATUS) {
+            return Promise.resolve({
+              providerId: 'prov-1',
+              customerId: 'cust-1',
+              totalInvoices: 5,
+              paidInvoices: 3,
+              unsettledInvoices: 2,
+              isSettled: false,
+            });
+          }
+          return Promise.resolve([]);
+        }),
+      };
+      const service = buildService({ prisma, secureRpc });
+
+      const result = await service.findOneContract('prov-1', 'ctr-old-1');
+
+      expect(result.invoiceSettlementSummary).toEqual(
+        expect.objectContaining({
+          contractId: 'ctr-old-1',
+          providerId: 'prov-1',
+          customerId: 'cust-1',
+          unsettledInvoices: 2,
+          isSettled: false,
+        }),
+      );
+      expect(secureRpc.send).toHaveBeenCalledWith(
+        expect.anything(),
+        { cmd: ProviderBillingPatterns.CUSTOMER_INVOICE_SETTLEMENT_STATUS },
+        { providerId: 'prov-1', customerId: 'cust-1', contractIds: ['ctr-old-1', 'ctr-other-2'] },
         5000,
       );
     });
   });
 
   describe('approveRenewalRequest', () => {
-    it('hard-blocks approval when unsettledInvoices > 0', async () => {
-      const prisma = { $transaction: jest.fn() };
+    it('hard-blocks approval when customer has any unsettledInvoices > 0 with the provider', async () => {
+      const prisma = {
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({ id: 'ctr-old-1', customerId: 'cust-1' }),
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'ctr-old-1', customerId: 'cust-1' },
+            { id: 'ctr-other-2', customerId: 'cust-1' },
+          ]),
+        },
+        $transaction: jest.fn(),
+      };
       const secureRpc = {
         send: jest.fn().mockResolvedValue({
-          contractId: 'ctr-old-1',
+          providerId: 'prov-1',
+          customerId: 'cust-1',
           totalInvoices: 2,
           paidInvoices: 1,
           unsettledInvoices: 1,
@@ -117,14 +188,26 @@ describe('ProviderContractsService - Contract Renewal', () => {
       ).rejects.toMatchObject({
         error: expect.objectContaining({
           statusCode: 400,
-          message: expect.stringContaining('1 hóa đơn chưa thanh toán'),
+          message: expect.stringContaining('1 hóa đơn chưa thanh toán với nhà cung cấp'),
         }),
       });
+      expect(secureRpc.send).toHaveBeenCalledWith(
+        expect.anything(),
+        { cmd: ProviderBillingPatterns.CUSTOMER_INVOICE_SETTLEMENT_STATUS },
+        { providerId: 'prov-1', customerId: 'cust-1', contractIds: ['ctr-old-1', 'ctr-other-2'] },
+        5000,
+      );
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
     it('fails closed (503) when billing service is unavailable', async () => {
-      const prisma = { $transaction: jest.fn() };
+      const prisma = {
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({ id: 'ctr-old-1', customerId: 'cust-1' }),
+          findMany: jest.fn().mockResolvedValue([{ id: 'ctr-old-1', customerId: 'cust-1' }]),
+        },
+        $transaction: jest.fn(),
+      };
       const secureRpc = {
         send: jest.fn().mockRejectedValue(new Error('ETIMEDOUT')),
       };
@@ -175,6 +258,10 @@ describe('ProviderContractsService - Contract Renewal', () => {
 
       const prisma = {
         $transaction: jest.fn((cb) => cb(tx)),
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({ id: 'ctr-old-1', customerId: 'cust-1' }),
+          findMany: jest.fn().mockResolvedValue([{ id: 'ctr-old-1', customerId: 'cust-1' }]),
+        },
         contractTemplate: { findFirst: jest.fn().mockResolvedValue(null) },
         contractFile: {
           findFirst: jest.fn().mockResolvedValue(null),
@@ -184,8 +271,8 @@ describe('ProviderContractsService - Contract Renewal', () => {
 
       const secureRpc = {
         send: jest.fn().mockImplementation((_client, pattern) => {
-          if (pattern?.cmd === ProviderBillingPatterns.CONTRACT_INVOICE_SETTLEMENT_STATUS) {
-            return Promise.resolve({ contractId: 'ctr-old-1', totalInvoices: 0, paidInvoices: 0, unsettledInvoices: 0, isSettled: false });
+          if (pattern?.cmd === ProviderBillingPatterns.CUSTOMER_INVOICE_SETTLEMENT_STATUS) {
+            return Promise.resolve({ providerId: 'prov-1', customerId: 'cust-1', totalInvoices: 0, paidInvoices: 0, unsettledInvoices: 0, isSettled: true });
           }
           return Promise.resolve([]);
         }),
@@ -257,9 +344,15 @@ describe('ProviderContractsService - Contract Renewal', () => {
         contract: { findFirst: jest.fn().mockResolvedValue(makeOriginalContract({ revision: 3 })) },
         contractRenewalRequest: { findFirst: jest.fn().mockResolvedValue(makePendingRequest({ expectedContractRevision: 2 })) },
       };
-      const prisma = { $transaction: jest.fn((cb) => cb(tx)) };
+      const prisma = {
+        $transaction: jest.fn((cb) => cb(tx)),
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({ id: 'ctr-old-1', customerId: 'cust-1' }),
+          findMany: jest.fn().mockResolvedValue([{ id: 'ctr-old-1', customerId: 'cust-1' }]),
+        },
+      };
       const secureRpc = {
-        send: jest.fn().mockResolvedValue({ contractId: 'ctr-old-1', totalInvoices: 1, paidInvoices: 1, unsettledInvoices: 0, isSettled: true }),
+        send: jest.fn().mockResolvedValue({ providerId: 'prov-1', customerId: 'cust-1', totalInvoices: 1, paidInvoices: 1, unsettledInvoices: 0, isSettled: true }),
       };
       const service = buildService({ prisma, secureRpc });
 
@@ -278,9 +371,15 @@ describe('ProviderContractsService - Contract Renewal', () => {
         legalHold: { findFirst: jest.fn().mockResolvedValue(null) },
         restriction: { findFirst: jest.fn().mockResolvedValue({ id: 'res-1', reason: 'Nợ xấu trước đó' }) },
       };
-      const prisma = { $transaction: jest.fn((cb) => cb(tx)) };
+      const prisma = {
+        $transaction: jest.fn((cb) => cb(tx)),
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({ id: 'ctr-old-1', customerId: 'cust-1' }),
+          findMany: jest.fn().mockResolvedValue([{ id: 'ctr-old-1', customerId: 'cust-1' }]),
+        },
+      };
       const secureRpc = {
-        send: jest.fn().mockResolvedValue({ contractId: 'ctr-old-1', totalInvoices: 1, paidInvoices: 1, unsettledInvoices: 0, isSettled: true }),
+        send: jest.fn().mockResolvedValue({ providerId: 'prov-1', customerId: 'cust-1', totalInvoices: 1, paidInvoices: 1, unsettledInvoices: 0, isSettled: true }),
       };
       const service = buildService({ prisma, secureRpc });
 
@@ -308,9 +407,15 @@ describe('ProviderContractsService - Contract Renewal', () => {
         legalHold: { findFirst: jest.fn().mockResolvedValue(null) },
         restriction: { findFirst: jest.fn().mockResolvedValue(null) },
       };
-      const prisma = { $transaction: jest.fn((cb) => cb(tx)) };
+      const prisma = {
+        $transaction: jest.fn((cb) => cb(tx)),
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({ id: 'ctr-old-1', customerId: 'cust-1' }),
+          findMany: jest.fn().mockResolvedValue([{ id: 'ctr-old-1', customerId: 'cust-1' }]),
+        },
+      };
       const secureRpc = {
-        send: jest.fn().mockResolvedValue({ contractId: 'ctr-old-1', totalInvoices: 1, paidInvoices: 1, unsettledInvoices: 0, isSettled: true }),
+        send: jest.fn().mockResolvedValue({ providerId: 'prov-1', customerId: 'cust-1', totalInvoices: 1, paidInvoices: 1, unsettledInvoices: 0, isSettled: true }),
       };
       const service = buildService({ prisma, secureRpc });
 
@@ -362,15 +467,55 @@ describe('ProviderContractsService - Contract Renewal', () => {
   });
 
   describe('createProactiveRenewalContract', () => {
+    it('hard-blocks proactive renewal (400) when customer has unsettled invoices with the provider', async () => {
+      const prisma = {
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({ id: 'ctr-old-1', customerId: 'cust-1' }),
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'ctr-old-1', customerId: 'cust-1' },
+            { id: 'ctr-other-2', customerId: 'cust-1' },
+          ]),
+        },
+        $transaction: jest.fn(),
+      };
+      const secureRpc = {
+        send: jest.fn().mockResolvedValue({
+          providerId: 'prov-1',
+          customerId: 'cust-1',
+          totalInvoices: 3,
+          paidInvoices: 1,
+          unsettledInvoices: 2,
+          isSettled: false,
+        }),
+      };
+      const service = buildService({ prisma, secureRpc });
+
+      await expect(
+        service.createProactiveRenewalContract('prov-1', 'ctr-old-1', { extensionMonths: 12 }),
+      ).rejects.toMatchObject({
+        error: expect.objectContaining({
+          statusCode: 400,
+          message: expect.stringContaining('2 hóa đơn chưa thanh toán với nhà cung cấp'),
+        }),
+      });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
     it('blocks proactive renewal (409) when a customer PENDING request already exists', async () => {
       const tx = {
         $queryRaw: jest.fn().mockResolvedValue([]),
         contract: { findFirst: jest.fn().mockResolvedValue(makeOriginalContract()) },
         contractRenewalRequest: { findFirst: jest.fn().mockResolvedValue({ id: 'req-1' }) },
       };
-      const prisma = { $transaction: jest.fn((cb) => cb(tx)) };
+      const prisma = {
+        $transaction: jest.fn((cb) => cb(tx)),
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({ id: 'ctr-old-1', customerId: 'cust-1' }),
+          findMany: jest.fn().mockResolvedValue([{ id: 'ctr-old-1', customerId: 'cust-1' }]),
+        },
+      };
       const secureRpc = {
-        send: jest.fn().mockResolvedValue({ contractId: 'ctr-old-1', totalInvoices: 1, paidInvoices: 1, unsettledInvoices: 0, isSettled: true }),
+        send: jest.fn().mockResolvedValue({ providerId: 'prov-1', customerId: 'cust-1', totalInvoices: 1, paidInvoices: 1, unsettledInvoices: 0, isSettled: true }),
       };
       const service = buildService({ prisma, secureRpc });
 
@@ -412,6 +557,10 @@ describe('ProviderContractsService - Contract Renewal', () => {
       };
       const prisma = {
         $transaction: jest.fn((cb) => cb(tx)),
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({ id: 'ctr-old-1', customerId: 'cust-1' }),
+          findMany: jest.fn().mockResolvedValue([{ id: 'ctr-old-1', customerId: 'cust-1' }]),
+        },
         contractTemplate: { findFirst: jest.fn().mockResolvedValue(null) },
         contractFile: {
           findFirst: jest.fn().mockResolvedValue(null),
@@ -420,8 +569,8 @@ describe('ProviderContractsService - Contract Renewal', () => {
       };
       const secureRpc = {
         send: jest.fn().mockImplementation((_client, pattern) => {
-          if (pattern?.cmd === ProviderBillingPatterns.CONTRACT_INVOICE_SETTLEMENT_STATUS) {
-            return Promise.resolve({ contractId: 'ctr-old-1', totalInvoices: 1, paidInvoices: 1, unsettledInvoices: 0, isSettled: true });
+          if (pattern?.cmd === ProviderBillingPatterns.CUSTOMER_INVOICE_SETTLEMENT_STATUS) {
+            return Promise.resolve({ providerId: 'prov-1', customerId: 'cust-1', totalInvoices: 1, paidInvoices: 1, unsettledInvoices: 0, isSettled: true });
           }
           return Promise.resolve([]);
         }),

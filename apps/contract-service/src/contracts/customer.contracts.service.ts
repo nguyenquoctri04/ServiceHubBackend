@@ -481,6 +481,8 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             quantity,
             requireSignature,
             providerId,
+            startDate,
+            endDate,
             fromEmail,
         } = command;
 
@@ -536,6 +538,41 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         if (!priceInfo) {
             throw new BadRequestException(
                 "Dịch vụ không tồn tại hoặc đã ngừng hoạt động.",
+            );
+        }
+
+        const parseDateOnly = (value: string, fieldName: string): Date => {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+                throw new BadRequestException(`${fieldName} không hợp lệ.`);
+            }
+            const parsed = new Date(`${value}T00:00:00.000Z`);
+            if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+                throw new BadRequestException(`${fieldName} không hợp lệ.`);
+            }
+            return parsed;
+        };
+
+        const requestedStartDate = parseDateOnly(startDate, "Ngày bắt đầu");
+        const requestedEndDate = parseDateOnly(endDate, "Ngày kết thúc");
+        const todayInVietnam = new Intl.DateTimeFormat("en-CA", {
+            timeZone: "Asia/Ho_Chi_Minh",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+        }).format(new Date());
+        if (startDate <= todayInVietnam) {
+            throw new BadRequestException(
+                "Ngày bắt đầu dịch vụ phải sau ngày hôm nay.",
+            );
+        }
+
+        const contractEndDate =
+            priceInfo.billingFrequency === "ONE_TIME"
+                ? requestedStartDate
+                : requestedEndDate;
+        if (contractEndDate < requestedStartDate) {
+            throw new BadRequestException(
+                "Ngày kết thúc hợp đồng phải bằng hoặc sau ngày bắt đầu.",
             );
         }
 
@@ -620,7 +657,8 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                     providerId: providerId,
                     contractNumber: contractNumber,
                     customerId: customerId,
-                    startDate: now,
+                    startDate: requestedStartDate,
+                    endDate: contractEndDate,
                     status: "DRAFT",
                     requireSignature: requireSignature,
                     createdAt: now,

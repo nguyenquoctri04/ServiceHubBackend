@@ -4,6 +4,8 @@ export interface CreateServiceBookingCommand {
     servicePriceId: string;
     quantity: number;
     requireSignature: boolean;
+    startDate: string;
+    endDate: string;
     fromEmail: string;
 }
 

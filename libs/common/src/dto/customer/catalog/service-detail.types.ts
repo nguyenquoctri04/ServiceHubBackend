@@ -28,6 +28,12 @@ export interface ServiceDetailCategory {
     name: string;
 }
 
+export interface ServiceDetailBillingRule {
+    billingFrequency: "ONE_TIME" | "RECURRING";
+    billingIntervalValue: number;
+    billingIntervalUnit: "DAY" | "WEEK" | "MONTH" | "YEAR";
+}
+
 export interface ServiceDetailData {
     id: string;
     name: string;
@@ -38,6 +44,7 @@ export interface ServiceDetailData {
     images: string[];
     distanceKm: number | null;
     category: ServiceDetailCategory;
+    billingRule: ServiceDetailBillingRule;
     provider: ServiceDetailProvider;
     prices: ServiceDetailPrice[];
     requiredServices: ServiceDetailRequiredService[];

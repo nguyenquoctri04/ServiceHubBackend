@@ -813,7 +813,10 @@ Hãy phân tích hồ sơ và trả về kết quả JSON theo schema. Nếu kh�
         const namesMap = await this.secureRpc.send<Record<string, string>>(
           this.identityClient,
           { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES },
-          { identityIds },
+          {
+            identityIds,
+            providerIdentityIds: providerIdentityId ? [providerIdentityId] : [],
+          },
           3000,
         );
         customerName = namesMap?.[customerId] || null;

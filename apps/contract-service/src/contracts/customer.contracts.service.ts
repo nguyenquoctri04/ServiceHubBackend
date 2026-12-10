@@ -1779,7 +1779,8 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         return detail?.service?.billingRule?.billingFrequency ?? null;
     }
 
-    private getContractStartStatus(startDate: Date, now: Date): "WAIT" | "ACTIVE" {
+    private getContractStartStatus(startDate: Date | null | undefined, now: Date): "WAIT" | "ACTIVE" {
+        if (!startDate) return "ACTIVE";
         // startDate is stored as a calendar DATE. Compare calendar dates in the app timezone.
         const today = new Intl.DateTimeFormat("en-CA", {
             timeZone: "Asia/Ho_Chi_Minh",

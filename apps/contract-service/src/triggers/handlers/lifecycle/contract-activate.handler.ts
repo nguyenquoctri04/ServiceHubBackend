@@ -1,5 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
+import {
+  ITriggerHandler,
+  TriggerHandlerContext,
+  TriggerHandlerResult,
+  resolveContractActivationStatus,
+} from '../trigger-handler.interface';
 import { ContractStatus } from '@prisma/client-contract';
 import { ContractEventPatterns } from '@app/common/constants/event.patterns';
 
@@ -23,15 +28,7 @@ export class ContractActivateHandler implements ITriggerHandler {
       };
     }
 
-    const today = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Ho_Chi_Minh',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(now);
-    const nextStatus = contract.startDate.toISOString().slice(0, 10) < today
-      ? ContractStatus.WAIT
-      : ContractStatus.ACTIVE;
+    const nextStatus = resolveContractActivationStatus(contract.startDate, now);
 
     await tx.contract.update({
       where: { id: contract.id },

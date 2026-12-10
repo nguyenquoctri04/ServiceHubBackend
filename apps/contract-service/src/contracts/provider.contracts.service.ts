@@ -88,7 +88,9 @@ export interface CreateProactiveRenewalPayload {
 }
 
 export interface InvoiceSettlementSummary {
-  contractId: string;
+  contractId?: string;
+  providerId?: string;
+  customerId?: string;
   totalInvoices: number;
   paidInvoices: number;
   unsettledInvoices: number;
@@ -1551,7 +1553,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       (contract.status === ContractStatus.ACTIVE && Boolean(contract.endDate)) ||
       contract.status === ContractStatus.EXPIRED;
     enriched.invoiceSettlementSummary = shouldFetchSettlementSummary
-      ? await this.getContractInvoiceSettlementSummarySafe(contract.id)
+      ? await this.getCustomerInvoiceSettlementSummarySafe(providerId, contract.customerId, contract.id)
       : null;
 
     if (contract.requireSignature && contract.files?.[0]?.id) {
@@ -2559,28 +2561,42 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     return new Date(Date.UTC(targetYear, normalizedMonth, Math.min(day, lastDayOfTargetMonth)));
   }
 
-  private async getContractInvoiceSettlementSummarySafe(contractId: string): Promise<InvoiceSettlementSummary | null> {
-    if (!this.billingClient) return null;
+  private async getContractIdsByCustomerIdsSafe(
+    providerId: string,
+    customerIds: string[],
+  ): Promise<Map<string, string[]>> {
+    const result = new Map<string, string[]>();
+    if (!customerIds.length || !this.prisma.contract?.findMany) {
+      return result;
+    }
     try {
-      const summary = await this.secureRpc.send<InvoiceSettlementSummary>(
-        this.billingClient,
-        { cmd: ProviderBillingPatterns.CONTRACT_INVOICE_SETTLEMENT_STATUS },
-        { contractId },
-        5000,
-      );
-      if (!summary || typeof summary.unsettledInvoices !== 'number') {
-        return null;
+      const contracts = await this.prisma.contract.findMany({
+        where: {
+          providerId,
+          customerId: { in: customerIds },
+        },
+        select: { id: true, customerId: true },
+      });
+      for (const c of contracts || []) {
+        if (!c?.customerId || !c?.id) continue;
+        const existing = result.get(c.customerId) ?? [];
+        existing.push(c.id);
+        result.set(c.customerId, existing);
       }
-      return summary;
     } catch (err: any) {
       this.logger.warn(
-        `[getContractInvoiceSettlementSummarySafe] Không thể đọc tình trạng công nợ cho hợp đồng ${contractId}: ${err?.message || err}`,
+        `[getContractIdsByCustomerIdsSafe] Không thể đọc danh sách hợp đồng của khách hàng thuộc provider ${providerId}: ${err?.message || err}`,
       );
-      return null;
     }
+    return result;
   }
 
-  private async assertContractHasNoUnsettledInvoices(contractId: string): Promise<InvoiceSettlementSummary> {
+  private async fetchCustomerInvoiceSettlementStatus(
+    providerId: string,
+    customerId: string,
+    contractId?: string,
+    preloadedContractIds?: string[],
+  ): Promise<InvoiceSettlementSummary> {
     if (!this.billingClient) {
       throw new RpcException({
         statusCode: 503,
@@ -2588,17 +2604,22 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
+    const contractIds =
+      preloadedContractIds ??
+      (await this.getContractIdsByCustomerIdsSafe(providerId, [customerId])).get(customerId) ??
+      (contractId ? [contractId] : []);
+
     let summary: InvoiceSettlementSummary | null = null;
     try {
       summary = await this.secureRpc.send<InvoiceSettlementSummary>(
         this.billingClient,
-        { cmd: ProviderBillingPatterns.CONTRACT_INVOICE_SETTLEMENT_STATUS },
-        { contractId },
+        { cmd: ProviderBillingPatterns.CUSTOMER_INVOICE_SETTLEMENT_STATUS },
+        { providerId, customerId, contractIds },
         5000,
       );
     } catch (err: any) {
       this.logger.warn(
-        `[assertContractHasNoUnsettledInvoices] Lỗi kiểm tra công nợ hợp đồng ${contractId}: ${err?.message || err}`,
+        `[fetchCustomerInvoiceSettlementStatus] Lỗi kiểm tra công nợ khách hàng ${customerId} (provider ${providerId}): ${err?.message || err}`,
       );
       throw new RpcException({
         statusCode: 503,
@@ -2613,10 +2634,56 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
+    return {
+      ...summary,
+      ...(contractId ? { contractId } : {}),
+    };
+  }
+
+  private async getCustomerInvoiceSettlementSummarySafe(
+    providerId: string,
+    customerId: string,
+    contractId?: string,
+    preloadedContractIds?: string[],
+  ): Promise<InvoiceSettlementSummary | null> {
+    if (!this.billingClient || !providerId || !customerId) return null;
+    try {
+      return await this.fetchCustomerInvoiceSettlementStatus(
+        providerId,
+        customerId,
+        contractId,
+        preloadedContractIds,
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  private async assertContractCustomerHasNoUnsettledInvoices(
+    providerId: string,
+    contractId: string,
+  ): Promise<InvoiceSettlementSummary> {
+    const targetContract = await this.prisma.contract.findFirst({
+      where: { id: contractId, providerId },
+      select: { id: true, customerId: true },
+    });
+    if (!targetContract) {
+      throw new RpcException({ statusCode: 404, message: 'Không tìm thấy hợp đồng.' });
+    }
+    return this.assertCustomerHasNoUnsettledInvoices(providerId, targetContract.customerId, contractId);
+  }
+
+  private async assertCustomerHasNoUnsettledInvoices(
+    providerId: string,
+    customerId: string,
+    contractId?: string,
+  ): Promise<InvoiceSettlementSummary> {
+    const summary = await this.fetchCustomerInvoiceSettlementStatus(providerId, customerId, contractId);
+
     if (summary.unsettledInvoices > 0) {
       throw new RpcException({
         statusCode: 400,
-        message: `Không thể gia hạn: Hợp đồng gốc còn ${summary.unsettledInvoices} hóa đơn chưa thanh toán. Vui lòng tất toán trước khi gia hạn.`,
+        message: `Không thể gia hạn: Khách hàng còn ${summary.unsettledInvoices} hóa đơn chưa thanh toán với nhà cung cấp. Vui lòng tất toán hết trước khi gia hạn.`,
       });
     }
 
@@ -2989,17 +3056,36 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       this.prisma.contractRenewalRequest.count({ where }),
     ]);
 
-    const uniqueContractIds = [...new Set(items.map((item) => item.contractId))];
+    const uniqueCustomerIds = [
+      ...new Set(
+        items
+          .map((item) => item.customerId || item.contract?.customerId)
+          .filter((cid): cid is string => Boolean(cid)),
+      ),
+    ];
+    const contractIdsByCustomerId = await this.getContractIdsByCustomerIdsSafe(providerId, uniqueCustomerIds);
     const settlementEntries = await Promise.all(
-      uniqueContractIds.map(async (cid) => [cid, await this.getContractInvoiceSettlementSummarySafe(cid)] as const),
+      uniqueCustomerIds.map(async (cid) => [
+        cid,
+        await this.getCustomerInvoiceSettlementSummarySafe(
+          providerId,
+          cid,
+          undefined,
+          contractIdsByCustomerId.get(cid) ?? [],
+        ),
+      ] as const),
     );
-    const settlementByContractId = new Map<string, InvoiceSettlementSummary | null>(settlementEntries);
+    const settlementByCustomerId = new Map<string, InvoiceSettlementSummary | null>(settlementEntries);
 
     return {
-      data: items.map((item) => ({
-        ...item,
-        invoiceSettlementSummary: settlementByContractId.get(item.contractId) ?? null,
-      })),
+      data: items.map((item) => {
+        const cid = item.customerId || item.contract?.customerId;
+        const summary = cid ? (settlementByCustomerId.get(cid) ?? null) : null;
+        return {
+          ...item,
+          invoiceSettlementSummary: summary ? { ...summary, contractId: item.contractId } : null,
+        };
+      }),
       pagination: {
         page,
         limit,
@@ -3027,7 +3113,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       providerId,
       { contractId, requestId, ...dto, idempotencyKey: undefined },
       async () => {
-        await this.assertContractHasNoUnsettledInvoices(contractId);
+        await this.assertContractCustomerHasNoUnsettledInvoices(providerId, contractId);
 
         const now = new Date();
         const txResult = await (
@@ -3295,7 +3381,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       providerId,
       { contractId, ...dto, idempotencyKey: undefined },
       async () => {
-        await this.assertContractHasNoUnsettledInvoices(contractId);
+        await this.assertContractCustomerHasNoUnsettledInvoices(providerId, contractId);
 
         const now = new Date();
         const txResult = await (

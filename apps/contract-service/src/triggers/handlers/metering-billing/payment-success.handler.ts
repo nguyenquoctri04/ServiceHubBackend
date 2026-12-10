@@ -1,5 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
+import {
+  ITriggerHandler,
+  TriggerHandlerContext,
+  TriggerHandlerResult,
+  resolveContractActivationStatus,
+} from '../trigger-handler.interface';
 import { ContractStatus } from '@prisma/client-contract';
 import { ContractEventPatterns, BillingEventPatterns } from '@app/common/constants/event.patterns';
 
@@ -19,15 +24,7 @@ export class PaymentSuccessHandler implements ITriggerHandler {
 
     let contractActivated = false;
     let contractStatusChanged = false;
-    const today = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Ho_Chi_Minh',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(now);
-    const nextStatus = contract.startDate.toISOString().slice(0, 10) < today
-      ? ContractStatus.WAIT
-      : ContractStatus.ACTIVE;
+    const nextStatus = resolveContractActivationStatus(contract.startDate, now);
 
     // Nếu hợp đồng đang chờ thanh toán trả trước (PENDING_PAYMENT) -> Chuyển sang ACTIVE
     if (contract.status === ContractStatus.PENDING_PAYMENT) {

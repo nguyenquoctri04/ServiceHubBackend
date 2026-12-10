@@ -29,7 +29,26 @@ describe('PropertiesService', () => {
           },
         },
       },
-      include: { roomType: true },
+      include: {
+        roomType: true,
+        floor: {
+          select: {
+            id: true,
+            floorName: true,
+            status: true,
+            block: {
+              select: {
+                id: true,
+                blockName: true,
+                status: true,
+                property: {
+                  select: { id: true, propertyName: true, status: true },
+                },
+              },
+            },
+          },
+        },
+      },
     });
   });
 
@@ -46,12 +65,14 @@ describe('PropertiesService', () => {
           select: {
             id: true,
             floorName: true,
+            status: true,
             block: {
               select: {
                 id: true,
                 blockName: true,
+                status: true,
                 property: {
-                  select: { id: true, propertyName: true },
+                  select: { id: true, propertyName: true, status: true },
                 },
               },
             },

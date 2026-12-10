@@ -28,6 +28,11 @@ export class AuthController {
     return "ABCD";
   }
 
+  @Get('banks')
+  async getBanks() {
+    return this.authService.getBanks();
+  }
+
   // Giới hạn riêng, chặt hơn default: chống brute-force tạo tài khoản hàng loạt.
   @UseGuards(AuthThrottleGuard)
   @Post('register')

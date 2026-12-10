@@ -6,6 +6,7 @@ import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 import { RedisService, SecureRpcService, NotificationPatterns } from "@app/common";
 import { Patterns } from "@app/common/constants/patterns";
+import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { AuthenticatedUser, JwtPayload } from "@app/common/types/authenticated-user.type";
 import { AuditEmitterService } from "../shared/audit-emitter.service";
 
@@ -20,6 +21,14 @@ export class AuthService {
     private readonly redisService: RedisService,
     private readonly auditEmitter: AuditEmitterService,
   ) {}
+
+  async getBanks() {
+    return this.secureRpc.send(
+      this.identityClient,
+      { cmd: CustomerPatterns.GET_BANKS },
+      {},
+    );
+  }
 
   async register(registerDto: RegisterDto, ipAddress?: string) {
     try {
@@ -168,7 +177,7 @@ export class AuthService {
         throw new HttpException("You do not have access to this profile", 403);
     }
 
-    const updatedUser = { ...currentUser, providerId };
+    const updatedUser: AuthenticatedUser = { ...currentUser, role: 'PROVIDER', providerId };
     this.auditEmitter.emit({
       userId: currentUser.id,
       serviceName: 'identity-service',

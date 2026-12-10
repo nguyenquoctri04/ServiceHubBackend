@@ -6,6 +6,7 @@ import { RpcException } from '@nestjs/microservices';
 import { UpdateProviderProfileDto } from './dto/update-provider-profile.dto';
 import { CreateProviderDto } from './dto/create-provider.dto';
 import { CreateLegalDocumentDto } from './dto/create-legal-document.dto';
+import { RedisService } from '@app/common';
 
 const mockPrismaService = {
   provider: {
@@ -17,7 +18,11 @@ const mockPrismaService = {
   },
   identity: {
     findUnique: jest.fn(),
+    update: jest.fn(),
   },
+  role: { findUnique: jest.fn() },
+  bank: { findUnique: jest.fn() },
+  $transaction: jest.fn(),
   providerLegalDocument: {
     create: jest.fn(),
   },
@@ -26,6 +31,7 @@ const mockPrismaService = {
 const mockConfigService = {
   get: jest.fn().mockReturnValue('5'),
 };
+const mockRedisService = { set: jest.fn() };
 
 describe('ProvidersService', () => {
   let service: ProvidersService;
@@ -37,6 +43,7 @@ describe('ProvidersService', () => {
         ProvidersService,
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: ConfigService, useValue: mockConfigService },
+        { provide: RedisService, useValue: mockRedisService },
       ],
     }).compile();
 
@@ -46,6 +53,7 @@ describe('ProvidersService', () => {
 
   afterEach(() => {
     jest.clearAllMocks();
+    jest.restoreAllMocks();
   });
 
   it('should be defined', () => {
@@ -209,28 +217,53 @@ describe('ProvidersService', () => {
 
   describe('createProvider', () => {
     it('should create provider', async () => {
-      prisma.identity.findUnique.mockResolvedValue({ id: 'ident-1' });
+      prisma.identity.findUnique.mockResolvedValue({ id: 'ident-1', status: 'ACTIVE', role: { name: 'CUSTOMER' } });
+      prisma.bank.findUnique.mockResolvedValue({ id: 1, name: 'Test Bank', bin: '970436' });
+      prisma.role.findUnique.mockResolvedValue({ id: 'provider-role' });
+      const provider = {
+        id: 'prov-1', providerName: 'Test', providerType: 'PROPERTY_MANAGER',
+        businessType: 'INDIVIDUAL', status: 'PENDING', address: 'Test address',
+      };
+      const tx = {
+        identity: { update: jest.fn().mockResolvedValue({}) },
+        provider: { create: jest.fn().mockResolvedValue(provider) },
+      };
+      prisma.$transaction.mockImplementation((callback: (client: typeof tx) => Promise<unknown>) => callback(tx));
+      jest.spyOn(global, 'fetch').mockResolvedValue({
+        ok: true,
+        json: async () => ({ code: '00', data: { accountName: 'TEST USER' } }),
+      } as Response);
       
       const dto: CreateProviderDto = {
         providerName: 'Test',
         providerType: 'PROPERTY_MANAGER' as any,
         businessType: 'INDIVIDUAL' as any,
+        phone: '0900000000',
+        email: 'test@example.com',
+        address: 'Test address',
+        bankId: 1,
+        numberCard: '1234567890',
       };
-
-      const provider = { id: 'prov-1', ...dto };
-      prisma.provider.create.mockResolvedValue(provider);
 
       const result = await service.createProvider('ident-1', dto);
       
-      expect(prisma.provider.create).toHaveBeenCalledWith({
+      expect(tx.identity.update).toHaveBeenCalledWith({
+        where: { id: 'ident-1' },
+        data: { roleId: 'provider-role', updatedAt: expect.any(Date) },
+      });
+      expect(tx.provider.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           identityId: 'ident-1',
           providerName: 'Test',
+          phone: '0900000000',
+          email: 'test@example.com',
+          numberCard: '1234567890',
+          nameBank: 'Test Bank',
           status: 'PENDING',
         }),
         select: expect.any(Object),
       });
-      expect(result).toEqual(provider);
+      expect(result).toEqual({ ...provider, accountName: 'TEST USER' });
     });
   });
 });

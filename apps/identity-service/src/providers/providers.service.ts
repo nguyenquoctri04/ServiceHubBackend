@@ -22,7 +22,7 @@ export class ProvidersService {
 
   async lookupBankAccount(payload: {
     identityId: string;
-    providerId: string;
+    providerId?: string;
     bankId: number;
     numberCard: string;
   }): Promise<{ accountName: string }> {
@@ -31,31 +31,50 @@ export class ProvidersService {
       throw new RpcException({ statusCode: 400, message: 'Sá»‘ tÃ i khoáº£n pháº£i gá»“m tá»« 6 Ä‘áº¿n 19 chá»¯ sá»‘.' });
     }
 
-    const [provider, bank] = await Promise.all([
-      this.prisma.provider.findFirst({
-        where: { id: payload.providerId, identityId: payload.identityId },
-        select: {
-          id: true,
-          identity: { select: { status: true, role: { select: { name: true } } } },
-        },
-      }),
-      this.prisma.bank.findUnique({
-        where: { id: payload.bankId },
-        select: { id: true, bin: true },
-      }),
-    ]);
-
-    if (!provider || provider.identity.role.name !== 'PROVIDER' || provider.identity.status !== 'ACTIVE') {
-      throw new RpcException({ statusCode: 404, message: 'KhÃ´ng tÃ¬m tháº¥y há»“ sÆ¡ nhÃ  cung cáº¥p Ä‘ang hoáº¡t Ä‘á»™ng.' });
+    const identity = await this.prisma.identity.findUnique({
+      where: { id: payload.identityId },
+      select: { status: true, role: { select: { name: true } } },
+    });
+    if (!identity || identity.status !== 'ACTIVE' || !['CUSTOMER', 'PROVIDER'].includes(identity.role.name)) {
+      throw new RpcException({ statusCode: 403, message: 'Tài khoản không đủ quyền tra cứu tài khoản ngân hàng.' });
     }
+
+    if (payload.providerId) {
+      const provider = await this.prisma.provider.findFirst({
+        where: { id: payload.providerId, identityId: payload.identityId },
+        select: { id: true },
+      });
+      if (!provider) {
+        throw new RpcException({ statusCode: 404, message: 'Không tìm thấy hồ sơ nhà cung cấp thuộc tài khoản này.' });
+      }
+    }
+
+    const bank = await this.prisma.bank.findUnique({
+      where: { id: payload.bankId },
+      select: { id: true, bin: true },
+    });
     if (!bank || !/^\d{6}$/.test(bank.bin)) {
       throw new RpcException({ statusCode: 400, message: 'NgÃ¢n hÃ ng khÃ´ng há»£p lá»‡.' });
     }
 
+    const accountName = await this.lookupExternalBankAccount(bank.bin, numberCard);
+
+    if (payload.providerId) {
+      try {
+        await this.redisService.set(this.getVerifiedBankLookupKey(payload.providerId, bank.id, numberCard), '1', 600);
+      } catch {
+        throw new RpcException({ statusCode: 503, message: 'KhÃ´ng thá»ƒ lÆ°u káº¿t quáº£ xÃ¡c minh tÃ i khoáº£n. Vui lÃ²ng thá»­ láº¡i.' });
+      }
+    }
+
+    return { accountName };
+  }
+
+  private async lookupExternalBankAccount(bankBin: string, numberCard: string): Promise<string> {
     const clientId = this.configService.get<string>('LOOKUP_CLIENT_ID');
     const apiKey = this.configService.get<string>('LOOKUP_API_KEY');
     if (!clientId || !apiKey) {
-      throw new RpcException({ statusCode: 503, message: 'ChÆ°a cáº¥u hÃ¬nh thÃ´ng tin tra cá»©u tÃ i khoáº£n ngÃ¢n hÃ ng.' });
+      throw new RpcException({ statusCode: 503, message: 'Chưa cấu hình thông tin tra cứu tài khoản ngân hàng.' });
     }
 
     let response: Response;
@@ -67,36 +86,29 @@ export class ProvidersService {
           'x-api-key': apiKey,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ bin: Number(bank.bin), accountNumber: numberCard }),
+        body: JSON.stringify({ bin: Number(bankBin), accountNumber: numberCard }),
         signal: AbortSignal.timeout(10000),
       });
     } catch {
-      throw new RpcException({ statusCode: 502, message: 'KhÃ´ng thá»ƒ káº¿t ná»‘i dá»‹ch vá»¥ tra cá»©u tÃ i khoáº£n ngÃ¢n hÃ ng.' });
+      throw new RpcException({ statusCode: 502, message: 'Không thể kết nối dịch vụ tra cứu tài khoản ngân hàng.' });
     }
 
     const body = await response.json().catch(() => null);
     if (!response.ok) {
       throw new RpcException({
         statusCode: response.status === 400 ? 400 : 502,
-        message: body?.desc || 'Dá»‹ch vá»¥ tra cá»©u tÃ i khoáº£n ngÃ¢n hÃ ng Ä‘ang gáº·p sá»± cá»‘.',
+        message: body?.desc || 'Dịch vụ tra cứu tài khoản ngân hàng đang gặp sự cố.',
       });
     }
     if (body?.code !== '00') {
-      throw new RpcException({ statusCode: 422, message: body?.desc || 'KhÃ´ng tÃ¬m tháº¥y tÃ i khoáº£n ngÃ¢n hÃ ng.' });
+      throw new RpcException({ statusCode: 422, message: body?.desc || 'Không tìm thấy tài khoản ngân hàng.' });
     }
 
     const accountName = String(body?.data?.accountName ?? '').trim();
     if (!accountName) {
-      throw new RpcException({ statusCode: 502, message: 'Dá»‹ch vá»¥ tra cá»©u khÃ´ng tráº£ vá» tÃªn chá»§ tÃ i khoáº£n.' });
+      throw new RpcException({ statusCode: 502, message: 'Dịch vụ tra cứu không trả về tên chủ tài khoản.' });
     }
-
-    try {
-      await this.redisService.set(this.getVerifiedBankLookupKey(provider.id, bank.id, numberCard), '1', 600);
-    } catch {
-      throw new RpcException({ statusCode: 503, message: 'KhÃ´ng thá»ƒ lÆ°u káº¿t quáº£ xÃ¡c minh tÃ i khoáº£n. Vui lÃ²ng thá»­ láº¡i.' });
-    }
-
-    return { accountName };
+    return accountName;
   }
 
   /**
@@ -470,38 +482,89 @@ export class ProvidersService {
   async createProvider(identityId: string, dto: CreateProviderDto) {
     this.logger.log(`Creating new provider for identityId: ${identityId}, name: ${dto.providerName}`);
 
-    // Ensure identity exists before creating a provider
     const identity = await this.prisma.identity.findUnique({
       where: { id: identityId },
+      include: { role: { select: { name: true } } },
     });
 
     if (!identity) {
       throw new RpcException({ status: 404, message: 'Identity not found' });
     }
+    if (identity.status !== 'ACTIVE') {
+      throw new RpcException({ statusCode: 403, message: 'Tài khoản chưa ở trạng thái hoạt động.' });
+    }
+    if (![dto.providerName, dto.phone, dto.email, dto.address].every((value) => String(value ?? '').trim())) {
+      throw new RpcException({ statusCode: 400, message: 'Vui lòng nhập đầy đủ tên nhà cung cấp, số điện thoại, email và địa chỉ.' });
+    }
+    if (!['CUSTOMER', 'PROVIDER'].includes(identity.role.name)) {
+      throw new RpcException({ statusCode: 403, message: 'Chỉ tài khoản khách hàng hoặc nhà cung cấp mới được đăng ký hồ sơ.' });
+    }
 
+    const businessType = dto.businessType;
+    if (businessType !== 'INDIVIDUAL' && !dto.taxCode?.trim()) {
+      throw new RpcException({ statusCode: 400, message: 'Vui lòng nhập mã số thuế/mã hộ kinh doanh.' });
+    }
+    if (businessType === 'COMPANY' && (!dto.companyName?.trim() || !dto.representativeName?.trim() || !dto.representativePosition?.trim())) {
+      throw new RpcException({ statusCode: 400, message: 'Hồ sơ công ty cần tên công ty, người đại diện và chức vụ.' });
+    }
+
+    const [bank, providerRole] = await Promise.all([
+      this.prisma.bank.findUnique({ where: { id: dto.bankId }, select: { id: true, name: true, bin: true } }),
+      this.prisma.role.findUnique({ where: { name: 'PROVIDER' }, select: { id: true } }),
+    ]);
+    if (!bank || !/^\d{6}$/.test(bank.bin)) {
+      throw new RpcException({ statusCode: 400, message: 'Vui lòng chọn ngân hàng hợp lệ.' });
+    }
+    if (!providerRole) {
+      throw new RpcException({ statusCode: 500, message: 'Chưa cấu hình role nhà cung cấp trong hệ thống.' });
+    }
+
+    const numberCard = String(dto.numberCard ?? '').trim();
+    if (!/^\d{6,19}$/.test(numberCard)) {
+      throw new RpcException({ statusCode: 400, message: 'Số tài khoản phải gồm từ 6 đến 19 chữ số.' });
+    }
+    const accountName = await this.lookupExternalBankAccount(bank.bin, numberCard);
     const now = new Date();
-    const provider = await this.prisma.provider.create({
-      data: {
-        identityId,
-        providerName: dto.providerName,
-        providerType: dto.providerType,
-        businessType: dto.businessType ?? 'INDIVIDUAL',
-        address: dto.address,
-        status: 'PENDING',
-        createdAt: now,
-        updatedAt: now,
-      },
-      select: {
-        id: true,
-        providerName: true,
-        logoUrl: true,
-        providerType: true,
-        status: true,
-        address: true,
-      },
+
+    const provider = await this.prisma.$transaction(async (tx) => {
+      await tx.identity.update({
+        where: { id: identityId },
+        data: { roleId: providerRole.id, updatedAt: now },
+      });
+
+      return tx.provider.create({
+        data: {
+          identityId,
+          providerName: dto.providerName.trim(),
+          providerType: dto.providerType as any,
+          businessType: businessType as any,
+          phone: dto.phone.trim(),
+          email: dto.email.trim().toLowerCase(),
+          address: dto.address.trim(),
+          companyName: dto.companyName?.trim() || null,
+          taxCode: dto.taxCode?.trim() || null,
+          businessLicenseNumber: dto.businessLicenseNumber?.trim() || null,
+          representativeName: dto.representativeName?.trim() || null,
+          representativePosition: dto.representativePosition?.trim() || null,
+          numberCard,
+          nameBank: bank.name,
+          bin: bank.bin,
+          status: 'PENDING',
+          createdAt: now,
+          updatedAt: now,
+        },
+        select: {
+          id: true,
+          providerName: true,
+          logoUrl: true,
+          providerType: true,
+          status: true,
+          address: true,
+        },
+      });
     });
 
-    return provider;
+    return { ...provider, accountName };
   }
 
   private maskEmail(email: string): string {

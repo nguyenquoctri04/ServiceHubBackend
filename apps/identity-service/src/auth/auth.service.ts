@@ -198,10 +198,20 @@ export class AuthService {
     async switchProfile(userId: string, providerId: string) {
         const provider = await this.prisma.provider.findFirst({
             where: { id: providerId, identityId: userId },
+            include: { identity: { select: { roleId: true, role: { select: { name: true } } } } },
         });
 
         if (!provider) {
             return { success: false };
+        }
+
+        if (provider.identity.role.name !== 'PROVIDER') {
+            const providerRole = await this.prisma.role.findUnique({ where: { name: 'PROVIDER' }, select: { id: true } });
+            if (!providerRole) return { success: false };
+            await this.prisma.identity.update({
+                where: { id: userId },
+                data: { roleId: providerRole.id, updatedAt: new Date() },
+            });
         }
 
         return { success: true };

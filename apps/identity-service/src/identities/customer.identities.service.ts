@@ -422,40 +422,53 @@ export class CustomerIdentitiesService {
         };
     }
 
-    async getConversationMemberNames(identityIds: string[]) {
+    async getConversationMemberNames(
+        identityIds: string[],
+        providerIdentityIds: string[] = [],
+    ) {
         const ids = [...new Set((identityIds ?? []).filter(Boolean))];
         if (ids.length === 0) return {};
 
-        const identities = await this.prisma.identity.findMany({
-            where: { id: { in: ids } },
-            select: {
-                id: true,
-                providers: {
-                    take: 1,
-                    select: { providerName: true },
-                },
-                verifications: {
-                    orderBy: { createdAt: "desc" },
-                    take: 1,
-                    select: {
-                        documents: {
-                            orderBy: { createdAt: "desc" },
-                            take: 1,
-                            select: { fullName: true },
-                        },
-                    },
-                },
-            },
-        });
+        const providerIds = [...new Set((providerIdentityIds ?? []).filter(Boolean))];
+        const customerIds = ids.filter((id) => !providerIds.includes(id));
+        const [providers, identities] = await Promise.all([
+            providerIds.length
+                ? this.prisma.provider.findMany({
+                      where: { identityId: { in: providerIds } },
+                      select: { identityId: true, providerName: true },
+                  })
+                : Promise.resolve([]),
+            customerIds.length
+                ? this.prisma.identity.findMany({
+                      where: { id: { in: customerIds } },
+                      select: {
+                          id: true,
+                          verifications: {
+                              orderBy: { createdAt: "desc" },
+                              take: 1,
+                              select: {
+                                  documents: {
+                                      orderBy: { createdAt: "desc" },
+                                      take: 1,
+                                      select: { fullName: true },
+                                  },
+                              },
+                          },
+                      },
+                  })
+                : Promise.resolve([]),
+        ]);
 
-        return Object.fromEntries(
-            identities.map((identity) => [
-                identity.id,
-                identity.providers[0]?.providerName ||
-                    identity.verifications[0]?.documents[0]?.fullName ||
-                    "Người dùng",
-            ]),
-        );
+        const names: Record<string, string> = {};
+        for (const provider of providers) {
+            names[provider.identityId] = provider.providerName || "Người dùng";
+        }
+        for (const identity of identities) {
+            names[identity.id] =
+                identity.verifications[0]?.documents[0]?.fullName ||
+                "Người dùng";
+        }
+        return names;
     }
 
     async getProvidersInPopularByIds(providerIds: string[]) {

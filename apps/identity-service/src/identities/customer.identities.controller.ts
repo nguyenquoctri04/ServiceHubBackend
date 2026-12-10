@@ -33,9 +33,15 @@ export class CustomerIdentitiesController {
 
     @MessagePattern({ cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES })
     async getConversationMemberNames(
-        @Payload() payload: { identityIds: string[] },
+        @Payload() payload: {
+            identityIds: string[];
+            providerIdentityIds?: string[];
+        },
     ) {
-        return this.service.getConversationMemberNames(payload.identityIds);
+        return this.service.getConversationMemberNames(
+            payload.identityIds,
+            payload.providerIdentityIds ?? [],
+        );
     }
 
     @MessagePattern({ cmd: CustomerPatterns.GET_CUSTOMER_INFORMATION })

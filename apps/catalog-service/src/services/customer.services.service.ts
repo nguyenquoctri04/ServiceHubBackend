@@ -1048,6 +1048,13 @@ export class CustomerServicesService {
             where: { id: serviceId, status: "ACTIVE" },
             include: {
                 category: true,
+                billingRule: {
+                    select: {
+                        billingFrequency: true,
+                        billingIntervalValue: true,
+                        billingIntervalUnit: true,
+                    },
+                },
                 images: { orderBy: { displayOrder: "asc" } },
                 prices: {
                     where: {
@@ -1120,6 +1127,11 @@ export class CustomerServicesService {
             images: service.images.map((img) => img.imageUrl),
             distanceKm: null,
             category: { id: service.category.id, name: service.category.name },
+            billingRule: {
+                billingFrequency: service.billingRule.billingFrequency,
+                billingIntervalValue: service.billingRule.billingIntervalValue,
+                billingIntervalUnit: service.billingRule.billingIntervalUnit,
+            },
             provider,
             prices: service.prices.map((p) => ({
                 id: p.id,

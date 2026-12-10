@@ -38,19 +38,33 @@ export class ConversationsService {
     private async addDisplayNames(conversations: any[], currentUserId: string) {
         if (!conversations.length) return conversations;
 
+        const allMembers = conversations.flatMap(
+            (conversation) => conversation.members ?? [],
+        );
         const identityIds = [
             ...new Set(
-                conversations.flatMap((conversation) =>
-                    (conversation.members ?? []).map(
-                        (member: { userId: string }) => member.userId,
-                    ),
-                ),
+                allMembers
+                    .filter(
+                        (member: { role: string }) =>
+                            member.role !== "ADMIN",
+                    )
+                    .map((member: { userId: string }) => member.userId),
+            ),
+        ];
+        const providerIdentityIds = [
+            ...new Set(
+                allMembers
+                    .filter(
+                        (member: { role: string }) =>
+                            member.role === "PROVIDER",
+                    )
+                    .map((member: { userId: string }) => member.userId),
             ),
         ];
         const names = await this.secureRpc.send<Record<string, string>>(
             this.identityClient,
             { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES },
-            { identityIds },
+            { identityIds, providerIdentityIds },
         );
 
         return conversations.map((conversation) => {
@@ -58,8 +72,9 @@ export class ConversationsService {
                 (member: { userId: string; role: string }) => ({
                     ...member,
                     displayName:
-                        names?.[member.userId] ||
-                        `Người dùng ${member.userId.slice(0, 8)}`,
+                        member.role === "ADMIN"
+                            ? "Quản trị viên"
+                            : names?.[member.userId] || "Người dùng",
                 }),
             );
             const others = members.filter(

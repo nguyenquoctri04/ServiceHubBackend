@@ -1,4 +1,4 @@
-import { IsBoolean, IsInt, IsString, Min } from "class-validator";
+import { IsBoolean, IsDateString, IsInt, IsString, Matches, Min } from "class-validator";
 
 export class CreateServiceBookingDto {
     @IsString()
@@ -13,4 +13,12 @@ export class CreateServiceBookingDto {
 
     @IsBoolean()
     requireSignature: boolean;
+
+    @IsDateString({ strict: true })
+    @Matches(/^\d{4}-\d{2}-\d{2}$/)
+    startDate: string;
+
+    @IsDateString({ strict: true })
+    @Matches(/^\d{4}-\d{2}-\d{2}$/)
+    endDate: string;
 }

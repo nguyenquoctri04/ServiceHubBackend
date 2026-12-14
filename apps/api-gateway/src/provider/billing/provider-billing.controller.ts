@@ -28,9 +28,10 @@ import { ProviderBillingPatterns } from '@app/common/constants/provider.billing.
 import { CurrentUserPayload } from '../provider.controller';
 import { AuditEmitterService } from '../../shared/audit-emitter.service';
 import { RevenueLedgerQueryDto } from '../dto/revenue-ledger-query.dto';
+import { ProviderActiveGuard } from '../provider-active.guard';
 
 @Controller('api/provider/billing')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, RolesGuard, ProviderActiveGuard)
 @Roles('PROVIDER')
 export class ProviderBillingController {
   constructor(

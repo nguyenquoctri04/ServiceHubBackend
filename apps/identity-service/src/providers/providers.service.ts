@@ -388,6 +388,7 @@ export class ProvidersService {
       },
       select: {
         id: true,
+        status: true,
       },
     });
   }

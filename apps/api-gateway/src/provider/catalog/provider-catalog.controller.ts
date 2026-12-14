@@ -38,9 +38,10 @@ import { CurrentUserPayload } from '../provider.controller';
 import { AuditEmitterService } from '../../shared/audit-emitter.service';
 import { CreateServiceReportDto } from '../../customer/catalog/services/dto/create-service-report.dto';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
+import { ProviderActiveGuard } from '../provider-active.guard';
 
 @Controller('api/provider/catalog')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, RolesGuard, ProviderActiveGuard)
 @Roles('PROVIDER')
 export class ProviderCatalogController {
   constructor(

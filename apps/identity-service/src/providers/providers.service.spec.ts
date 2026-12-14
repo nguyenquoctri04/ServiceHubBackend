@@ -148,12 +148,12 @@ describe('ProvidersService', () => {
 
   describe('getProviderByIdForIdentity', () => {
     it('should return provider if found', async () => {
-      prisma.provider.findFirst.mockResolvedValue({ id: 'prov-1' });
+      prisma.provider.findFirst.mockResolvedValue({ id: 'prov-1', status: 'ACTIVE' });
       const result = await service.getProviderByIdForIdentity('ident-1', 'prov-1');
-      expect(result).toEqual({ id: 'prov-1' });
+      expect(result).toEqual({ id: 'prov-1', status: 'ACTIVE' });
       expect(prisma.provider.findFirst).toHaveBeenCalledWith({
         where: { id: 'prov-1', identityId: 'ident-1' },
-        select: { id: true },
+        select: { id: true, status: true },
       });
     });
   });

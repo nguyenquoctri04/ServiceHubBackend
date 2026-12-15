@@ -3,7 +3,6 @@ import { IsEmail, IsNotEmpty, IsString, MinLength, IsEnum, IsOptional } from 'cl
 export enum Role {
   CUSTOMER = 'CUSTOMER',
   PROVIDER = 'PROVIDER',
-  ADMIN = 'ADMIN'
 }
 
 export class RegisterDto {

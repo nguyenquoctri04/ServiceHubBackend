@@ -38,6 +38,15 @@ export class CustomerIdentitiesService {
         });
     }
 
+    private assertActiveCustomerIdentity(
+        identity: { status: string; role?: { name: string } | null } | null,
+    ): asserts identity is NonNullable<typeof identity> {
+        const roleName = identity?.role?.name;
+        if (!identity || !roleName || !["CUSTOMER", "PROVIDER"].includes(roleName) || identity.status !== "ACTIVE") {
+            throw new RpcException({ statusCode: 404, message: "Không tìm thấy tài khoản khách hàng đang hoạt động." });
+        }
+    }
+
     async updateCustomerBankAccount(payload: {
         customerId: string;
         bankId: number;
@@ -59,9 +68,7 @@ export class CustomerIdentitiesService {
             }),
         ]);
 
-        if (!identity || identity.role.name !== "CUSTOMER" || identity.status !== "ACTIVE") {
-            throw new RpcException({ statusCode: 404, message: "Không tìm thấy tài khoản khách hàng đang hoạt động." });
-        }
+        this.assertActiveCustomerIdentity(identity);
         if (!bank) {
             throw new RpcException({ statusCode: 400, message: "Ngân hàng không hợp lệ." });
         }
@@ -127,12 +134,7 @@ export class CustomerIdentitiesService {
             }),
         ]);
 
-        if (!identity || identity.role.name !== "CUSTOMER" || identity.status !== "ACTIVE") {
-            throw new RpcException({
-                statusCode: 404,
-                message: "Không tìm thấy tài khoản khách hàng đang hoạt động.",
-            });
-        }
+        this.assertActiveCustomerIdentity(identity);
         if (!bank || !/^\d{6}$/.test(bank.bin)) {
             throw new RpcException({ statusCode: 400, message: "Ngân hàng không hợp lệ." });
         }
@@ -186,12 +188,7 @@ export class CustomerIdentitiesService {
             }),
         ]);
 
-        if (!identity || identity.role.name !== "CUSTOMER" || identity.status !== "ACTIVE") {
-            throw new RpcException({
-                statusCode: 404,
-                message: "Không tìm thấy tài khoản khách hàng đang hoạt động.",
-            });
-        }
+        this.assertActiveCustomerIdentity(identity);
         if (!bank || !/^\d{6}$/.test(bank.bin)) {
             throw new RpcException({ statusCode: 400, message: "Ngân hàng không hợp lệ." });
         }
@@ -396,9 +393,7 @@ export class CustomerIdentitiesService {
                 role: { select: { name: true } },
             },
         });
-        if (!identity || identity.role.name !== "CUSTOMER" || identity.status !== "ACTIVE") {
-            throw new RpcException({ statusCode: 404, message: "Không tìm thấy tài khoản khách hàng đang hoạt động." });
-        }
+        this.assertActiveCustomerIdentity(identity);
 
         let bin = identity.bin;
         if (!bin && identity.nameBank) {

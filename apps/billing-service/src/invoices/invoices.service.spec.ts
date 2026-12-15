@@ -184,6 +184,11 @@ describe('InvoicesService', () => {
           { type: 'PAYOUT', status: 'SUCCEEDED', _sum: { amount: 100000000 } },
         ]),
       },
+      settlementAdjustment: {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { providerRecoveryAmount: null, providerRecoveredAmount: null },
+        }),
+      },
     };
     const { service } = makeService(prisma);
 
@@ -232,6 +237,11 @@ describe('InvoicesService', () => {
         groupBy: jest.fn().mockResolvedValue([
           { type: 'INCOME', status: 'SUCCEEDED', _sum: { amount: 45000000 } },
         ]),
+      },
+      settlementAdjustment: {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { providerRecoveryAmount: null, providerRecoveredAmount: null },
+        }),
       },
     };
     const { service } = makeService(prisma);
@@ -336,6 +346,31 @@ describe('InvoicesService', () => {
         eventType: 'billing.fine_invoice_created.v1',
       }));
       expect(inboxService.markProcessed).toHaveBeenCalledWith(expect.anything(), 'billing-violation-fine-consumer', 'evt-fine-1');
+    });
+
+    it('rejects a provider fine event instead of creating an invoice for the customer', async () => {
+      const { service, inboxService, tx } = makeService();
+      const envelope: any = {
+        id: 'evt-provider-fine-1',
+        eventType: 'violation.fine_imposed.v1',
+        source: 'contract-service',
+        orderingKey: 'contract-1',
+        payload: {
+          violationCaseId: 'viol-case-provider',
+          contractId: 'contract-1',
+          providerId: 'provider-1',
+          customerId: 'customer-1',
+          liablePartyType: 'PROVIDER',
+          liablePartyId: 'provider-1',
+          fineAmount: 500000,
+        },
+      };
+
+      await expect(service.handleViolationFineImposedEvent(envelope)).rejects.toThrow(
+        'Billing hiện chỉ hỗ trợ hóa đơn phạt khách hàng',
+      );
+      expect(tx.invoice.create).not.toHaveBeenCalled();
+      expect(inboxService.markFailed).toHaveBeenCalledWith(expect.anything(), 'billing-violation-fine-consumer', 'evt-provider-fine-1');
     });
   });
 

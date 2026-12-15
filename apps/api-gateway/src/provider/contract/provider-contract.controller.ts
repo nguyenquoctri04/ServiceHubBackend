@@ -35,9 +35,10 @@ import { ProviderCacheService } from '../provider-cache.service';
 import { ProviderContractBffService } from './provider-contract-bff.service';
 import { CurrentUserPayload } from '../provider.controller';
 import { AuditEmitterService } from '../../shared/audit-emitter.service';
+import { ProviderActiveGuard } from '../provider-active.guard';
 
 @Controller('api/provider')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, RolesGuard, ProviderActiveGuard)
 @Roles('PROVIDER')
 export class ProviderContractController {
   constructor(

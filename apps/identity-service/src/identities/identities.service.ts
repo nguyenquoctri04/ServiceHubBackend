@@ -8,7 +8,7 @@ import {
 import { ClientProxy } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
-import { IdentityStatus } from '@prisma/client-identity';
+import { IdentityStatus, ProviderStatus } from '@prisma/client-identity';
 import { NotificationPatterns, NotificationTargetTypeValue, SecureRpcService } from '@app/common';
 
 @Injectable()
@@ -253,6 +253,7 @@ export class IdentitiesService {
     role?: string;
     status?: string;
     isEkycVerified?: string;
+    providerStatus?: ProviderStatus;
     search?: string;
     page?: number;
     limit?: number;
@@ -278,6 +279,9 @@ export class IdentitiesService {
     }
     if (payload?.search) {
       where.email = { contains: payload.search, mode: 'insensitive' };
+    }
+    if (payload?.providerStatus) {
+      where.providers = { some: { status: payload.providerStatus } };
     }
 
     const [total, identities] = await Promise.all([
@@ -309,11 +313,14 @@ export class IdentitiesService {
             },
           },
           providers: {
+            ...(payload?.providerStatus ? { where: { status: payload.providerStatus } } : {}),
             select: {
               id: true,
               providerName: true,
               status: true,
               businessType: true,
+              providerType: true,
+              createdAt: true,
             },
           },
         },

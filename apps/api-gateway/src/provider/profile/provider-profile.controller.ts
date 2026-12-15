@@ -41,6 +41,7 @@ export class ProviderProfileController {
   }
 
   @Get('profile/banks')
+  @Roles('CUSTOMER', 'PROVIDER')
   async getBanks() {
     return this.proxy.send(
       this.identityClient,
@@ -50,11 +51,14 @@ export class ProviderProfileController {
   }
 
   @Post('profile/bank-account/lookup')
+  @Roles('CUSTOMER', 'PROVIDER')
   async lookupBankAccount(
     @CurrentUser() user: CurrentUserPayload,
     @Body() dto: LookupCustomerBankAccountDto,
   ) {
-    const providerId = await this.providerCache.resolveActiveProvider(user);
+    const providerId = user.providerId
+      ? await this.providerCache.resolveActiveProvider(user)
+      : undefined;
     const result = await this.proxy.send<{ accountName: string }>(
       this.identityClient,
       { cmd: ProviderIdentityPatterns.LOOKUP_BANK_ACCOUNT },
@@ -149,6 +153,7 @@ export class ProviderProfileController {
   }
 
   @Post('register')
+  @Roles('CUSTOMER', 'PROVIDER')
   async registerProvider(
     @CurrentUser() user: CurrentUserPayload,
     @Body() dto: CreateProviderDto,

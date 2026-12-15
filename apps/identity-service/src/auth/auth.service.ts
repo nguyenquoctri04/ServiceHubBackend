@@ -34,8 +34,14 @@ export class AuthService {
             });
         }
 
-        // 2. Find or Create Role (ensure CUSTOMER / PROVIDER roles exist)
+        // 2. Find or Create Role (ensure CUSTOMER / PROVIDER roles exist; never allow ADMIN self-registration)
         const targetRoleName = dto.role || "CUSTOMER";
+        if (!["CUSTOMER", "PROVIDER"].includes(targetRoleName)) {
+            throw new RpcException({
+                message: "Only CUSTOMER or PROVIDER roles are allowed during registration",
+                statusCode: 400,
+            });
+        }
         let role = await this.prisma.role.findUnique({
             where: { name: targetRoleName },
         });
@@ -198,10 +204,20 @@ export class AuthService {
     async switchProfile(userId: string, providerId: string) {
         const provider = await this.prisma.provider.findFirst({
             where: { id: providerId, identityId: userId },
+            include: { identity: { select: { roleId: true, role: { select: { name: true } } } } },
         });
 
         if (!provider) {
             return { success: false };
+        }
+
+        if (provider.identity.role.name !== 'PROVIDER') {
+            const providerRole = await this.prisma.role.findUnique({ where: { name: 'PROVIDER' }, select: { id: true } });
+            if (!providerRole) return { success: false };
+            await this.prisma.identity.update({
+                where: { id: userId },
+                data: { roleId: providerRole.id, updatedAt: new Date() },
+            });
         }
 
         return { success: true };

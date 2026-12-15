@@ -93,4 +93,38 @@ describe('ProviderCacheService', () => {
 
     expect(proxy.send).not.toHaveBeenCalled();
   });
+
+  describe('assertProviderApproved', () => {
+    it('passes when the selected provider belongs to caller and is ACTIVE', async () => {
+      proxy.send.mockResolvedValue({ id: 'provider-1', status: 'ACTIVE' });
+
+      await expect(
+        service.assertProviderApproved({ id: 'identity-1', providerId: 'provider-1' }),
+      ).resolves.toBeUndefined();
+    });
+
+    it('throws ForbiddenException when provider status is PENDING or DISABLE', async () => {
+      proxy.send.mockResolvedValue({ id: 'provider-1', status: 'PENDING' });
+      await expect(
+        service.assertProviderApproved({ id: 'identity-1', providerId: 'provider-1' }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      proxy.send.mockResolvedValue({ id: 'provider-1', status: 'DISABLE' });
+      await expect(
+        service.assertProviderApproved({ id: 'identity-1', providerId: 'provider-1' }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('throws ForbiddenException when providerId is missing or unowned', async () => {
+      await expect(service.assertProviderApproved({ id: 'identity-1' })).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(proxy.send).not.toHaveBeenCalled();
+
+      proxy.send.mockResolvedValue(null);
+      await expect(
+        service.assertProviderApproved({ id: 'identity-1', providerId: 'provider-other' }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+  });
 });

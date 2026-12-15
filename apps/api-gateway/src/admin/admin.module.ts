@@ -10,6 +10,18 @@ import { AdminContractsModule } from './contracts/admin-contracts.module';
 import { AdminServiceReportsModule } from './service-reports/admin-service-reports.module';
 
 @Module({
-  imports: [AdminAuditModule, AdminBillingModule, AdminViolationsModule, AdminProvidersModule, AdminUsersModule, AdminDashboardModule, AdminContractsModule, AdminViolationAppealsModule, AdminServiceReportsModule],
+  // Register the static /appeals route before the dynamic /:id route so
+  // GET /api/admin/violations/appeals is not consumed as violation id="appeals".
+  imports: [
+    AdminAuditModule,
+    AdminBillingModule,
+    AdminViolationAppealsModule,
+    AdminViolationsModule,
+    AdminProvidersModule,
+    AdminUsersModule,
+    AdminDashboardModule,
+    AdminContractsModule,
+    AdminServiceReportsModule,
+  ],
 })
-export class AdminModule { }
+export class AdminModule {}

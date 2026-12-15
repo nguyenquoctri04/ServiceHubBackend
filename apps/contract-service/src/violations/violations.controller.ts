@@ -93,9 +93,12 @@ export class ViolationsController {
   async adminHandleViolationAction(
     @Payload() data: {
       violationCaseId: string;
-      action: 'FINE' | 'RESTRICT' | 'DISMISS';
+      action: 'FINE' | 'REFUND' | 'RESTRICT' | 'DISMISS';
       reason: string;
       amount?: number;
+      invoiceId?: string;
+      refundMode?: 'PERCENTAGE' | 'AMOUNT';
+      ratePercent?: number;
       restrictionScope?: 'PLATFORM' | 'PROVIDER' | 'SERVICE';
       restrictionDays?: number;
       liablePartyType?: 'CUSTOMER' | 'PROVIDER';

@@ -58,6 +58,7 @@ export class IdentitiesController {
       role?: string;
       status?: string;
       isEkycVerified?: string;
+      providerStatus?: 'PENDING' | 'ACTIVE' | 'SUSPENDED' | 'DISABLE';
       search?: string;
       page?: number;
       limit?: number;

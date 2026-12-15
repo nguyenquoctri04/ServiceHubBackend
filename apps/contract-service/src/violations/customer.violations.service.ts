@@ -424,7 +424,12 @@ export class CustomerViolationsService {
             this.secureRpc.send<Record<string, string>>(
                 this.identityClient,
                 { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES },
-                { identityIds: ids },
+                {
+                    identityIds: ids,
+                    providerIdentityIds: providerProfiles
+                        .map((provider) => provider?.identityId)
+                        .filter((id): id is string => Boolean(id)),
+                },
             ),
             this.secureRpc.send<Array<{ id: string; email: string }>>(
                 this.identityClient,
@@ -961,7 +966,14 @@ export class CustomerViolationsService {
         const reporterUserId = appeal.violationCase.reportedBy;
         const reportedUserId = appeal.appellantId;
         const [names] = await Promise.all([
-            this.secureRpc.send<Record<string, string>>(this.identityClient, { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES }, { identityIds: [reporterUserId, reportedUserId] }),
+            this.secureRpc.send<Record<string, string>>(
+                this.identityClient,
+                { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES },
+                {
+                    identityIds: [reporterUserId, reportedUserId],
+                    providerIdentityIds: [provider.identityId],
+                },
+            ),
         ]);
         const reporterRole = reporterUserId === provider.identityId ? "PROVIDER" : "CUSTOMER";
         const reportedRole = reportedUserId === provider.identityId ? "PROVIDER" : "CUSTOMER";

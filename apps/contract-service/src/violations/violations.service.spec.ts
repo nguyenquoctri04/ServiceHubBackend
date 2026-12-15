@@ -770,6 +770,7 @@ describe('ViolationsService.adminHandleViolationAction', () => {
         refundAmount: 200000, refundMode: 'AMOUNT',
       }),
     }));
+    expect(outbox.publishLocal.mock.calls[0][1].payload).not.toHaveProperty('ratePercent');
     expect(tx.violationAction.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ actionType: 'REFUND', invoiceId: 'paid-invoice-1', liablePartyType: 'PROVIDER' }),
     }));

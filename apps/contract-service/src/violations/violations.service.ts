@@ -1053,7 +1053,7 @@ export class ViolationsService {
             providerId: violation.contract.providerId,
             customerId: violation.contract.customerId,
             adminId: data.adminUserId,
-            ratePercent: data.ratePercent,
+            ...(data.refundMode === 'PERCENTAGE' ? { ratePercent: data.ratePercent } : {}),
             refundAmount,
             refundMode: data.refundMode,
             reason,

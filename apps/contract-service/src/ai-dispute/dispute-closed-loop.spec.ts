@@ -1,4 +1,6 @@
 import { AppealStatus, ViolationActionType } from '@prisma/client-contract';
+import { CustomerPatterns } from '@app/common/constants/customer.patterns';
+import { ProviderIdentityPatterns } from '@app/common';
 import { CustomerViolationsService } from '../violations/customer.violations.service';
 
 describe('CustomerViolationsService Closed-Loop humanOverride', () => {
@@ -152,5 +154,58 @@ describe('CustomerViolationsService Closed-Loop humanOverride', () => {
     expect(modifiedWrite.data.aiDossier.settlement.humanOverride.finalPenaltyAmount).toBe(300000);
     expect(modifiedWrite.data.aiDossier.settlement.humanOverride.reviewedBy).toBe('admin-2');
     expect(mockPrisma.documentVector.createMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards providerIdentityIds when resolving member names in listAdminViolationAppeals', async () => {
+    const prisma: any = {
+      violationAppeal: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'appeal-1',
+            appellantId: 'cust-1',
+            violationCase: {
+              reportedBy: 'prov-ident-1',
+              contract: { contractNumber: 'HD-1', customerId: 'cust-1', providerId: 'prov-1' },
+            },
+          },
+        ]),
+      },
+    };
+    const secureRpc: any = {
+      send: jest.fn((_client: any, pattern: { cmd: string }) => {
+        if (pattern.cmd === ProviderIdentityPatterns.GET_BY_ID) {
+          return Promise.resolve({ id: 'prov-1', identityId: 'prov-ident-1' });
+        }
+        if (pattern.cmd === CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES) {
+          return Promise.resolve({ 'cust-1': 'Nguyen Van A', 'prov-ident-1': 'Nha Cung Cap X' });
+        }
+        return Promise.resolve([
+          { id: 'cust-1', email: 'cust@example.com' },
+          { id: 'prov-ident-1', email: 'prov@example.com' },
+        ]);
+      }),
+    };
+    const service = new CustomerViolationsService(
+      prisma,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      secureRpc,
+      { publishLocal: jest.fn() } as any,
+    );
+
+    const result = await service.listAdminViolationAppeals();
+
+    expect(secureRpc.send).toHaveBeenCalledWith(
+      expect.anything(),
+      { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES },
+      {
+        identityIds: ['prov-ident-1', 'cust-1'],
+        providerIdentityIds: ['prov-ident-1'],
+      },
+    );
+    expect(result[0].reporterName).toBe('Nha Cung Cap X');
+    expect(result[0].appellantName).toBe('Nguyen Van A');
   });
 });

@@ -184,6 +184,11 @@ describe('InvoicesService', () => {
           { type: 'PAYOUT', status: 'SUCCEEDED', _sum: { amount: 100000000 } },
         ]),
       },
+      settlementAdjustment: {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { providerRecoveryAmount: null, providerRecoveredAmount: null },
+        }),
+      },
     };
     const { service } = makeService(prisma);
 
@@ -232,6 +237,11 @@ describe('InvoicesService', () => {
         groupBy: jest.fn().mockResolvedValue([
           { type: 'INCOME', status: 'SUCCEEDED', _sum: { amount: 45000000 } },
         ]),
+      },
+      settlementAdjustment: {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { providerRecoveryAmount: null, providerRecoveredAmount: null },
+        }),
       },
     };
     const { service } = makeService(prisma);

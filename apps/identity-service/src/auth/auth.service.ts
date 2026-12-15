@@ -34,8 +34,14 @@ export class AuthService {
             });
         }
 
-        // 2. Find or Create Role (ensure CUSTOMER / PROVIDER roles exist)
+        // 2. Find or Create Role (ensure CUSTOMER / PROVIDER roles exist; never allow ADMIN self-registration)
         const targetRoleName = dto.role || "CUSTOMER";
+        if (!["CUSTOMER", "PROVIDER"].includes(targetRoleName)) {
+            throw new RpcException({
+                message: "Only CUSTOMER or PROVIDER roles are allowed during registration",
+                statusCode: 400,
+            });
+        }
         let role = await this.prisma.role.findUnique({
             where: { name: targetRoleName },
         });

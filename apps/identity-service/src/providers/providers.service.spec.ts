@@ -19,6 +19,8 @@ const mockPrismaService = {
   identity: {
     findUnique: jest.fn(),
     update: jest.fn(),
+    count: jest.fn(),
+    findMany: jest.fn(),
   },
   role: { findUnique: jest.fn() },
   bank: { findUnique: jest.fn() },
@@ -31,7 +33,6 @@ const mockPrismaService = {
 const mockConfigService = {
   get: jest.fn().mockReturnValue('5'),
 };
-const mockRedisService = { set: jest.fn() };
 
 const mockRedisService = {
   get: jest.fn().mockResolvedValue(null),
@@ -270,6 +271,22 @@ describe('ProvidersService', () => {
         select: expect.any(Object),
       });
       expect(result).toEqual({ ...provider, accountName: 'TEST USER' });
+    });
+  });
+
+  describe('lookupCustomers', () => {
+    it('includes both CUSTOMER and PROVIDER roles so providers can also be looked up as customers', async () => {
+      prisma.identity.count.mockResolvedValue(0);
+      prisma.identity.findMany.mockResolvedValue([]);
+
+      await service.lookupCustomers('user@example.com', 1, 10);
+
+      expect(prisma.identity.count).toHaveBeenCalledWith({
+        where: expect.objectContaining({
+          status: 'ACTIVE',
+          role: { name: { in: ['CUSTOMER', 'PROVIDER'] } },
+        }),
+      });
     });
   });
 });

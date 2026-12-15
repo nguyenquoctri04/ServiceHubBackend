@@ -30,7 +30,8 @@ export class RolesGuard implements CanActivate {
       throw new ForbiddenException('Access denied. No authenticated user or role found.');
     }
     
-    const hasRole = requiredRoles.includes(user.role);
+    const effectiveRoles = user.role === 'PROVIDER' ? ['PROVIDER', 'CUSTOMER'] : [user.role];
+    const hasRole = requiredRoles.some((role) => effectiveRoles.includes(role));
     if (!hasRole) {
       throw new ForbiddenException(`Access denied. Requires one of roles: ${requiredRoles.join(', ')}`);
     }

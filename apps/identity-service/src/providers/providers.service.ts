@@ -593,7 +593,7 @@ export class ProvidersService {
 
     const where: any = {
       status: 'ACTIVE',
-      role: { name: 'CUSTOMER' },
+      role: { name: { in: ['CUSTOMER', 'PROVIDER'] } },
       ...(q
         ? {
             OR: [

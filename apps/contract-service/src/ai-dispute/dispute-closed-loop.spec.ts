@@ -2,6 +2,43 @@ import { AppealStatus, ViolationActionType } from '@prisma/client-contract';
 import { CustomerViolationsService } from '../violations/customer.violations.service';
 
 describe('CustomerViolationsService Closed-Loop humanOverride', () => {
+  it('blocks provider fines in the dispute resolution API before writing an action', async () => {
+    const prisma: any = {
+      violationCase: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'case-provider-fine',
+          contractId: 'contract-1',
+          providerId: 'provider-1',
+          status: 'REPORTED',
+          description: 'Provider violation',
+          violationRule: { id: 'rule-1', name: 'OTHER', targetType: 'PROVIDER' },
+          contract: { id: 'contract-1', contractNumber: 'HD-1', customerId: 'customer-1', providerId: 'provider-1', status: 'ACTIVE', roomId: null, revision: 1 },
+          appeals: [{ id: 'appeal-1', status: AppealStatus.APPROVED, finding: null, resolutionNote: null }],
+        }),
+      },
+      $transaction: jest.fn(),
+    };
+    const service = new CustomerViolationsService(
+      prisma,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { send: jest.fn() } as any,
+      { publishLocal: jest.fn() } as any,
+    );
+
+    await expect(service.resolveAdminDispute({
+      violationCaseId: 'case-provider-fine',
+      adminId: 'admin-1',
+      actionType: ViolationActionType.FINE,
+      amount: 500000,
+      reason: 'Provider chịu trách nhiệm',
+    })).rejects.toThrow('Billing hiện chỉ hỗ trợ hóa đơn phạt khách hàng');
+
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it('marks AI Dossier as HUMAN_ACCEPTED when Admin submits matching action & amount, and HUMAN_MODIFIED when changed', async () => {
     const updatedCalls: any[] = [];
     const mockPrisma: any = {

@@ -424,12 +424,7 @@ export class CustomerViolationsService {
             this.secureRpc.send<Record<string, string>>(
                 this.identityClient,
                 { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES },
-                {
-                    identityIds: ids,
-                    providerIdentityIds: providerProfiles
-                        .map((provider) => provider?.identityId)
-                        .filter((id): id is string => Boolean(id)),
-                },
+                { identityIds: ids },
             ),
             this.secureRpc.send<Array<{ id: string; email: string }>>(
                 this.identityClient,
@@ -589,6 +584,17 @@ export class CustomerViolationsService {
             const resolvedLiableParty = resolvedFinding === "NO_VIOLATION"
                 ? null
                 : (data.liablePartyType ?? (ruleTarget === "CUSTOMER" || ruleTarget === "PROVIDER" ? ruleTarget : null));
+            if (actionType === ViolationActionType.FINE && resolvedLiableParty !== "CUSTOMER") {
+                throw new RpcException({
+                    statusCode: 409,
+                    message: resolvedLiableParty === "PROVIDER"
+                        ? "Billing hiện chỉ hỗ trợ hóa đơn phạt khách hàng. Không thể lập hóa đơn phạt provider để tránh thu nhầm khách hàng."
+                        : "Chưa xác định được bên chịu phạt. Hãy kết luận rõ đối tượng vi phạm trước khi lập hóa đơn.",
+                });
+            }
+            if (actionType !== ViolationActionType.NO_ACTION && resolvedFinding === "NO_VIOLATION") {
+                throw new RpcException({ statusCode: 400, message: "Không thể áp dụng chế tài khi kết luận không có vi phạm." });
+            }
 
             const result = await this.prisma.$transaction(async (tx) => {
                 const latest = await tx.violationCase.findUnique({
@@ -662,6 +668,8 @@ export class CustomerViolationsService {
                             contractId: item.contractId,
                             providerId: item.providerId,
                             customerId: item.contract.customerId,
+                            liablePartyType: resolvedLiableParty,
+                            liablePartyId: item.contract.customerId,
                             fineAmount: Number(data.amount),
                             reason,
                         },
@@ -953,10 +961,7 @@ export class CustomerViolationsService {
         const reporterUserId = appeal.violationCase.reportedBy;
         const reportedUserId = appeal.appellantId;
         const [names] = await Promise.all([
-            this.secureRpc.send<Record<string, string>>(this.identityClient, { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES }, {
-                identityIds: [reporterUserId, reportedUserId],
-                providerIdentityIds: [provider.identityId],
-            }),
+            this.secureRpc.send<Record<string, string>>(this.identityClient, { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES }, { identityIds: [reporterUserId, reportedUserId] }),
         ]);
         const reporterRole = reporterUserId === provider.identityId ? "PROVIDER" : "CUSTOMER";
         const reportedRole = reportedUserId === provider.identityId ? "PROVIDER" : "CUSTOMER";
@@ -968,8 +973,8 @@ export class CustomerViolationsService {
             reportedUserId,
             reporterRole,
             reportedRole,
-            reporterName: names?.[reporterUserId] ?? "Người dùng",
-            reportedName: names?.[reportedUserId] ?? "Người dùng",
+            reporterName: names?.[reporterUserId] ?? "Người báo cáo",
+            reportedName: names?.[reportedUserId] ?? "Người bị báo cáo",
         });
     }
 

@@ -17,6 +17,11 @@ export class QueryAdminUsersDto {
   @IsString()
   isEkycVerified?: string;
 
+  /** Filter theo trạng thái hồ sơ Provider, ví dụ PENDING hoặc ACTIVE. */
+  @IsOptional()
+  @IsIn(['PENDING', 'ACTIVE', 'SUSPENDED', 'DISABLE'])
+  providerStatus?: 'PENDING' | 'ACTIVE' | 'SUSPENDED' | 'DISABLE';
+
   /** Search theo email (partial match) */
   @IsOptional()
   @IsString()

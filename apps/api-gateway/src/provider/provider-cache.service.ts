@@ -38,6 +38,26 @@ export class ProviderCacheService {
     return providerId;
   }
 
+  /** Chỉ cho phép thao tác nghiệp vụ ghi khi hồ sơ Provider đã được Admin duyệt. */
+  async assertProviderApproved(user: ActiveProviderUser): Promise<void> {
+    if (!user.providerId) {
+      throw new ForbiddenException('Chưa chọn không gian làm việc nhà cung cấp.');
+    }
+    const provider = await this.proxy.send(
+      this.identityClient,
+      { cmd: ProviderIdentityPatterns.GET_BY_ID_FOR_IDENTITY },
+      { identityId: user.id, providerId: user.providerId },
+      undefined,
+      IDENTITY_RPC_TIMEOUT_MS,
+    );
+    if (provider?.id !== user.providerId) {
+      throw new ForbiddenException('Không có quyền truy cập không gian làm việc nhà cung cấp này.');
+    }
+    if (provider.status !== 'ACTIVE') {
+      throw new ForbiddenException('Hồ sơ nhà cung cấp đang chờ Admin duyệt hoặc chưa được kích hoạt.');
+    }
+  }
+
   async resolveActiveProviderContext(
     user: ActiveProviderUser,
   ): Promise<{ providerId: string; providerType?: ProviderWorkspaceType }> {

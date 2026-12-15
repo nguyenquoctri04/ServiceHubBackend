@@ -47,7 +47,7 @@ export class ProvidersController {
   async lookupBankAccount(
     @Payload() payload: {
       identityId: string;
-      providerId: string;
+      providerId?: string;
       bankId: number;
       numberCard: string;
     },

@@ -141,6 +141,8 @@ export class CustomerInvoicesService {
                       ).toISOString()
                     : null;
             })(),
+            contractStartDate:
+                contractsById.get(invoice.contractId)?.contract?.startDate ?? null,
             total: Number(invoice.total),
             billingPeriod: invoice.billingPeriodId
                 ? billingPeriodsById.get(invoice.billingPeriodId)

@@ -129,10 +129,10 @@ export class ContractActivationWorker {
   }
 
   @Cron('0 0 0 * * *', {
-    name: 'cancel-expired-draft-contracts',
+    name: 'cancel-pending-contracts-past-start-date',
     timeZone: 'Asia/Ho_Chi_Minh',
   })
-  async cancelDraftContractsPastStartDate(): Promise<void> {
+  async cancelPendingContractsPastStartDate(): Promise<void> {
     const today = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Ho_Chi_Minh',
       year: 'numeric',
@@ -146,7 +146,13 @@ export class ContractActivationWorker {
     try {
       const result = await this.prisma.contract.updateMany({
         where: {
-          status: ContractStatus.DRAFT,
+          status: {
+            in: [
+              ContractStatus.DRAFT,
+              ContractStatus.PENDING_SIGNATURE,
+              ContractStatus.PENDING_PAYMENT,
+            ],
+          },
           startDate: { lt: todayStart },
         },
         data: {
@@ -158,7 +164,7 @@ export class ContractActivationWorker {
 
       if (result.count > 0) {
         this.logger.log(
-          `Cancelled ${result.count} draft contract(s) with startDate before ${today}.`,
+          `Cancelled ${result.count} pending contract(s) with startDate before ${today}.`,
         );
       }
     } catch (error) {

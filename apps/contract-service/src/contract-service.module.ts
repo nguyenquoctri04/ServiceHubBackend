@@ -10,7 +10,7 @@ import { CommonModule, ReliabilityModule } from "@app/common";
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true, envFilePath: "../../.env" }),
+    ConfigModule.forRoot({ isGlobal: true, envFilePath: ".env" }),
     ScheduleModule.forRoot(),
     CommonModule.forRoot({
       serviceName: "CONTRACT_SERVICE_NAME",

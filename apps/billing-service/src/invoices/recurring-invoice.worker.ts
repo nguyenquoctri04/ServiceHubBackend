@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from "@nestjs/common";
 import { Cron } from "@nestjs/schedule";
 import { ClientProxy } from "@nestjs/microservices";
+import { randomInt } from "crypto";
 import { Prisma, RecurringInvoiceRunStatus, RecurringInvoiceRunTrigger } from "@prisma/client-billing";
 import { RedisService, SecureRpcService, releaseRedisLock, tryAcquireRedisLock } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
@@ -150,40 +151,60 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                     }
                     const total = items.reduce((sum, item) => sum + item.amount, 0);
                     const periodStart = new Date(candidate.billingPeriod.periodStart);
-                    const invoiceNumber = `INV-REC-${candidate.contractId.replace(/-/g, "").slice(0, 10).toUpperCase()}-${periodStart.toISOString().slice(0, 10).replace(/-/g, "")}`;
                     const now = new Date();
 
-                    const wasCreated = await this.prisma.$transaction(async (tx) => {
-                        const duplicate = await tx.invoice.findFirst({
-                            where: { billingPeriodId: candidate.billingPeriod.id },
-                            select: { id: true },
-                        });
-                        if (duplicate) return false;
-                        await tx.invoice.create({
-                            data: {
-                                invoiceNumber,
-                                customerId: candidate.customerId,
-                                contractId: candidate.contractId,
-                                billingPeriodId: candidate.billingPeriod.id,
-                                providerId: candidate.providerId,
-                                total,
-                                status: "UNPAID",
-                                purpose: "SERVICE",
-                                revision: 1,
-                                createdAt: now,
-                                updatedAt: now,
-                                items: { create: items.map((item) => ({
-                                    servicePriceId: item.servicePriceId,
-                                    quantity: item.quantity,
-                                    unit: item.unit,
-                                    unitPrice: item.unitPrice,
-                                    amount: item.amount,
-                                    createdAt: now,
-                                })) },
-                            },
-                        });
-                        return true;
-                    });
+                    const month = `${periodStart.getFullYear()}${String(periodStart.getMonth() + 1).padStart(2, "0")}`;
+                    let wasCreated = false;
+                    for (let attempt = 0; attempt < 5; attempt += 1) {
+                        const invoiceNumber = `HDDV-${month}-${String(randomInt(1, 100000)).padStart(5, "0")}`;
+                        try {
+                            wasCreated = await this.prisma.$transaction(async (tx) => {
+                                const duplicate = await tx.invoice.findFirst({
+                                    where: { billingPeriodId: candidate.billingPeriod.id },
+                                    select: { id: true },
+                                });
+                                if (duplicate) return false;
+                                await tx.invoice.create({
+                                    data: {
+                                        invoiceNumber,
+                                        customerId: candidate.customerId,
+                                        contractId: candidate.contractId,
+                                        billingPeriodId: candidate.billingPeriod.id,
+                                        providerId: candidate.providerId,
+                                        total,
+                                        status: "UNPAID",
+                                        purpose: "SERVICE",
+                                        revision: 1,
+                                        createdAt: now,
+                                        updatedAt: now,
+                                        items: { create: items.map((item) => ({
+                                            servicePriceId: item.servicePriceId,
+                                            quantity: item.quantity,
+                                            unit: item.unit,
+                                            unitPrice: item.unitPrice,
+                                            amount: item.amount,
+                                            createdAt: now,
+                                        })) },
+                                    },
+                                });
+                                return true;
+                            });
+                            break;
+                        } catch (error) {
+                            const duplicate = await this.prisma.invoice.findFirst({
+                                where: { billingPeriodId: candidate.billingPeriod.id },
+                                select: { id: true },
+                            });
+                            if (duplicate) {
+                                wasCreated = false;
+                                break;
+                            }
+                            if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002" && attempt < 4) {
+                                continue;
+                            }
+                            throw error;
+                        }
+                    }
                     if (wasCreated) result.created++;
                     else result.skipped++;
                 } catch (error: any) {

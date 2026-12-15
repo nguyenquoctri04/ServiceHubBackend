@@ -173,7 +173,7 @@ export class ProviderBillingBffService {
     if (!response?.data?.length) return response;
 
     const customerIds = [...new Set(
-      response.data.map((row: any) => row.invoice?.customerId).filter(Boolean),
+      response.data.map((row: any) => row.customerId || row.invoice?.customerId).filter(Boolean),
     )];
     const identities = customerIds.length
       ? await this.proxy.send<any[]>(
@@ -187,8 +187,9 @@ export class ProviderBillingBffService {
     return {
       ...response,
       data: response.data.map((row: any) => {
-        const identity = row.invoice?.customerId
-          ? byId.get(row.invoice.customerId) as any
+        const customerId = row.customerId || row.invoice?.customerId;
+        const identity = customerId
+          ? byId.get(customerId) as any
           : null;
         return {
           ...row,

@@ -7,12 +7,13 @@ import {
     Injectable,
     Logger,
     NotFoundException,
+    ServiceUnavailableException,
 } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { CreateServiceBookingCommand } from "@app/common/dto/customer/contract";
 import { createHash, randomUUID } from "crypto";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
-import { NotificationPatterns, SecureRpcService, OutboxService, ContractEventPatterns } from "@app/common";
+import { SecureRpcService, OutboxService, ContractEventPatterns } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { ContractRealtimeService } from "./contract-realtime.service";
@@ -58,9 +59,6 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
 
         @Inject("IDENTITY_SERVICE")
         private readonly identityClient: ClientProxy,
-
-        @Inject("NOTIFICATION_SERVICE")
-        private readonly notificationClient: ClientProxy,
 
         @Inject("SIGNATURE_SERVICE")
         private readonly signatureClient: ClientProxy,
@@ -237,6 +235,16 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             }
         }
         return candidates;
+    }
+
+    async getContractStatusesByIds(contractIds: string[]) {
+        const ids = [...new Set((contractIds ?? []).filter((id) => typeof id === "string" && id.length > 0))];
+        if (ids.length === 0) return [];
+
+        return this.prisma.contract.findMany({
+            where: { id: { in: ids } },
+            select: { id: true, status: true },
+        });
     }
 
     async getMarketplaceRestrictions(params: {
@@ -483,7 +491,6 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             providerId,
             startDate,
             endDate,
-            fromEmail,
         } = command;
 
         const customerInformation = await this.secureRpc.send<{
@@ -637,7 +644,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             .slice(0, 8)
             .toUpperCase()}`;
 
-        const result = await this.prisma.$transaction(async (tx) => {
+        await this.prisma.$transaction(async (tx) => {
             await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${customerId}:${priceInfo.serviceId}`}, 0)) IS NULL AS "lockResult"`;
             const existingDraft = await tx.contractService.findFirst({
                 where: {
@@ -675,31 +682,28 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 },
             });
 
+            await this.outboxService.publishLocal(tx, {
+                eventType: ContractEventPatterns.SERVICE_REGISTRATION_REQUESTED,
+                aggregateType: "Contract",
+                aggregateId: contract.id,
+                aggregateRevision: contract.revision,
+                orderingKey: contract.id,
+                payload: {
+                    contractId: contract.id,
+                    contractNumber: contract.contractNumber,
+                    customerId: contract.customerId,
+                    providerId: contract.providerId,
+                    serviceName: priceInfo.serviceName,
+                    requireSignature,
+                    requestedAt: now.toISOString(),
+                },
+            });
+
             return {
                 contract,
                 contractService,
             };
         });
-
-        const providerIdentityId = activeProviders[0].identityId;
-
-        // try {
-        //     await this.secureRpc.send(
-        //         this.notificationClient,
-        //         { cmd: CustomerPatterns.NOTIFY_SERVICE_REGISTRATION },
-        //         {
-        //             providerUserId: providerIdentityId,
-        //             providerId,
-        //             fromEmail: fromEmail ?? "Người dùng ẩn danh",
-        //             serviceName: priceInfo.serviceName,
-        //             contractNumber: result.contract.contractNumber,
-        //             requireSignature,
-        //             occurredAt: now.toISOString(),
-        //         },
-        //     );
-        // } catch (err) {
-        //     console.error("Gửi thông báo cho provider thất bại:", err);
-        // }
 
         return true;
     }
@@ -1061,6 +1065,10 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             const violation =
                 status === "ACTIVE"
                     ? contractViolations.find(
+                        (item: any) =>
+                            item.reportedBy === contract.customerId &&
+                            item.status === "REPORTED",
+                    ) ?? contractViolations.find(
                         (item: any) =>
                             item.reportedBy === contract.customerId &&
                             item.status !== "CANCELLED",
@@ -1468,17 +1476,22 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             ));
         }
 
-        const overdueCheck = await this.secureRpc.send<{
-            hasOverdueInvoices: boolean;
-            overdueInvoiceCount: number;
+        const outstandingInvoicesCheck = await this.secureRpc.send<{
+            hasOutstandingInvoices: boolean;
+            outstandingInvoiceCount: number;
         }>(
             this.billingClient,
-            { cmd: CustomerPatterns.CHECK_CONTRACT_OVERDUE_INVOICES },
-            { contractId, customerId },
+            { cmd: CustomerPatterns.CHECK_CUSTOMER_OUTSTANDING_INVOICES },
+            { customerId },
         );
-        if (overdueCheck?.hasOverdueInvoices) {
+        if (typeof outstandingInvoicesCheck?.hasOutstandingInvoices !== "boolean") {
+            throw new RpcException(new ServiceUnavailableException(
+                "Không thể xác minh trạng thái hóa đơn lúc này. Vui lòng thử lại sau.",
+            ));
+        }
+        if (outstandingInvoicesCheck?.hasOutstandingInvoices) {
             throw new RpcException(new ConflictException(
-                "Bạn cần thanh toán hết hóa đơn quá hạn trước khi yêu cầu gia hạn hợp đồng.",
+                "Bạn cần thanh toán toàn bộ hóa đơn chưa thanh toán hoặc quá hạn trước khi yêu cầu gia hạn hợp đồng.",
             ));
         }
 
@@ -1876,7 +1889,13 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 status: "PENDING_PAYMENT",
                 signedAt: { lte: deadlineCutoff },
             },
-            select: { id: true },
+            select: {
+                id: true,
+                contractNumber: true,
+                providerId: true,
+                customerId: true,
+                revision: true,
+            },
         });
         for (const contract of expired) {
             await this.secureRpc.send(
@@ -1884,14 +1903,45 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 { cmd: CustomerPatterns.DELETE_CONTRACT_PREPAYMENT_INVOICE },
                 { contractId: contract.id },
             );
-            await this.prisma.contract.updateMany({
-                where: {
-                    id: contract.id,
-                    status: "PENDING_PAYMENT",
-                    signedAt: { lte: deadlineCutoff },
-                },
-                data: { status: "CANCELLED", updatedAt: now },
+            const cancelledCount = await this.prisma.$transaction(async (tx) => {
+                const updated = await tx.contract.updateMany({
+                    where: {
+                        id: contract.id,
+                        status: "PENDING_PAYMENT",
+                        signedAt: { lte: deadlineCutoff },
+                    },
+                    data: {
+                        status: "CANCELLED",
+                        updatedAt: now,
+                        revision: { increment: 1 },
+                    },
+                });
+                if (updated.count > 0) {
+                    await this.outboxService.publishLocal(tx, {
+                        eventType: ContractEventPatterns.CANCELLED,
+                        aggregateType: "Contract",
+                        aggregateId: contract.id,
+                        aggregateRevision: contract.revision + 1,
+                        orderingKey: contract.id,
+                        payload: {
+                            contractId: contract.id,
+                            contractNumber: contract.contractNumber,
+                            providerId: contract.providerId,
+                            customerId: contract.customerId,
+                            reason: "Hết hạn thanh toán trước hoặc tiền cọc (quá 2 giờ). Hợp đồng đã tự động hủy.",
+                            cancelledAt: now.toISOString(),
+                        },
+                    });
+                }
+                return updated.count;
             });
+            if (cancelledCount > 0) {
+                this.contractRealtime.emitStatusChanged({
+                    contractId: contract.id,
+                    status: "CANCELLED",
+                    recipientUserIds: [contract.providerId, contract.customerId],
+                });
+            }
         }
         return { count: expired.length };
     }

@@ -77,6 +77,7 @@ export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
 
   // notification_queue chỉ bind tường minh các event mà NotificationEventsController / ConversationsController xử lý
   [SERVICE_QUEUES.NOTIFICATION]: [
+    ContractEventPatterns.SERVICE_REGISTRATION_REQUESTED,
     ContractEventPatterns.SENT_FOR_SIGNING,
     ContractEventPatterns.SIGN_REMINDER,
     ContractEventPatterns.ACTIVATED,
@@ -101,6 +102,7 @@ export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
     BillingEventPatterns.INVOICE_ISSUED,
     BillingEventPatterns.PAYMENT_REMIND,
     BillingEventPatterns.INVOICE_PAID,
+    BillingEventPatterns.PAYMENT_RECEIVED,
     BillingEventPatterns.INVOICE_MARKED_OVERDUE,
     BillingEventPatterns.CURE_PERIOD_ACTIVATED,
     BillingEventPatterns.FINE_INVOICE_CREATED,

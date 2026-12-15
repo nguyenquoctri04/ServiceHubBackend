@@ -3,7 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { ClientProxy } from '@nestjs/microservices';
 import { ContractStatus } from '@prisma/client-contract';
 import { PrismaService } from '../prisma/prisma.service';
-import { SecureRpcService } from '@app/common';
+import { ContractEventPatterns, OutboxService, SecureRpcService } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { ContractRealtimeService } from './contract-realtime.service';
 
@@ -16,6 +16,7 @@ export class ContractActivationWorker {
     @Inject('BILLING_SERVICE') private readonly billingClient: ClientProxy,
     private readonly secureRpc: SecureRpcService,
     private readonly contractRealtime: ContractRealtimeService,
+    private readonly outboxService: OutboxService,
   ) {}
 
   @Cron('0 0 0 * * *', {
@@ -38,7 +39,15 @@ export class ContractActivationWorker {
           status: ContractStatus.WAIT,
           startDate: { lte: todayStart },
         },
-        select: { id: true, providerId: true, customerId: true, renewedFromContractId: true },
+        select: {
+          id: true,
+          contractNumber: true,
+          providerId: true,
+          customerId: true,
+          roomId: true,
+          revision: true,
+          renewedFromContractId: true,
+        },
       });
 
       let activated = 0;
@@ -72,11 +81,33 @@ export class ContractActivationWorker {
           }
         }
 
-        const updated = await this.prisma.contract.updateMany({
-          where: { id: contract.id, status: ContractStatus.WAIT },
-          data: { status: ContractStatus.ACTIVE, updatedAt: new Date(), revision: { increment: 1 } },
+        const activatedAt = new Date();
+        const updatedCount = await this.prisma.$transaction(async (tx) => {
+          const updated = await tx.contract.updateMany({
+            where: { id: contract.id, status: ContractStatus.WAIT },
+            data: { status: ContractStatus.ACTIVE, updatedAt: activatedAt, revision: { increment: 1 } },
+          });
+          if (updated.count > 0) {
+            await this.outboxService.publishLocal(tx, {
+              eventType: ContractEventPatterns.ACTIVATED,
+              aggregateType: 'Contract',
+              aggregateId: contract.id,
+              aggregateRevision: contract.revision + 1,
+              orderingKey: contract.id,
+              payload: {
+                contractId: contract.id,
+                contractNumber: contract.contractNumber,
+                providerId: contract.providerId,
+                customerId: contract.customerId,
+                roomId: contract.roomId,
+                status: ContractStatus.ACTIVE,
+                activatedAt: activatedAt.toISOString(),
+              },
+            });
+          }
+          return updated.count;
         });
-        if (updated.count) {
+        if (updatedCount) {
           activated += 1;
           this.contractRealtime.emitStatusChanged({
             contractId: contract.id,

@@ -139,12 +139,13 @@ export class CustomerViolationsService {
         }
 
         const violation = await this.prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`violation-report:${contract.id}:${contract.customerId}`}, 0)) IS NULL AS "lockResult"`;
+
             const existingReport = await tx.violationCase.findFirst({
                 where: {
                     contractId: contract.id,
                     reportedBy: contract.customerId,
-                    serviceId: data.serviceId,
-                    status: { not: "CANCELLED" },
+                    status: "REPORTED",
                 },
                 select: { id: true },
             });
@@ -152,7 +153,7 @@ export class CustomerViolationsService {
             if (existingReport) {
                 throw new RpcException({
                     statusCode: 409,
-                    message: "Bạn đã gửi báo cáo vi phạm cho hợp đồng này.",
+                    message: "Hợp đồng này đang có báo cáo vi phạm chờ xử lý.",
                 });
             }
 
@@ -640,7 +641,9 @@ export class CustomerViolationsService {
                             providerId: item.providerId,
                             customerId: item.contract.customerId,
                             adminId: data.adminId,
-                            ratePercent: data.ratePercent,
+                            ...(data.refundMode === "PERCENTAGE"
+                                ? { ratePercent: data.ratePercent }
+                                : {}),
                             refundAmount,
                             refundMode: data.refundMode,
                             reason,

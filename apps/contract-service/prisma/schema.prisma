@@ -548,7 +548,8 @@ model DocumentVector {
   normalizedChunk    String                   @map("normalized_chunk")
   createdAt          DateTime                 @default(now()) @map("created_at")
   updatedAt          DateTime                 @updatedAt @map("updated_at")
-  text_search_vector Unsupported("tsvector")? @default(dbgenerated("(setweight(to_tsvector('simple'::regconfig, (COALESCE(normalized_key, ''::character varying))::text), 'A'::\"char\") || setweight(to_tsvector('simple'::regconfig, COALESCE(normalized_chunk, ''::text)), 'B'::\"char\"))"))
+  text_search_vector Unsupported("tsvector")?
+  /// text_search_vector Unsupported("tsvector")? @default(dbgenerated("(setweight(to_tsvector('simple'::regconfig, (COALESCE(normalized_key, ''::character varying))::text), 'A'::\"char\") || setweight(to_tsvector('simple'::regconfig, COALESCE(normalized_chunk, ''::text)), 'B'::\"char\"))"))
 
   @@unique([docType, refId, revision, chunkKey])
   @@index([docType, refId])

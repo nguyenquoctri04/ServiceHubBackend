@@ -95,6 +95,8 @@ export class PayoutsService {
         @Inject(PAYOS_PAYOUT_CLIENT) private readonly payOS: PayOS,
         @Inject("IDENTITY_SERVICE")
         private readonly identityClient: ClientProxy,
+        @Inject("CONTRACT_SERVICE")
+        private readonly contractClient: ClientProxy,
         @Inject("NOTIFICATION_SERVICE")
         private readonly notificationClient: ClientProxy,
         private readonly secureRpc: SecureRpcService,
@@ -319,7 +321,11 @@ export class PayoutsService {
 
         const invoice = await this.prisma.invoice.findUnique({
             where: { id: data.invoiceId },
-            include: { settlementPlan: true },
+            include: {
+                settlementPlan: {
+                    include: { tranches: { select: { id: true } } },
+                },
+            },
         });
         if (
             !invoice || invoice.status !== "PAID" ||
@@ -329,8 +335,8 @@ export class PayoutsService {
         ) {
             throw new Error("Hóa đơn không thuộc hợp đồng hoặc khách hàng của báo cáo vi phạm, hoặc chưa được thanh toán.");
         }
-        if (!invoice.settlementPlan) {
-            throw new Error(`Invoice ${invoice.id} has no settlement plan for refund allocation.`);
+        if (!invoice.settlementPlan || invoice.settlementPlan.tranches.length === 0) {
+            throw new Error(`Invoice ${invoice.id} has no settlement plan with payout tranches for refund allocation.`);
         }
         if (!Number.isSafeInteger(data.refundAmount) || data.refundAmount <= 0) {
             throw new Error("Số tiền hoàn không hợp lệ.");
@@ -1314,14 +1320,66 @@ export class PayoutsService {
                 invoiceId: true,
                 providerId: true,
                 amount: true,
+                settlementPlan: {
+                    select: {
+                        invoice: {
+                            select: { contractId: true, purpose: true },
+                        },
+                    },
+                },
             },
         });
-        return rows.map((row) => ({
-            trancheId: row.id,
-            invoiceId: row.invoiceId,
-            providerId: row.providerId,
-            grossAmount: Number(row.amount),
-        }));
+
+        const prepaymentTranches = rows.filter(
+            (row) => row.settlementPlan.invoice.purpose === "CONTRACT_PREPAYMENT",
+        );
+        const contractIds = [
+            ...new Set(
+                prepaymentTranches
+                    .map((row) => row.settlementPlan.invoice.contractId)
+                    .filter((id): id is string => Boolean(id)),
+            ),
+        ];
+
+        let activeContractIds = new Set<string>();
+        if (contractIds.length > 0) {
+            try {
+                const statuses = await this.secureRpc.send<
+                    Array<{ id: string; status: string }>
+                >(
+                    this.contractClient,
+                    { cmd: CustomerPatterns.GET_CONTRACT_STATUSES_BY_IDS },
+                    { contractIds },
+                    10_000,
+                );
+                activeContractIds = new Set(
+                    (statuses ?? [])
+                        .filter((contract) => contract.status === "ACTIVE")
+                        .map((contract) => contract.id),
+                );
+            } catch (error) {
+                // Fail closed for every prepayment tranche; unrelated tranches can still be paid.
+                this.logger.warn(
+                    `Could not verify contract status for prepayment tranches; deferring them: ${this.errorMessage(error)}`,
+                );
+            }
+        }
+
+        return rows
+            .filter((row) => {
+                const isPrepayment =
+                    row.settlementPlan.invoice.purpose === "CONTRACT_PREPAYMENT";
+                if (!isPrepayment) return true;
+
+                const contractId = row.settlementPlan.invoice.contractId;
+                return Boolean(contractId && activeContractIds.has(contractId));
+            })
+            .map((row) => ({
+                trancheId: row.id,
+                invoiceId: row.invoiceId,
+                providerId: row.providerId,
+                grossAmount: Number(row.amount),
+            }));
     }
 
     /** Khóa từng nhà cung cấp, phân bổ nợ vào các tranche đến hạn rồi giữ chỗ trước khi gọi PayOS. */

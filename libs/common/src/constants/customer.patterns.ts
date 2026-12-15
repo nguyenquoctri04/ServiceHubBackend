@@ -112,6 +112,8 @@ export class CustomerPatterns {
         this.CONTRACTS + "get-used-service-detail";
     public static readonly GET_DUE_RECURRING_BILLING_PERIODS =
         this.CONTRACTS + "get-due-recurring-billing-periods";
+    public static readonly GET_CONTRACT_STATUSES_BY_IDS =
+        this.CONTRACTS + "get-contract-statuses-by-ids";
 
     public static readonly GET_VIOLATION_RULES =
         this.VIOLATIONS + "get-violation-rules";
@@ -150,8 +152,8 @@ export class CustomerPatterns {
         this.CONTRACTS + "cancel-customer-contract";
     public static readonly CREATE_CONTRACT_RENEWAL_REQUEST =
         this.CONTRACTS + "create-renewal-request";
-    public static readonly CHECK_CONTRACT_OVERDUE_INVOICES =
-        this.CONTRACTS + "check-overdue-invoices";
+    public static readonly CHECK_CUSTOMER_OUTSTANDING_INVOICES =
+        this.CONTRACTS + "check-customer-outstanding-invoices";
     public static readonly FINALIZE_CONTRACT_RENEWAL =
         this.CONTRACTS + "finalize-renewal";
     public static readonly CREATE_CONTRACT_PREPAYMENT_INVOICE =

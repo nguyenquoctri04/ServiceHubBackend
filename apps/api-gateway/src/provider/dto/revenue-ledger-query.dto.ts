@@ -16,8 +16,8 @@ export class RevenueLedgerQueryDto {
   limit?: number = 10;
 
   @IsOptional()
-  @IsIn(['INCOME', 'PAYOUT', 'REFUND'])
-  type?: 'INCOME' | 'PAYOUT' | 'REFUND';
+  @IsIn(['INCOME', 'DEPOSIT', 'PAYOUT', 'REFUND', 'PROVIDER_RECOVERY'])
+  type?: 'INCOME' | 'DEPOSIT' | 'PAYOUT' | 'REFUND' | 'PROVIDER_RECOVERY';
 
   @IsOptional()
   @IsIn(['PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED', 'UNKNOWN', 'CANCELLED'])

@@ -1,4 +1,5 @@
 export class ContractEventPatterns {
+  public static readonly SERVICE_REGISTRATION_REQUESTED = 'contract.service_registration_requested.v1';
   public static readonly SENT_FOR_SIGNING = 'contract.sent_for_signing.v1';
   public static readonly SIGN_REMINDER = 'contract.sign_reminder.v1';
   public static readonly SIGNED = 'contract.signed.v1';
@@ -28,6 +29,7 @@ export class ContractEventPatterns {
 }
 
 export class BillingEventPatterns {
+  public static readonly PAYMENT_RECEIVED = 'billing.payment_received.v1';
   public static readonly INVOICE_PAID = 'billing.invoice_paid.v1';
   public static readonly INVOICE_ISSUED = 'billing.invoice_issued.v1';
   public static readonly INVOICE_CANCELLED = 'billing.invoice_cancelled.v1';
@@ -101,6 +103,7 @@ const IDENTITY_SOURCES = ['identity-service', 'servicehub.identity', 'servicehub
  * Allowlist nguồn phát đáng tin cậy cho từng Domain Event, chống giả mạo event (spoofing).
  */
 export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
+  [ContractEventPatterns.SERVICE_REGISTRATION_REQUESTED]: CONTRACT_SOURCES,
   [ContractEventPatterns.SENT_FOR_SIGNING]: CONTRACT_SOURCES,
   [ContractEventPatterns.SIGN_REMINDER]: CONTRACT_SOURCES,
   [ContractEventPatterns.SIGNED]: CONTRACT_SOURCES,
@@ -128,6 +131,7 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [ContractEventPatterns.RENEWAL_APPROVED]: CONTRACT_SOURCES,
   [ContractEventPatterns.RENEWAL_REJECTED]: CONTRACT_SOURCES,
 
+  [BillingEventPatterns.PAYMENT_RECEIVED]: BILLING_SOURCES,
   [BillingEventPatterns.INVOICE_PAID]: BILLING_SOURCES,
   [BillingEventPatterns.INVOICE_ISSUED]: BILLING_SOURCES,
   [BillingEventPatterns.INVOICE_CANCELLED]: BILLING_SOURCES,

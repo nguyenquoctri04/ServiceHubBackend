@@ -1,5 +1,6 @@
 import { Injectable, Optional, ConflictException, NotFoundException } from '@nestjs/common';
 import { RpcException } from '@nestjs/microservices';
+import { randomInt } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { InvoiceQueryDto } from '@app/common/dto/billing/invoice-query.dto';
 import { PayInvoiceDto } from '@app/common/dto/billing/pay-invoice.dto';
@@ -80,16 +81,27 @@ export class InvoicesService {
     const refunded = sum('REFUND', ['SUCCEEDED']);
     const reserved = sum('PAYOUT', ['PENDING', 'PROCESSING', 'UNKNOWN']);
     const pendingRefund = sum('REFUND', ['PENDING', 'PROCESSING', 'UNKNOWN']);
+    const recoveryTotals = await this.prisma.settlementAdjustment.aggregate({
+      where: { providerId },
+      _sum: { providerRecoveryAmount: true, providerRecoveredAmount: true },
+    });
+    const providerRecoveryOutstanding = Math.max(
+      0,
+      Number(recoveryTotals._sum.providerRecoveryAmount ?? 0) -
+        Number(recoveryTotals._sum.providerRecoveredAmount ?? 0),
+    );
 
     return {
       currency: 'VND',
       totalCollected: collected,
+      totalCustomerPaid: collected + heldDeposit,
       heldDeposit,
       totalSent: sent,
       totalRefunded: refunded,
       pendingRefund,
+      providerRecoveryOutstanding,
       pendingPayout: reserved,
-      availableBalance: collected - sent - refunded - reserved - pendingRefund,
+      availableBalance: Math.max(0, collected - sent - refunded - reserved - pendingRefund),
     };
   }
 
@@ -824,58 +836,77 @@ export class InvoicesService {
         throw new Error('Dữ liệu lập hóa đơn phạt vi phạm không hợp lệ.');
       }
 
-      await this.prisma.$transaction(async (tx) => {
-        // Mỗi vụ việc chỉ có tối đa một hóa đơn phạt, an toàn khi event được phát lại.
-        const existingFine = await tx.invoice.findFirst({ where: { violationCaseId, purpose: 'VIOLATION_FINE' } });
-        if (existingFine) return;
+      const now = new Date();
+      const month = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
 
-        const invoiceNumber = `INV-FINE-${violationCaseId.replace(/-/g, '').toUpperCase()}`;
-        const now = new Date();
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const invoiceNumber = `HDPT-${month}-${String(randomInt(1, 100000)).padStart(5, '0')}`;
+        try {
+          await this.prisma.$transaction(async (tx) => {
+            // Mỗi vụ việc chỉ có tối đa một hóa đơn phạt, an toàn khi event được phát lại.
+            const existingFine = await tx.invoice.findFirst({ where: { violationCaseId, purpose: 'VIOLATION_FINE' } });
+            if (existingFine) return;
 
-        const invoice = await tx.invoice.create({
-          data: {
-            invoiceNumber,
-            providerId,
-            customerId,
-            contractId: contractId || null,
-            violationCaseId,
-            total: amount,
-            status: 'UNPAID',
-            purpose: 'VIOLATION_FINE',
-            revision: 1,
-            createdAt: now,
-            updatedAt: now,
-            items: {
-              create: [
-                {
-                  quantity: 1,
-                  unit: 'Lần phạt',
-                  unitPrice: amount,
-                  amount: amount,
-                  createdAt: now,
+            const invoice = await tx.invoice.create({
+              data: {
+                invoiceNumber,
+                providerId,
+                customerId,
+                contractId: contractId || null,
+                violationCaseId,
+                total: amount,
+                status: 'UNPAID',
+                purpose: 'VIOLATION_FINE',
+                revision: 1,
+                createdAt: now,
+                updatedAt: now,
+                items: {
+                  create: [
+                    {
+                      quantity: 1,
+                      unit: 'Lần phạt',
+                      unitPrice: amount,
+                      amount: amount,
+                      createdAt: now,
+                    },
+                  ],
                 },
-              ],
-            },
-          },
-        });
+              },
+            });
 
-        await this.outboxService.publishLocal(tx, {
-          aggregateType: 'Invoice',
-          aggregateId: invoice.id,
-          aggregateRevision: 1,
-          eventType: BillingEventPatterns.FINE_INVOICE_CREATED,
-          payload: {
-            invoiceId: invoice.id,
-            invoiceNumber: invoice.invoiceNumber,
-            contractId: invoice.contractId,
-            customerId: invoice.customerId,
-            providerId: invoice.providerId,
-            total: amount,
-            violationCaseId,
-            reason,
-          },
-        });
-      });
+            await this.outboxService.publishLocal(tx, {
+              aggregateType: 'Invoice',
+              aggregateId: invoice.id,
+              aggregateRevision: 1,
+              eventType: BillingEventPatterns.FINE_INVOICE_CREATED,
+              payload: {
+                invoiceId: invoice.id,
+                invoiceNumber: invoice.invoiceNumber,
+                contractId: invoice.contractId,
+                customerId: invoice.customerId,
+                providerId: invoice.providerId,
+                total: amount,
+                violationCaseId,
+                reason,
+              },
+            });
+          });
+          break;
+        } catch (error) {
+          // Nếu event đồng thời đã tạo hóa đơn thì xử lý như thành công;
+          // nếu chỉ trùng invoiceNumber thì thử lại với mã ngẫu nhiên mới.
+          const existingFine = await this.prisma.invoice.findFirst({
+            where: { violationCaseId, purpose: 'VIOLATION_FINE' },
+            select: { id: true },
+          });
+          if (existingFine) break;
+
+          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002' && attempt < 4) {
+            continue;
+          }
+          throw error;
+        }
+      }
 
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
     } catch (error) {
@@ -1132,7 +1163,14 @@ export class InvoicesService {
 
   async adminPaidInvoicesByContract(contractId: string) {
     const invoices = await this.prisma.invoice.findMany({
-      where: { contractId, status: 'PAID' },
+      where: {
+        contractId,
+        status: 'PAID',
+        // Chỉ cho phép hoàn từ hóa đơn có kế hoạch và tranche chi trả.
+        // Hóa đơn cọc không có settlement plan/tranche nên không thuộc luồng này.
+        settlementPlan: { is: { tranches: { some: {} } } },
+        ledgerEntries: { some: { type: 'INCOME', status: 'SUCCEEDED' } },
+      },
       orderBy: { createdAt: 'desc' },
       include: {
         ledgerEntries: {

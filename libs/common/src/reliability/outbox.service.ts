@@ -8,13 +8,21 @@ import { PublishOutboxOptions, OutboxMessageRow } from './reliability.types';
  * Ngăn chặn lỗi lệch mã hash do PostgreSQL JSONB tự động hoán đổi thứ tự các thuộc tính.
  */
 export function canonicalizeJson(obj: any): string {
+  // JSON.stringify bỏ qua thuộc tính undefined trong object và chuyển
+  // undefined trong array thành null. Chuẩn hóa giống vậy để chữ ký khớp
+  // với JSONB sau khi lưu và đọc lại từ PostgreSQL.
+  if (obj === undefined) {
+    return 'null';
+  }
   if (obj === null || typeof obj !== 'object') {
     return JSON.stringify(obj);
   }
   if (Array.isArray(obj)) {
     return '[' + obj.map(canonicalizeJson).join(',') + ']';
   }
-  const keys = Object.keys(obj).sort();
+  const keys = Object.keys(obj)
+    .filter((key) => obj[key] !== undefined)
+    .sort();
   return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalizeJson(obj[k])).join(',') + '}';
 }
 

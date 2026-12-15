@@ -8,6 +8,7 @@ import { CustomerInvoicesQueryDto } from "@app/common/dto/customer/billing";
 import { PayOSService } from "../payos/payos.service";
 import { CustomerPaymentsService } from "../payments/customer.payments.service";
 import { Prisma } from "@prisma/client-billing";
+import { randomInt } from "crypto";
 
 @Injectable()
 export class CustomerInvoicesService {
@@ -57,6 +58,35 @@ export class CustomerInvoicesService {
             include: {
                 items: { orderBy: { createdAt: "asc" } },
                 payments: { orderBy: { createdAt: "desc" } },
+                ledgerEntries: {
+                    where: { type: "REFUND" },
+                    orderBy: { createdAt: "desc" },
+                    select: {
+                        id: true,
+                        amount: true,
+                        currency: true,
+                        status: true,
+                        referenceId: true,
+                        errorMessage: true,
+                        violationCaseId: true,
+                        externalTransactionId: true,
+                        recipientBin: true,
+                        recipientAccountNumber: true,
+                        createdAt: true,
+                        updatedAt: true,
+                        completedAt: true,
+                        payoutBatch: {
+                            select: { batchId: true, status: true },
+                        },
+                        settlementAdjustment: {
+                            select: {
+                                reason: true,
+                                ratePercent: true,
+                                basisAmount: true,
+                            },
+                        },
+                    },
+                },
             },
         });
 
@@ -95,7 +125,7 @@ export class CustomerInvoicesService {
             }
         }
 
-        return invoices.map(({ items, payments, ...invoice }) => ({
+        return invoices.map(({ items, payments, ledgerEntries, ...invoice }) => ({
             ...invoice,
             isPrepayment:
                 contractsById.get(invoice.contractId)?.service?.billingRule
@@ -129,6 +159,30 @@ export class CustomerInvoicesService {
                       createdAt: payments[0].createdAt.toISOString(),
                   }
                 : undefined,
+            refunds: ledgerEntries.map((refund) => ({
+                id: refund.id,
+                amount: Number(refund.amount),
+                currency: refund.currency,
+                status: refund.status,
+                referenceId: refund.referenceId,
+                errorMessage: refund.errorMessage,
+                violationCaseId: refund.violationCaseId,
+                externalTransactionId: refund.externalTransactionId,
+                recipientBin: refund.recipientBin,
+                recipientAccountLast4: refund.recipientAccountNumber?.slice(-4) ?? null,
+                payoutBatchId: refund.payoutBatch?.batchId ?? null,
+                payoutBatchStatus: refund.payoutBatch?.status ?? null,
+                reason: refund.settlementAdjustment?.reason ?? refund.errorMessage,
+                ratePercent: refund.settlementAdjustment?.ratePercent == null
+                    ? null
+                    : Number(refund.settlementAdjustment.ratePercent),
+                basisAmount: refund.settlementAdjustment?.basisAmount == null
+                    ? null
+                    : Number(refund.settlementAdjustment.basisAmount),
+                createdAt: refund.createdAt.toISOString(),
+                updatedAt: refund.updatedAt.toISOString(),
+                completedAt: refund.completedAt?.toISOString() ?? null,
+            })),
         }));
     }
 
@@ -152,41 +206,51 @@ export class CustomerInvoicesService {
         const unitPrice = Number(input.unitPrice);
         const amount = quantity * unitPrice;
         const now = new Date();
+        const month = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
 
-        try {
-            return await this.prisma.invoice.create({
-                data: {
-                    invoiceNumber: `INV-PRE-${input.contractId}`,
-                    customerId: input.customerId,
-                    contractId: input.contractId,
-                    providerId: input.providerId,
-                    total: amount,
-                    status: "UNPAID",
-                    purpose: "CONTRACT_PREPAYMENT",
-                    requiredPaymentCount: input.requiredPaymentCount,
-                    createdAt: now,
-                    updatedAt: now,
-                    items: {
-                        create: {
-                            servicePriceId: input.servicePriceId,
-                            quantity,
-                            unit: input.unit,
-                            unitPrice,
-                            amount,
-                            createdAt: now,
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+            const invoiceNumber = `HDTT-${month}-${String(randomInt(1, 100000)).padStart(5, "0")}`;
+            try {
+                return await this.prisma.invoice.create({
+                    data: {
+                        invoiceNumber,
+                        customerId: input.customerId,
+                        contractId: input.contractId,
+                        providerId: input.providerId,
+                        total: amount,
+                        status: "UNPAID",
+                        purpose: "CONTRACT_PREPAYMENT",
+                        requiredPaymentCount: input.requiredPaymentCount,
+                        createdAt: now,
+                        updatedAt: now,
+                        items: {
+                            create: {
+                                servicePriceId: input.servicePriceId,
+                                quantity,
+                                unit: input.unit,
+                                unitPrice,
+                                amount,
+                                createdAt: now,
+                            },
                         },
                     },
-                },
-                select: { id: true, status: true },
-            });
-        } catch (error) {
-            const duplicate = await this.prisma.invoice.findFirst({
-                where: { contractId: input.contractId, purpose: "CONTRACT_PREPAYMENT" },
-                select: { id: true, status: true },
-            });
-            if (duplicate) return duplicate;
-            throw error;
+                    select: { id: true, status: true },
+                });
+            } catch (error) {
+                const duplicate = await this.prisma.invoice.findFirst({
+                    where: { contractId: input.contractId, purpose: "CONTRACT_PREPAYMENT" },
+                    select: { id: true, status: true },
+                });
+                if (duplicate) return duplicate;
+
+                if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002" && attempt < 4) {
+                    continue;
+                }
+                throw error;
+            }
         }
+
+        throw new RpcException({ statusCode: 503, message: "Không thể tạo mã hóa đơn trả trước duy nhất. Vui lòng thử lại." });
     }
 
     async createContractDepositInvoice(input: {
@@ -208,39 +272,52 @@ export class CustomerInvoicesService {
         if (existing) return existing;
 
         const now = new Date();
-        try {
-            return await this.prisma.invoice.create({
-                data: {
-                    invoiceNumber: `INV-DEP-${input.contractId}`,
-                    customerId: input.customerId,
-                    contractId: input.contractId,
-                    providerId: input.providerId,
-                    total: amount,
-                    status: "UNPAID",
-                    purpose: "CONTRACT_DEPOSIT",
-                    requiredPaymentCount: input.requiredPaymentCount,
-                    createdAt: now,
-                    updatedAt: now,
-                    items: {
-                        create: {
-                            quantity: 1,
-                            unit: "khoản đặt cọc",
-                            unitPrice: amount,
-                            amount,
-                            createdAt: now,
+        const month = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+            const invoiceNumber = `HDCOC-${month}-${String(randomInt(1, 100000)).padStart(5, "0")}`;
+            try {
+                return await this.prisma.invoice.create({
+                    data: {
+                        invoiceNumber,
+                        customerId: input.customerId,
+                        contractId: input.contractId,
+                        providerId: input.providerId,
+                        total: amount,
+                        status: "UNPAID",
+                        purpose: "CONTRACT_DEPOSIT",
+                        requiredPaymentCount: input.requiredPaymentCount,
+                        createdAt: now,
+                        updatedAt: now,
+                        items: {
+                            create: {
+                                quantity: 1,
+                                unit: "khoản đặt cọc",
+                                unitPrice: amount,
+                                amount,
+                                createdAt: now,
+                            },
                         },
                     },
-                },
-                select: { id: true, status: true },
-            });
-        } catch (error) {
-            const duplicate = await this.prisma.invoice.findFirst({
-                where: { contractId: input.contractId, purpose: "CONTRACT_DEPOSIT" },
-                select: { id: true, status: true },
-            });
-            if (duplicate) return duplicate;
-            throw error;
+                    select: { id: true, status: true },
+                });
+            } catch (error) {
+                const duplicate = await this.prisma.invoice.findFirst({
+                    where: { contractId: input.contractId, purpose: "CONTRACT_DEPOSIT" },
+                    select: { id: true, status: true },
+                });
+                if (duplicate) return duplicate;
+
+                if (
+                    error instanceof Prisma.PrismaClientKnownRequestError &&
+                    error.code === "P2002" &&
+                    attempt < 4
+                ) {
+                    continue;
+                }
+                throw error;
+            }
         }
+        throw new RpcException({ statusCode: 503, message: "Không thể tạo mã hóa đơn cọc duy nhất, vui lòng thử lại." });
     }
 
     async deleteContractPrepaymentInvoice(contractId: string) {
@@ -564,8 +641,9 @@ export class CustomerInvoicesService {
 
         const paymentLink = await this.payOS.createPaymentLink({
             amount,
-            // Một số ngân hàng giới hạn nội dung chuyển khoản ở 9 ký tự.
-            description: invoice.invoiceNumber,
+            // Nội dung PayOS tối đa 24 ký tự; mã ngắn này được suy ra từ UUID hóa đơn.
+            // Luồng đối soát vẫn dựa trên paymentLinkId/orderCode, không dựa trên description.
+            description: `HD${invoice.id.replace(/-/g, "").slice(-22)}`,
             returnUrl,
             cancelUrl,
             buyerName,
@@ -639,17 +717,15 @@ export class CustomerInvoicesService {
         );
     }
 
-    async hasOverdueInvoicesForContract(params: {
-        contractId: string;
+    async hasOutstandingInvoicesForCustomer(params: {
         customerId: string;
     }) {
         const count = await this.prisma.invoice.count({
             where: {
-                contractId: params.contractId,
                 customerId: params.customerId,
-                status: "OVERDUE",
+                status: { in: ["UNPAID", "OVERDUE"] },
             },
         });
-        return { hasOverdueInvoices: count > 0, overdueInvoiceCount: count };
+        return { hasOutstandingInvoices: count > 0, outstandingInvoiceCount: count };
     }
 }

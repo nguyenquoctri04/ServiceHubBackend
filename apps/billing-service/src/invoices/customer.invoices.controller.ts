@@ -75,10 +75,10 @@ export class CustomerInvoicesController {
         return this.service.checkPaymentStatus(payload);
     }
 
-    @MessagePattern({ cmd: CustomerPatterns.CHECK_CONTRACT_OVERDUE_INVOICES })
-    hasOverdueInvoicesForContract(
-        @Payload() payload: { contractId: string; customerId: string },
+    @MessagePattern({ cmd: CustomerPatterns.CHECK_CUSTOMER_OUTSTANDING_INVOICES })
+    hasOutstandingInvoicesForCustomer(
+        @Payload() payload: { customerId: string },
     ) {
-        return this.service.hasOverdueInvoicesForContract(payload);
+        return this.service.hasOutstandingInvoicesForCustomer(payload);
     }
 }

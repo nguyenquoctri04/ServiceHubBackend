@@ -616,6 +616,25 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             );
         }
 
+        if (transitionedToPaid) {
+            await this.outboxService.publishLocal(tx, {
+                eventType: BillingEventPatterns.PAYMENT_RECEIVED,
+                aggregateType: "INVOICE",
+                aggregateId: payment.invoice.id,
+                aggregateRevision: (payment.invoice.revision || 1) + 1,
+                orderingKey: payment.invoice.contractId || payment.invoice.id,
+                payload: {
+                    invoiceId: payment.invoice.id,
+                    invoiceNumber: payment.invoice.invoiceNumber,
+                    contractId: payment.invoice.contractId,
+                    customerId: payment.invoice.customerId,
+                    providerId: payment.invoice.providerId,
+                    amount: amountPaid,
+                    paidAt: (payment.paidAt ?? paidAt).toISOString(),
+                },
+            });
+        }
+
         return transitionedToPaid;
     }
 

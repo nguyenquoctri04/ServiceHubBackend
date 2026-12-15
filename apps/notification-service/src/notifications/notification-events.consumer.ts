@@ -71,6 +71,12 @@ const formatVnd = (val: unknown): string => {
 };
 
 export const NOTIFICATION_EVENT_SPECS: Record<string, EventTemplateSpec> = {
+  [ContractEventPatterns.SERVICE_REGISTRATION_REQUESTED]: {
+    recipients: ['PROVIDER'],
+    entityType: 'CONTRACT',
+    title: 'Có yêu cầu đăng ký dịch vụ mới',
+    buildContent: (p) => `Khách hàng đã gửi yêu cầu đăng ký dịch vụ ${p.serviceName || ''} (hợp đồng ${p.contractNumber || ''}). Vui lòng xem và xử lý yêu cầu.`,
+  },
   [ContractEventPatterns.SENT_FOR_SIGNING]: {
     recipients: ['CUSTOMER'],
     entityType: 'CONTRACT',
@@ -172,10 +178,16 @@ export const NOTIFICATION_EVENT_SPECS: Record<string, EventTemplateSpec> = {
     buildContent: (p) => p.message || `Hóa đơn trị giá ${formatVnd(p.totalAmount)} sắp tới hạn thanh toán.`,
   },
   [BillingEventPatterns.INVOICE_PAID]: {
-    recipients: ['PROVIDER', 'CUSTOMER'],
+    recipients: ['PROVIDER'],
     entityType: 'INVOICE',
     title: 'Thanh toán hóa đơn thành công',
     buildContent: (p) => `Hóa đơn ${p.invoiceNumber || ''} (${formatVnd(p.amount ?? p.totalAmount)}) đã thanh toán thành công.`,
+  },
+  [BillingEventPatterns.PAYMENT_RECEIVED]: {
+    recipients: ['CUSTOMER'],
+    entityType: 'INVOICE',
+    title: 'Thanh toán hóa đơn thành công',
+    buildContent: (p) => `Bạn đã thanh toán thành công hóa đơn ${p.invoiceNumber || ''} với số tiền ${formatVnd(p.amount)}.`,
   },
   [BillingEventPatterns.INVOICE_MARKED_OVERDUE]: {
     recipients: ['CUSTOMER', 'PROVIDER'],
@@ -443,6 +455,9 @@ export class NotificationEventsController {
   @EventPattern(ContractEventPatterns.SENT_FOR_SIGNING)
   onSentForSigning(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }
 
+  @EventPattern(ContractEventPatterns.SERVICE_REGISTRATION_REQUESTED)
+  onServiceRegistrationRequested(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }
+
   @EventPattern(ContractEventPatterns.SIGN_REMINDER)
   onSignReminder(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }
 
@@ -490,6 +505,9 @@ export class NotificationEventsController {
 
   @EventPattern(BillingEventPatterns.INVOICE_PAID)
   onInvoicePaid(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }
+
+  @EventPattern(BillingEventPatterns.PAYMENT_RECEIVED)
+  onPaymentReceived(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }
 
   @EventPattern(BillingEventPatterns.INVOICE_MARKED_OVERDUE)
   onInvoiceOverdue(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }

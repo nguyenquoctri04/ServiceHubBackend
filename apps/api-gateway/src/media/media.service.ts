@@ -30,17 +30,36 @@ export class MediaService {
     return this.uploadToFolder(file, 'ServiceHub/Conversation');
   }
 
-  private async uploadToFolder(file: any, folder: string): Promise<string> {
+  async uploadServiceMedia(
+    file: any,
+    providerId: string,
+    mediaType: 'IMAGE' | 'VIDEO',
+  ): Promise<string> {
+    return this.uploadToFolder(
+      file,
+      `ServiceHub/Services/${providerId}`,
+      mediaType === 'VIDEO' ? 'video' : 'image',
+    );
+  }
+
+  private async uploadToFolder(
+    file: any,
+    folder: string,
+    resourceType: 'auto' | 'image' | 'video' = 'auto',
+  ): Promise<string> {
     return new Promise((resolve, reject) => {
       const uploadStream = cloudinary.uploader.upload_stream(
         {
           folder,
-          resource_type: 'auto',
+          resource_type: resourceType,
         },
         (error, result) => {
           if (error) {
             this.logger.error('Failed to upload file to Cloudinary', error);
             return reject(error);
+          }
+          if (!result?.secure_url) {
+            return reject(new Error('Cloudinary did not return a secure URL'));
           }
           resolve(result.secure_url);
         },

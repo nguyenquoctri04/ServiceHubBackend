@@ -1,4 +1,4 @@
-import { IsBoolean, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, ValidateNested, IsArray, IsEnum, Max, MaxLength, Min } from 'class-validator';
+import { ArrayMaxSize, IsBoolean, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, ValidateNested, IsArray, IsEnum, Max, MaxLength, Min } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 
 export enum ServiceType {
@@ -138,7 +138,9 @@ export class CreateServiceDto {
   prices: ServicePriceDto[];
 
   @IsArray()
+  @ArrayMaxSize(12, { message: 'Mỗi dịch vụ tối đa 12 tệp ảnh và video' })
   @IsString({ each: true })
+  @MaxLength(1000, { each: true })
   @IsOptional()
   images?: string[];
 

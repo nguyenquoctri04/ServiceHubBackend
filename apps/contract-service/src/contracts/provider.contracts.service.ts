@@ -9,6 +9,11 @@ import { createHash } from 'node:crypto';
 import { ContractPdfRendererService } from './contract-pdf-renderer.service';
 import { ContractRealtimeService } from './contract-realtime.service';
 import { PenaltyCapValidatorService } from '../triggers/validators/penalty-cap-validator.service';
+import {
+  findTermOverlapWithTemplate,
+  normalizeClauseText,
+  parseTermTitleAndBody,
+} from './contract-clause-dedup.util';
 /**
  * Payload interface for creating a contract.
  */
@@ -187,13 +192,16 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       while (totalChecked < MAX_FILES_PER_STARTUP) {
         const queryOptions: any = {
           where: {
-            // Cloudinary là nơi lưu trữ hợp lệ; không xem URL đó là file hỏng.
-            // Chỉ giữ xử lý tương thích cho URL storage cũ.
-            pdfUrl: { contains: 'storage.servicehub.vn' },
+            // Cloudinary là nơi lưu trữ hợp lệ khi tải được; chỉ quét URL storage cũ hoặc bản ghi thiếu hash/URL.
+            OR: [
+              { pdfUrl: { contains: 'storage.servicehub.vn' } },
+              { pdfUrl: '' },
+              { hashContract: null },
+            ],
           },
           include: {
             contract: {
-              include: { services: true, terms: { include: { term: true } }, files: true },
+              include: { services: true, terms: { include: { term: true } }, files: { orderBy: { id: 'desc' }, take: 1 } },
             },
           },
           take: BATCH_SIZE,
@@ -322,16 +330,27 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
 
     await this.checkCustomer(dto.customerId);
 
+    let targetRoom: {
+      id: string;
+      status?: string;
+      roomTypeId?: string | null;
+      propertyId?: string | null;
+      floorStatus?: string;
+      blockStatus?: string;
+      propertyStatus?: string;
+    } | null = null;
+
     if (dto.roomId) {
       try {
-        const rooms = await this.secureRpc.send<any>(
+        const rooms = await this.secureRpc.send<any[]>(
           this.catalogClient,
-          { cmd: ProviderBillingPatterns.CATALOG_ROOMS_BY_IDS },
-          [dto.roomId]
+          { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER },
+          { providerId, roomIds: [dto.roomId] },
         );
-        if (!rooms || rooms.length === 0 || rooms[0].id !== dto.roomId) {
+        if (!Array.isArray(rooms) || rooms.length === 0 || rooms[0].id !== dto.roomId) {
           throw new RpcException({ statusCode: 404, message: 'Room not found' });
         }
+        targetRoom = rooms[0];
       } catch (error) {
         if (error instanceof RpcException) throw error;
         throw new RpcException({ statusCode: 400, message: 'Invalid room ID' });
@@ -367,6 +386,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     }
 
     let finalServices = dto.services || [];
+    let resolvedPrices: any[] = [];
     if (dto.services && dto.services.length > 0) {
       const ids = [...new Set(dto.services.map((s) => s.servicePriceId))];
       try {
@@ -379,6 +399,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         if (!prices || prices.length !== ids.length) {
           throw new RpcException({ statusCode: 400, message: 'Có dịch vụ không hợp lệ hoặc không thuộc nhà cung cấp.' });
         }
+        resolvedPrices = prices;
 
         const currentPriceIds = new Set(ids);
         const resolvedServices = [...dto.services];
@@ -399,6 +420,9 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           }
         }
         finalServices = resolvedServices;
+        if (targetRoom) {
+          this.assertRoomMatchesServiceRoomType(targetRoom, resolvedPrices);
+        }
       } catch (error: any) {
         if (error instanceof RpcException) throw error;
         this.logger.warn(`Could not validate/resolve accompanying services: ${error?.message || error}`);
@@ -408,6 +432,16 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     const contractNumber = await this.generateContractNumber();
     const startDate = dto.startDate ? new Date(dto.startDate) : new Date();
     if (dto.templateId) await this.ensureTemplateAvailable(providerId, dto.templateId);
+
+    if (dto.termIds !== undefined) {
+      const effectiveTemplate = dto.termIds.length > 0
+        ? await this.resolveEffectiveTemplateForContract(providerId, {
+            templateId: dto.templateId,
+            priceList: resolvedPrices,
+          })
+        : null;
+      await this.validateTermSelection(dto.termIds, effectiveTemplate);
+    }
 
     if (dto.depositAmount !== undefined || dto.termsParameters !== undefined) {
       const valResult = this.penaltyCapValidator.validateClauseParameters({
@@ -447,7 +481,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
             }))
           } : undefined,
           terms: dto.termIds?.length ? {
-            create: dto.termIds.map(termId => ({ termId, createdAt: new Date() }))
+            create: dto.termIds.map((termId, idx) => ({ termId, createdAt: new Date(Date.now() + idx) }))
           } : undefined
         },
         include: { services: true, terms: true }
@@ -470,7 +504,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     await this.assertProviderNotRestricted(providerId);
     const existing = await this.prisma.contract.findFirst({
       where: { id: contractId, providerId },
-      include: { services: true, terms: { include: { term: true } }, files: true },
+      include: { services: true, terms: { include: { term: true } }, files: { orderBy: { id: 'desc' }, take: 1 } },
     });
 
     if (!existing) {
@@ -485,10 +519,22 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       throw new RpcException({ statusCode: 400, message: 'Nhà cung cấp quản lý bất động sản bắt buộc phải chọn phòng.' });
     }
 
+    let targetRoom: {
+      id: string;
+      status?: string;
+      roomTypeId?: string | null;
+      propertyId?: string | null;
+      floorStatus?: string;
+      blockStatus?: string;
+      propertyStatus?: string;
+    } | null = null;
+
     if (dto.roomId) {
       const rooms = await this.secureRpc.send<Array<{
         id: string;
         status?: string;
+        roomTypeId?: string | null;
+        propertyId?: string | null;
         floorStatus?: string;
         blockStatus?: string;
         propertyStatus?: string;
@@ -496,7 +542,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         this.catalogClient, { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER }, { providerId, roomIds: [dto.roomId] },
       );
       if (rooms.length !== 1) throw new RpcException({ statusCode: 400, message: 'Phòng không thuộc nhà cung cấp.' });
-      const targetRoom = rooms[0];
+      targetRoom = rooms[0];
       if (targetRoom.status && targetRoom.status !== 'ACTIVE') {
         throw new RpcException({ statusCode: 400, message: 'Phòng đã chọn không ở trạng thái hoạt động hoặc đang bảo trì.' });
       }
@@ -542,6 +588,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       }
     }
     let finalServices = dto.services;
+    let resolvedPrices: any[] | undefined;
     if (dto.services !== undefined) {
       const ids = [...new Set(dto.services.map((service) => service.servicePriceId))];
       if (!ids.length || ids.length !== dto.services.length) throw new RpcException({ statusCode: 400, message: 'Dịch vụ hợp đồng không hợp lệ.' });
@@ -554,6 +601,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           { providerId, priceIds: ids },
           10000,
         );
+        resolvedPrices = prices || [];
 
         const currentPriceIds = new Set(ids);
         const resolvedServices = [...dto.services];
@@ -575,16 +623,90 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         }
         finalServices = resolvedServices;
       } catch (err: any) {
+        if (err instanceof RpcException) throw err;
         this.logger.warn(`Could not resolve required accompanying services: ${err?.message || err}`);
       }
     }
-    if (dto.termIds !== undefined) {
-      const ids = [...new Set(dto.termIds)];
-      if (ids.length !== dto.termIds.length) throw new RpcException({ statusCode: 400, message: 'Điều khoản hợp đồng không hợp lệ.' });
-      const count = await this.prisma.term.count({ where: { id: { in: ids }, status: 'ACTIVE' } });
-      if (count !== ids.length) throw new RpcException({ statusCode: 400, message: 'Có điều khoản không còn hiệu lực.' });
+
+    const effectiveRoomIdForValidation = dto.roomId !== undefined ? dto.roomId : existing.roomId;
+    if (effectiveRoomIdForValidation) {
+      let roomForTypeCheck = targetRoom;
+      let pricesForTypeCheck = resolvedPrices;
+
+      if (!pricesForTypeCheck && existing.services?.length) {
+        pricesForTypeCheck = await this.secureRpc.send<any[]>(
+          this.catalogClient,
+          { cmd: CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER },
+          { providerId, priceIds: existing.services.map((s) => s.servicePriceId) },
+          10000,
+        ).catch(() => []);
+      }
+
+      const hasRoomTypeConstraint = Array.isArray(pricesForTypeCheck)
+        && pricesForTypeCheck.some((p) => Boolean(p?.service?.roomTypeId));
+
+      if (!roomForTypeCheck && hasRoomTypeConstraint) {
+        const rooms = await this.secureRpc.send<any[]>(
+          this.catalogClient,
+          { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER },
+          { providerId, roomIds: [effectiveRoomIdForValidation] },
+        ).catch(() => []);
+        if (Array.isArray(rooms) && rooms.length === 1) {
+          roomForTypeCheck = rooms[0];
+        }
+      }
+
+      if (roomForTypeCheck && Array.isArray(pricesForTypeCheck) && pricesForTypeCheck.length > 0) {
+        this.assertRoomMatchesServiceRoomType(roomForTypeCheck, pricesForTypeCheck);
+      }
     }
     if (dto.templateId !== undefined) await this.ensureTemplateAvailable(providerId, dto.templateId);
+
+    const shouldResolveTemplateForTerms =
+      (dto.termIds !== undefined && dto.termIds.length > 0) ||
+      (dto.termIds === undefined && (finalServices !== undefined || dto.templateId !== undefined) && existing.terms.length > 0);
+
+    let effectiveTemplateForTerms: ContractTemplate | null = null;
+    if (shouldResolveTemplateForTerms) {
+      const priceIdsForTemplate = (finalServices ?? existing.services).map((s) => s.servicePriceId);
+      if (resolvedPrices === undefined && !dto.templateId && priceIdsForTemplate.length > 0) {
+        resolvedPrices = await this.secureRpc.send<any[]>(
+          this.catalogClient,
+          { cmd: CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER },
+          { providerId, priceIds: priceIdsForTemplate },
+          10000,
+        ).catch(() => []);
+      }
+      effectiveTemplateForTerms = await this.resolveEffectiveTemplateForContract(providerId, {
+        templateId: dto.templateId,
+        priceList: resolvedPrices,
+      });
+    }
+
+    if (dto.termIds !== undefined) {
+      await this.validateTermSelection(dto.termIds, effectiveTemplateForTerms);
+    }
+
+    let prunedTermIdsOnTemplateChange: string[] | undefined;
+    if (dto.termIds === undefined && effectiveTemplateForTerms?.content && existing.terms.length > 0) {
+      const remaining = existing.terms
+        .filter((item) => {
+          const content = item.term?.content;
+          if (!content) return true;
+          return !findTermOverlapWithTemplate(
+            { id: item.termId, content },
+            effectiveTemplateForTerms!.content,
+          );
+        })
+        .map((item) => item.termId);
+
+      if (remaining.length !== existing.terms.length) {
+        prunedTermIdsOnTemplateChange = remaining;
+        this.logger.log(
+          `[updateContract] Tự động loại bỏ ${existing.terms.length - remaining.length} điều khoản đã có trong mẫu hợp đồng mới cho ${contractId}`,
+        );
+      }
+    }
 
     // Kiểm tra xem nội dung hợp đồng có thay đổi hay không so với bản hiện tại
     const normalizeDate = (d: any) => {
@@ -611,8 +733,9 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     }
 
     let termsChanged = false;
-    if (dto.termIds !== undefined) {
-      const newTermIds = [...new Set(dto.termIds)];
+    const effectiveNextTermIds = dto.termIds !== undefined ? dto.termIds : prunedTermIdsOnTemplateChange;
+    if (effectiveNextTermIds !== undefined) {
+      const newTermIds = [...new Set(effectiveNextTermIds)];
       const existingTermIds = existing.terms.map((t) => t.termId);
       if (newTermIds.length !== existingTermIds.length) {
         termsChanged = true;
@@ -642,7 +765,8 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     }
 
     const hasChanged = isRequestDraft || roomIdChanged || startDateChanged || endDateChanged || requireSignatureChanged || templateChanged || servicesChanged || termsChanged || depositAmountChanged || termsParametersChanged;
-    const hasExistingSigningFile = Boolean(existing.files?.[0]?.hashContract);
+    const latestFile = existing.files?.[0];
+    const hasExistingSigningFile = Boolean(latestFile) && !(await this.isSigningFileBrokenOrIncomplete(latestFile));
 
     // Nếu không có bất kỳ thông tin nào thay đổi và đã có sẵn file hợp đồng
     // -> Giữ nguyên file snapshot PDF và giữ nguyên toàn bộ chữ ký số, không bắt ký lại
@@ -708,13 +832,19 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
               })),
             },
           }),
-          ...(dto.termIds !== undefined && {
-            terms: { deleteMany: {}, create: dto.termIds.map((termId) => ({ termId, createdAt: new Date() })) },
+          ...(effectiveNextTermIds !== undefined && {
+            terms: {
+              deleteMany: {},
+              create: effectiveNextTermIds.map((termId, idx) => ({
+                termId,
+                createdAt: new Date(Date.now() + idx),
+              })),
+            },
           }),
           ...(dto.depositAmount !== undefined && { depositAmount: dto.depositAmount }),
           ...(dto.termsParameters !== undefined && { termsParameters: dto.termsParameters }),
         },
-        include: { services: true, terms: { include: { term: true } }, files: true },
+        include: { services: true, terms: { include: { term: true } }, files: { orderBy: { id: 'desc' }, take: 1 } },
       });
     };
 
@@ -726,7 +856,10 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       : await executeUpdate(this.prisma);
 
     // Khi có thay đổi thực sự: Tự động tạo file PDF snapshot và băm SHA-256 mới
-    if (finalServices !== undefined && finalServices.length > 0) {
+    const hasServicesAfterUpdate =
+      (finalServices !== undefined && finalServices.length > 0) ||
+      (Array.isArray(updated?.services) && updated.services.length > 0);
+    if (hasServicesAfterUpdate) {
       try {
         const file = await this.createSigningFile(providerId, contractId, updated);
         return {
@@ -736,6 +869,14 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         } as any;
       } catch (err: any) {
         this.logger.error(`Error finalizing contract PDF snapshot: ${err?.message || err}`);
+        try {
+          await this.prisma.contractFile?.updateMany?.({
+            where: { contractId },
+            data: { hashContract: null },
+          });
+        } catch (invalidateErr: any) {
+          this.logger.warn(`Failed to invalidate stale contract file hash for ${contractId}: ${invalidateErr?.message || invalidateErr}`);
+        }
       }
     }
 
@@ -757,7 +898,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       include: {
         services: true,
         terms: { include: { term: true } },
-        files: true,
+        files: { orderBy: { id: 'desc' }, take: 1 },
       },
     });
 
@@ -781,9 +922,11 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       orderBy: { id: 'desc' },
     });
 
+    const needsRegenerateFile = await this.isSigningFileBrokenOrIncomplete(file);
+
     if (existing.requireSignature) {
-      if (!file) {
-        // Chỉ tạo snapshot khi chưa có file; thay PDF hiện tại sẽ làm chữ ký cũ mất hiệu lực.
+      if (needsRegenerateFile) {
+        // Chỉ tạo lại snapshot khi thiếu file, thiếu hash, hoặc URL không thể tải (storage cũ / 401).
         file = await this.createSigningFile(providerId, contractId, existing);
       }
       // Kiểm tra chữ ký của Provider qua signature-service
@@ -803,7 +946,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           message: 'Hợp đồng này yêu cầu chữ ký điện tử. Nhà cung cấp phải ký hợp đồng trước khi gửi cho khách hàng.',
         });
       }
-    } else if (!file) {
+    } else if (needsRegenerateFile) {
       await this.createSigningFile(providerId, contractId, existing);
     }
 
@@ -861,16 +1004,44 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     return contract;
   }
 
+  /**
+   * Checks whether a ContractFile record is missing, incomplete, pointing to legacy storage,
+   * or referencing a restricted/unavailable Cloudinary asset.
+   */
+  private async isSigningFileBrokenOrIncomplete(
+    file?: { pdfUrl?: string | null; hashContract?: string | null } | null,
+  ): Promise<boolean> {
+    if (!file || !file.pdfUrl || !file.hashContract) {
+      return true;
+    }
+    if (file.pdfUrl.includes('storage.servicehub.vn')) {
+      return true;
+    }
+    if (file.pdfUrl.startsWith('data:application/pdf;base64,')) {
+      return file.pdfUrl.slice('data:application/pdf;base64,'.length).length === 0;
+    }
+    if (file.pdfUrl.includes('res.cloudinary.com')) {
+      try {
+        const response = await fetch(file.pdfUrl, { method: 'HEAD', signal: AbortSignal.timeout(3000) });
+        return !response.ok;
+      } catch {
+        // Avoid invalidating existing signed files on transient network timeouts.
+        return false;
+      }
+    }
+    return false;
+  }
+
   async findSigningFile(providerId: string, contractId: string) {
-    let file = await this.prisma.contractFile.findFirst({
+    const file = await this.prisma.contractFile.findFirst({
       where: { contractId, contract: { providerId } },
       orderBy: { id: 'desc' },
       select: { id: true, pdfUrl: true, hashContract: true },
     });
-    if (!file) {
+    if (await this.isSigningFileBrokenOrIncomplete(file)) {
       const existing = await this.prisma.contract.findFirst({
         where: { id: contractId, providerId },
-        include: { services: true, terms: { include: { term: true } }, files: true },
+        include: { services: true, terms: { include: { term: true } }, files: { orderBy: { id: 'desc' }, take: 1 } },
       });
       if (!existing) throw new RpcException({ statusCode: 404, message: 'Contract not found' });
       const created = await this.createSigningFile(providerId, contractId, existing);
@@ -880,10 +1051,18 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async createSigningFile(providerId: string, contractId: string, existingContract?: any) {
-    const contract = existingContract || await this.prisma.contract.findFirst({
-      where: { id: contractId, providerId },
-      include: { services: true, terms: { include: { term: true } }, files: true },
-    });
+    const hasRequiredRelations =
+      existingContract &&
+      Array.isArray(existingContract.services) &&
+      Array.isArray(existingContract.terms) &&
+      existingContract.terms.every((t: any) => t?.term !== undefined);
+
+    const contract = hasRequiredRelations
+      ? existingContract
+      : await this.prisma.contract.findFirst({
+          where: { id: contractId, providerId },
+          include: { services: true, terms: { include: { term: true } }, files: { orderBy: { id: 'desc' }, take: 1 } },
+        });
     if (!contract) throw new RpcException({ statusCode: 404, message: 'Contract not found' });
 
     // 1. Chạy song song các RPC calls để tải đầy đủ thông tin bên A, bên B, phòng và giá dịch vụ
@@ -949,6 +1128,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       quantity: number | string;
       unitPrice: number | string;
       totalPrice: number | string;
+      serviceType?: string | null;
       contractTemplateId?: string | null;
     }> = [];
     let totalMonthlyPrice = 0;
@@ -964,6 +1144,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         quantity: qty,
         unitPrice,
         totalPrice: lineTotal,
+        serviceType: priceInfo?.service?.serviceType,
         contractTemplateId: priceInfo?.service?.contractTemplateId,
       });
     });
@@ -975,7 +1156,9 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     } : null;
 
     // 2. Xác định ContractTemplate được gán cho dịch vụ hoặc mặc định theo loại
-    const templateId = serviceItems.find((s) => s.contractTemplateId)?.contractTemplateId;
+    const templateId =
+      serviceItems.find((s) => s.serviceType !== 'ADDITION' && s.contractTemplateId)?.contractTemplateId ||
+      serviceItems.find((s) => s.contractTemplateId)?.contractTemplateId;
     let template: any = null;
     if (templateId) {
       template = await this.prisma.contractTemplate.findUnique({ where: { id: templateId } });
@@ -1076,7 +1259,9 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           '',
       },
       services: serviceItems,
-      terms: contract.terms.map((item) => ({ id: item.term.id, content: item.term.content })),
+      terms: this.sortContractTermEntries(contract.terms || [])
+        .filter((item): item is { term: { id: string; content: string } } => Boolean(item?.term?.id && item?.term?.content))
+        .map((item) => ({ id: item.term.id, content: item.term.content })),
       room: roomInfo,
       totalMonthlyPrice,
       depositAmount: (contract as any).depositAmount ? Number((contract as any).depositAmount) : 0,
@@ -1381,7 +1566,9 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
             price: Number(price?.price ?? 0),
           };
         }),
-        terms: contract.terms?.map((item) => item.term).filter((term): term is Term => term !== null),
+        terms: this.sortContractTermEntries(contract.terms || [])
+          .map((item) => item.term)
+          .filter((term): term is Term => term !== null && term !== undefined),
       } as EnrichedContract;
     });
   }
@@ -1655,11 +1842,123 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     if (!template) throw new RpcException({ statusCode: 400, message: 'Mẫu hợp đồng không thuộc nhà cung cấp.' });
   }
 
+  private async resolveEffectiveTemplateForContract(
+    providerId: string,
+    options: { templateId?: string | null; priceList?: any[] },
+  ): Promise<ContractTemplate | null> {
+    const priceList = Array.isArray(options.priceList) ? options.priceList : [];
+    const resolvedTemplateId =
+      options.templateId ||
+      priceList.find((p) => p?.service?.serviceType !== 'ADDITION' && p?.service?.contractTemplateId)?.service?.contractTemplateId ||
+      priceList.find((p) => p?.service?.contractTemplateId)?.service?.contractTemplateId ||
+      null;
+
+    if (!resolvedTemplateId) {
+      return null;
+    }
+
+    if (this.prisma.contractTemplate?.findFirst) {
+      return this.prisma.contractTemplate.findFirst({
+        where: {
+          id: resolvedTemplateId,
+          OR: [{ providerId }, { providerId: null }],
+        },
+      });
+    }
+    if (this.prisma.contractTemplate?.findUnique) {
+      return this.prisma.contractTemplate.findUnique({ where: { id: resolvedTemplateId } });
+    }
+    return null;
+  }
+
+  private async validateTermSelection(
+    termIds: string[],
+    template: ContractTemplate | null,
+  ): Promise<void> {
+    if (!Array.isArray(termIds)) {
+      throw new RpcException({ statusCode: 400, message: 'Điều khoản hợp đồng không hợp lệ.' });
+    }
+    const ids = [...new Set(termIds)];
+    if (ids.length !== termIds.length) {
+      throw new RpcException({ statusCode: 400, message: 'Điều khoản hợp đồng không hợp lệ.' });
+    }
+    if (ids.length === 0) {
+      return;
+    }
+
+    if (this.prisma.term?.findMany) {
+      const foundTerms = await this.prisma.term.findMany({
+        where: { id: { in: ids }, status: 'ACTIVE' },
+        select: { id: true, content: true },
+      });
+      if (foundTerms.length !== ids.length) {
+        throw new RpcException({ statusCode: 400, message: 'Có điều khoản không còn hiệu lực.' });
+      }
+
+      const seenContents = new Set<string>();
+      for (const term of foundTerms) {
+        const normContent = normalizeClauseText(
+          (term.content || '').trim().replace(/^ĐIỀU\s+\d+[\.:\s\-]*/i, ''),
+        );
+        if (normContent && seenContents.has(normContent)) {
+          throw new RpcException({
+            statusCode: 400,
+            message: 'Danh sách điều khoản bổ sung có nội dung bị trùng lặp.',
+          });
+        }
+        if (normContent) seenContents.add(normContent);
+
+        if (template?.content) {
+          const overlap = findTermOverlapWithTemplate(term, template.content);
+          if (overlap) {
+            const parsed = parseTermTitleAndBody(term.content);
+            const termLabel = parsed.title || 'đã chọn';
+            throw new RpcException({
+              statusCode: 400,
+              message: `Điều khoản "${termLabel}" đã có trong mẫu hợp đồng gắn với dịch vụ (${overlap.matchedSectionHeading}), không thể chọn trùng.`,
+            });
+          }
+        }
+      }
+      return;
+    }
+
+    if (this.prisma.term?.count) {
+      const count = await this.prisma.term.count({ where: { id: { in: ids }, status: 'ACTIVE' } });
+      if (count !== ids.length) {
+        throw new RpcException({ statusCode: 400, message: 'Có điều khoản không còn hiệu lực.' });
+      }
+    }
+  }
+
+  private sortContractTermEntries<
+    T extends {
+      termId?: string;
+      createdAt?: Date | string | null;
+      term?: (Partial<Term> & { id?: string; content?: string; createdAt?: Date | string | null }) | null;
+    },
+  >(entries: T[]): T[] {
+    return [...entries].sort((a, b) => {
+      const aTime = a?.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const bTime = b?.createdAt ? new Date(b.createdAt).getTime() : 0;
+      if (aTime !== bTime) return aTime - bTime;
+      const aTermTime = a?.term?.createdAt ? new Date(a.term.createdAt).getTime() : 0;
+      const bTermTime = b?.term?.createdAt ? new Date(b.term.createdAt).getTime() : 0;
+      if (aTermTime !== bTermTime) return aTermTime - bTermTime;
+      const aId = a?.termId ?? a?.term?.id ?? '';
+      const bId = b?.termId ?? b?.term?.id ?? '';
+      return aId.localeCompare(bId);
+    });
+  }
+
   /**
-   * Retrieves all terms (globally available).
+   * Retrieves all active terms (globally available).
    */
-  async findTerms(providerId: string): Promise<Term[]> {
-    return this.prisma.term.findMany();
+  async findTerms(_providerId: string): Promise<Term[]> {
+    return this.prisma.term.findMany({
+      where: { status: 'ACTIVE' },
+      orderBy: { createdAt: 'asc' },
+    });
   }
 
   async getContractsByIds(contractIds: string[]) {
@@ -3542,5 +3841,56 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     });
 
     return { originalContract: contract, newContract };
+  }
+
+  /**
+   * Ensures the selected room belongs to the exact roomType and property linked
+   * to the lodging service(s) in the contract.
+   */
+  private assertRoomMatchesServiceRoomType(
+    targetRoom: {
+      roomTypeId?: string | null;
+      propertyId?: string | null;
+    },
+    priceList: Array<{
+      service?: {
+        id?: string;
+        name?: string;
+        roomTypeId?: string | null;
+        roomType?: { id?: string; typeName?: string; propertyId?: string | null } | null;
+      } | null;
+    }>,
+  ): void {
+    const roomTypeServices = (priceList || [])
+      .map((item) => item?.service)
+      .filter((svc): svc is NonNullable<typeof svc> & { roomTypeId: string } => Boolean(svc?.roomTypeId));
+
+    if (roomTypeServices.length === 0) return;
+
+    const distinctRoomTypeIds = [...new Set(roomTypeServices.map((svc) => svc.roomTypeId))];
+    if (distinctRoomTypeIds.length > 1) {
+      throw new RpcException({
+        statusCode: 400,
+        message: 'Không thể chọn nhiều dịch vụ gắn với các loại phòng khác nhau trong cùng một hợp đồng.',
+      });
+    }
+
+    const requiredService = roomTypeServices[0];
+    const requiredRoomTypeId = requiredService.roomTypeId;
+    const requiredPropertyId = requiredService.roomType?.propertyId ?? null;
+
+    if (targetRoom.roomTypeId && targetRoom.roomTypeId !== requiredRoomTypeId) {
+      throw new RpcException({
+        statusCode: 400,
+        message: `Phòng đã chọn không khớp với loại phòng của dịch vụ "${requiredService.name || 'lưu trú'}".`,
+      });
+    }
+
+    if (requiredPropertyId && targetRoom.propertyId && targetRoom.propertyId !== requiredPropertyId) {
+      throw new RpcException({
+        statusCode: 400,
+        message: `Phòng đã chọn không thuộc bất động sản của dịch vụ "${requiredService.name || 'lưu trú'}".`,
+      });
+    }
   }
 }

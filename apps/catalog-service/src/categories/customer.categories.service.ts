@@ -1,4 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
+import { pickCoverImageUrl } from "../services/service-media.util";
 import { ClientProxy } from "@nestjs/microservices";
 import { SecureRpcService } from "@app/common";
 
@@ -329,7 +330,7 @@ export class CustomerCategoriesService {
                     providerId: service.providerId,
                     title: service.name,
                     category: service.category.name,
-                    image: service.images[0]?.imageUrl ?? "",
+                    image: pickCoverImageUrl(service.images) ?? "",
                     price: service.prices[0]?.price
                         ? Number(service.prices[0].price)
                         : 0,

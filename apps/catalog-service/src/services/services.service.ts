@@ -9,6 +9,7 @@ import { Prisma, ServiceStatus } from '@prisma/client-catalog';
 import { Cron } from '@nestjs/schedule';
 
 import { ServiceQueryDto } from './dto/service-query.dto';
+import { validateAndNormalizeServiceMedia } from './service-media.util';
 
 export interface ProviderInfo {
   id: string;
@@ -68,6 +69,17 @@ export class ServicesService {
       }
     }
 
+    if (dto.serviceType !== 'NORMAL' && dto.roomTypeId) {
+      throw new RpcException({ status: 400, message: 'Chỉ dịch vụ gói chính mới được gắn loại phòng.' });
+    }
+
+    const normalizedMedia = dto.images !== undefined
+      ? validateAndNormalizeServiceMedia(dto.images, {
+          cloudName: this.configService.get<string>('CLOUDINARY_CLOUD_NAME'),
+          cloudinaryUrl: this.configService.get<string>('CLOUDINARY_URL'),
+        })
+      : undefined;
+
     // Chỉ lưu dịch vụ sau khi mô hình phân loại nội dung thành công.
     const status = await this.detectToxicity([dto.name, dto.description].filter(Boolean).join('\n'))
       ?? ServiceStatus.PENDING;
@@ -75,7 +87,7 @@ export class ServicesService {
     // 4. Save to Database (Prisma Transaction)
     return this.executeCreateServiceTransaction(
       providerId,
-      dto,
+      normalizedMedia ? { ...dto, images: normalizedMedia } : dto,
       finalAddress,
       finalLat,
       finalLng,
@@ -175,6 +187,15 @@ export class ServicesService {
           select: {
             id: true,
             name: true,
+            serviceType: true,
+            roomTypeId: true,
+            roomType: {
+              select: {
+                id: true,
+                typeName: true,
+                propertyId: true,
+              },
+            },
             contractTemplateId: true,
             requirements: {
               where: { status: 'ACTIVE' },
@@ -397,9 +418,16 @@ export class ServicesService {
             },
           },
           requirements: { select: { additionalServiceId: true } },
+          roomType: {
+            select: {
+              id: true,
+              typeName: true,
+              propertyId: true,
+              property: { select: { id: true, propertyName: true } },
+            },
+          },
           images: {
             orderBy: { displayOrder: 'asc' },
-            take: 1,
           },
         },
       }),
@@ -419,6 +447,14 @@ export class ServicesService {
       include: {
         category: true,
         billingRule: true,
+        roomType: {
+          select: {
+            id: true,
+            typeName: true,
+            propertyId: true,
+            property: { select: { id: true, propertyName: true } },
+          },
+        },
         prices: {
           orderBy: { createdAt: 'desc' },
           include: { tiers: { orderBy: { fromValue: 'asc' } } },
@@ -450,12 +486,33 @@ export class ServicesService {
         billingRuleId: true,
         name: true,
         description: true,
+        serviceType: true,
         status: true,
       },
     });
     if (!existing) {
       throw new RpcException({ status: 404, message: 'Service not found' });
     }
+
+    const effectiveServiceType = dto.serviceType ?? existing.serviceType;
+    if (effectiveServiceType !== 'NORMAL' && dto.roomTypeId) {
+      throw new RpcException({ status: 400, message: 'Chỉ dịch vụ gói chính mới được gắn loại phòng.' });
+    }
+    const resolvedRoomTypeUpdate =
+      effectiveServiceType !== 'NORMAL'
+        ? null
+        : dto.roomTypeId;
+
+    if (dto.serviceType !== 'NORMAL' && dto.roomTypeId) {
+      throw new RpcException({ status: 400, message: 'Chỉ dịch vụ gói chính mới được gắn loại phòng.' });
+    }
+
+    const normalizedMedia = dto.images !== undefined
+      ? validateAndNormalizeServiceMedia(dto.images, {
+          cloudName: this.configService.get<string>('CLOUDINARY_CLOUD_NAME'),
+          cloudinaryUrl: this.configService.get<string>('CLOUDINARY_URL'),
+        })
+      : undefined;
 
     const contentChanged = dto.name !== undefined || dto.description !== undefined;
     const shouldModerate = contentChanged || dto.status === 'ACTIVE';
@@ -510,7 +567,7 @@ export class ServicesService {
           ...(dto.address !== undefined && { address: dto.address.trim() }),
           ...(latitude !== undefined && { latitude }),
           ...(longitude !== undefined && { longitude }),
-          ...(dto.roomTypeId !== undefined && { roomTypeId: dto.roomTypeId }),
+          ...(resolvedRoomTypeUpdate !== undefined && { roomTypeId: resolvedRoomTypeUpdate }),
           ...(dto.requiresPrepayment !== undefined && { requiresPrepayment: dto.requiresPrepayment }),
           ...(dto.requiresContract !== undefined && { requiresContract: dto.requiresContract }),
           ...(dto.contractTemplateId !== undefined && { contractTemplateId: dto.contractTemplateId }),
@@ -553,6 +610,23 @@ export class ServicesService {
           });
         }
       }
+
+      if (normalizedMedia !== undefined) {
+        await tx.serviceImage.deleteMany({ where: { serviceId } });
+        if (normalizedMedia.length > 0) {
+          const now = new Date();
+          for (let i = 0; i < normalizedMedia.length; i++) {
+            await tx.serviceImage.create({
+              data: {
+                serviceId,
+                imageUrl: normalizedMedia[i],
+                displayOrder: i,
+                createdAt: now,
+              },
+            });
+          }
+        }
+      }
     });
 
     return this.findOneService(providerId, serviceId);
@@ -562,7 +636,7 @@ export class ServicesService {
     tx: Prisma.TransactionClient,
     providerId: string,
     categoryId?: string,
-    roomTypeId?: string,
+    roomTypeId?: string | null,
     requiredServiceIds?: string[],
     serviceId?: string,
   ) {

@@ -53,8 +53,12 @@ export class ProviderContractBffService {
     return contracts.map((contract) => {
       const customer = contract.customerId ? identitiesById.get(contract.customerId) : null;
       const room = contract.roomId ? roomsById.get(contract.roomId) : null;
+      const servicePrices = (contract.services || [])
+        .map((s: any) => pricesById.get(s.servicePriceId))
+        .filter(Boolean);
       const resolvedTemplateId = contract.templateId ||
-        contract.services?.map((s: any) => pricesById.get(s.servicePriceId)?.service?.contractTemplateId).find(Boolean) ||
+        servicePrices.find((p: any) => p?.service?.serviceType !== 'ADDITION' && p?.service?.contractTemplateId)?.service?.contractTemplateId ||
+        servicePrices.find((p: any) => p?.service?.contractTemplateId)?.service?.contractTemplateId ||
         null;
       const template = resolvedTemplateId ? (templatesById.get(resolvedTemplateId) || contract.template || null) : (contract.template || null);
 
@@ -69,6 +73,8 @@ export class ProviderContractBffService {
         customerDob: customer?.dateOfBirth || '',
         isEkycVerified: customer?.isEkycVerified ?? false,
         roomName: room?.roomNumber || (contract.roomId ? 'Chưa xếp phòng' : null),
+        propertyName: room?.property?.propertyName || room?.propertyName || null,
+        propertyAddress: room?.property?.address || room?.address || null,
         templateId: resolvedTemplateId,
         template,
         services: contract.services?.map((service: any) => {

@@ -15,6 +15,7 @@ import { ClientProxy } from "@nestjs/microservices";
 import { SecureRpcService } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { ConfigService } from "@nestjs/config";
+import { pickCoverImageUrl } from "./service-media.util";
 
 @Injectable()
 export class CustomerServicesService {
@@ -162,7 +163,7 @@ export class CustomerServicesService {
             address: service.address,
             status: service.status,
             requiresContract: service.requiresContract,
-            image: service.images[0]?.imageUrl ?? null,
+            image: pickCoverImageUrl(service.images),
             images: service.images.map((image) => image.imageUrl),
             distanceKm: null,
             category: { id: service.category.id, name: service.category.name },
@@ -536,7 +537,7 @@ export class CustomerServicesService {
 
             category: service.category.name,
 
-            image: service.images[0]?.imageUrl ?? "",
+            image: pickCoverImageUrl(service.images) ?? "",
 
             price: service.prices[0]?.price
                 ? Number(service.prices[0].price)
@@ -770,7 +771,7 @@ export class CustomerServicesService {
                       title: item.name,
                       description: item.description,
                       category: item.category.name,
-                      image: item.images[0]?.imageUrl ?? null,
+                      image: pickCoverImageUrl(item.images),
                       price: Number(item.prices[0]?.price ?? 0),
                       address: item.address,
                       distance: null,
@@ -993,6 +994,7 @@ export class CustomerServicesService {
                 SELECT si.image_url
                 FROM service_image si
                 WHERE si.service_id = s.id
+                  AND si.image_url NOT LIKE '%/video/upload/%'
                 ORDER BY si.display_order ASC
                 LIMIT 1
             ) AS "image",
@@ -1123,7 +1125,7 @@ export class CustomerServicesService {
             description: service.description,
             address: service.address,
             requiresContract: service.requiresContract,
-            image: service.images[0]?.imageUrl ?? null,
+            image: pickCoverImageUrl(service.images),
             images: service.images.map((img) => img.imageUrl),
             distanceKm: null,
             category: { id: service.category.id, name: service.category.name },
@@ -1522,7 +1524,7 @@ export class CustomerServicesService {
                     title: service.name,
                     description: service.description,
                     category: service.category.name,
-                    image: service.images[0]?.imageUrl ?? null,
+                    image: pickCoverImageUrl(service.images),
                     price: Number(lowestPrice?.price ?? 0),
                     address: service.address,
                     distance: distanceById.get(service.id) ?? null,
@@ -1636,7 +1638,7 @@ export class CustomerServicesService {
                     description: s.description ?? undefined,
                     categoryName: s.category.name,
                     address: s.address,
-                    imageUrl: s.images[0]?.imageUrl ?? undefined,
+                    imageUrl: pickCoverImageUrl(s.images) ?? undefined,
                     price: s.prices[0]?.price ? Number(s.prices[0].price) : 0,
                     unit: s.prices[0]?.unit ?? "",
                     serviceType: s.serviceType,

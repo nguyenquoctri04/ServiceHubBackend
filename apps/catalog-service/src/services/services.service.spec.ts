@@ -32,6 +32,7 @@ describe('ServicesService', () => {
       },
       roomType: { findFirst: jest.fn() },
       serviceRequirement: { createMany: jest.fn(), deleteMany: jest.fn() },
+      serviceImage: { create: jest.fn(), deleteMany: jest.fn() },
       servicePrice: {
         create: jest.fn(),
       },
@@ -127,5 +128,128 @@ describe('ServicesService', () => {
 
     expect(locationService.geocode).not.toHaveBeenCalled();
     expect(prismaService.service.create).toHaveBeenCalled();
+  });
+
+  it('lưu ảnh và video Cloudinary khi tạo dịch vụ, sắp xếp ảnh trước video', async () => {
+    prismaService.service.findFirst.mockResolvedValue({ id: 'service-1', images: [] });
+    const videoUrl = 'https://res.cloudinary.com/demo/video/upload/v1/ServiceHub/Services/p1/intro.mp4';
+    const imageUrl = 'https://res.cloudinary.com/demo/image/upload/v1/ServiceHub/Services/p1/cover.jpg';
+
+    await service.createService('provider-1', {
+      name: 'Dọn phòng',
+      categoryId: 'cat-1',
+      serviceType: ServiceType.NORMAL,
+      contractTemplateId: 'tpl-1',
+      billingRule: {
+        calculationMethod: CalculationMethod.FIXED,
+        billingFrequency: BillingFrequency.ONE_TIME,
+        billingIntervalUnit: BillingIntervalUnit.MONTH,
+      },
+      prices: [],
+      images: [videoUrl, imageUrl, imageUrl],
+    });
+
+    expect(prismaService.serviceImage.create).toHaveBeenNthCalledWith(1, {
+      data: expect.objectContaining({
+        serviceId: 'service-1',
+        imageUrl,
+        displayOrder: 0,
+      }),
+    });
+    expect(prismaService.serviceImage.create).toHaveBeenNthCalledWith(2, {
+      data: expect.objectContaining({
+        serviceId: 'service-1',
+        imageUrl: videoUrl,
+        displayOrder: 1,
+      }),
+    });
+    expect(prismaService.serviceImage.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('từ chối URL media không thuộc Cloudinary hoặc vượt quá giới hạn ảnh/video', async () => {
+    await expect(
+      service.createService('provider-1', {
+        name: 'Test',
+        categoryId: 'cat-1',
+        serviceType: ServiceType.NORMAL,
+        contractTemplateId: 'tpl-1',
+        billingRule: {
+          calculationMethod: CalculationMethod.FIXED,
+          billingFrequency: BillingFrequency.ONE_TIME,
+          billingIntervalUnit: BillingIntervalUnit.MONTH,
+        },
+        prices: [],
+        images: ['https://evil.example.com/payload.jpg'],
+      }),
+    ).rejects.toThrow(RpcException);
+
+    const tooManyVideos = [
+      'https://res.cloudinary.com/demo/video/upload/v1/a.mp4',
+      'https://res.cloudinary.com/demo/video/upload/v1/b.mp4',
+      'https://res.cloudinary.com/demo/video/upload/v1/c.mp4',
+    ];
+    await expect(
+      service.createService('provider-1', {
+        name: 'Test',
+        categoryId: 'cat-1',
+        serviceType: ServiceType.NORMAL,
+        contractTemplateId: 'tpl-1',
+        billingRule: {
+          calculationMethod: CalculationMethod.FIXED,
+          billingFrequency: BillingFrequency.ONE_TIME,
+          billingIntervalUnit: BillingIntervalUnit.MONTH,
+        },
+        prices: [],
+        images: tooManyVideos,
+      }),
+    ).rejects.toThrow(RpcException);
+
+    expect(prismaService.service.create).not.toHaveBeenCalled();
+  });
+
+  it('cập nhật danh sách ảnh và video khi chỉnh sửa dịch vụ', async () => {
+    prismaService.service.findFirst.mockResolvedValue({
+      id: 'service-1',
+      address: '123 Test St',
+      billingRuleId: 'rule-1',
+      name: 'Dọn phòng',
+      description: 'Mô tả',
+      status: 'ACTIVE',
+    });
+
+    const newImg = 'https://res.cloudinary.com/demo/image/upload/v2/ServiceHub/Services/p1/new.webp';
+    const newVid = 'https://res.cloudinary.com/demo/video/upload/v2/ServiceHub/Services/p1/new.mp4';
+
+    await service.updateService('provider-1', 'service-1', {
+      images: [newImg, newVid],
+    });
+
+    expect(prismaService.serviceImage.deleteMany).toHaveBeenCalledWith({
+      where: { serviceId: 'service-1' },
+    });
+    expect(prismaService.serviceImage.create).toHaveBeenNthCalledWith(1, {
+      data: expect.objectContaining({ serviceId: 'service-1', imageUrl: newImg, displayOrder: 0 }),
+    });
+    expect(prismaService.serviceImage.create).toHaveBeenNthCalledWith(2, {
+      data: expect.objectContaining({ serviceId: 'service-1', imageUrl: newVid, displayOrder: 1 }),
+    });
+  });
+
+  it('từ chối gắn roomTypeId cho dịch vụ đính kèm (ADDITION)', async () => {
+    await expect(
+      service.createService('provider-1', {
+        name: 'Điện sinh hoạt',
+        categoryId: 'cat-1',
+        serviceType: ServiceType.ADDITION,
+        roomTypeId: 'rt-1',
+        contractTemplateId: 'tpl-1',
+        billingRule: {
+          calculationMethod: CalculationMethod.METERED,
+          billingFrequency: BillingFrequency.RECURRING,
+          billingIntervalUnit: BillingIntervalUnit.MONTH,
+        },
+        prices: [],
+      }),
+    ).rejects.toThrow(RpcException);
   });
 });

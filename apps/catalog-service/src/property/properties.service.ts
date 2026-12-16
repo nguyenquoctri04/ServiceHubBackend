@@ -481,6 +481,7 @@ export class PropertiesService {
         roomNumber: true,
         status: true,
         floorId: true,
+        roomTypeId: true,
         floor: {
           select: {
             id: true,
@@ -504,6 +505,8 @@ export class PropertiesService {
         },
         roomType: {
           select: {
+            id: true,
+            typeName: true,
             property: {
               select: {
                 id: true,
@@ -518,6 +521,8 @@ export class PropertiesService {
       id: room.id,
       roomNumber: room.roomNumber,
       status: room.status,
+      roomTypeId: room.roomTypeId,
+      roomTypeName: room.roomType?.typeName ?? null,
       floorId: room.floorId ?? room.floor?.id ?? null,
       floorName: room.floor?.floorName ?? null,
       floorStatus: room.floor?.status ?? null,

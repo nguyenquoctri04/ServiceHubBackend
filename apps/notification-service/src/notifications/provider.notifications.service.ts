@@ -5,12 +5,13 @@ import { NotificationsGateway } from './notifications.gateway';
 
 export interface ProviderNotificationListItem {
   id: string;
-  title: string;
-  content: string;
+  title: string | null;
+  content: string | null;
   status: NotificationStatus;
   channel: NotificationChannel;
   sendAt: Date;
   createdBy: string | null;
+  source?: 'NOTIFICATION' | 'ADMIN_BROADCAST';
 }
 
 @Injectable()
@@ -28,23 +29,54 @@ export class ProviderNotificationsService {
    */
   async getUserNotifications(userIdInput: string | string[]): Promise<ProviderNotificationListItem[]> {
     const userIds = Array.isArray(userIdInput) ? userIdInput.filter(Boolean) : [userIdInput].filter(Boolean);
-    return this.prisma.notification.findMany({
-      where: {
-        userId: userIds.length === 1 ? userIds[0] : { in: userIds },
-        channel: NotificationChannel.IN_APP,
-      },
-      select: {
-        id: true,
-        title: true,
-        content: true,
-        status: true,
-        channel: true,
-        sendAt: true,
-        createdBy: true,
-      },
-      orderBy: { sendAt: 'desc' },
-      take: 50,
-    });
+    const [notifications, broadcastRecipients] = await Promise.all([
+      this.prisma.notification.findMany({
+        where: {
+          userId: userIds.length === 1 ? userIds[0] : { in: userIds },
+          channel: NotificationChannel.IN_APP,
+        },
+        select: {
+          id: true,
+          title: true,
+          content: true,
+          status: true,
+          channel: true,
+          sendAt: true,
+          createdBy: true,
+        },
+        orderBy: { sendAt: 'desc' },
+        take: 50,
+      }),
+      userIds[0]
+        ? this.prisma.adminBroadcastRecipient.findMany({
+            where: {
+              userId: userIds[0],
+              broadcast: { channel: NotificationChannel.IN_APP },
+            },
+            include: { broadcast: true },
+            orderBy: { createdAt: 'desc' },
+            take: 50,
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const combined: ProviderNotificationListItem[] = [
+      ...notifications.map((item) => ({ ...item, source: 'NOTIFICATION' as const })),
+      ...broadcastRecipients.map((recipient) => ({
+        id: recipient.id,
+        title: recipient.broadcast.title,
+        content: recipient.broadcast.content,
+        status: recipient.status,
+        channel: recipient.broadcast.channel,
+        sendAt: recipient.broadcast.sendAt,
+        createdBy: recipient.broadcast.createdBy,
+        source: 'ADMIN_BROADCAST' as const,
+      })),
+    ];
+
+    return combined
+      .sort((a, b) => b.sendAt.getTime() - a.sendAt.getTime() || b.id.localeCompare(a.id))
+      .slice(0, 50);
   }
 
   /**
@@ -55,14 +87,7 @@ export class ProviderNotificationsService {
     if (userIds.length === 0) {
       return { unreadCount: 0 };
     }
-    const unreadCount = await this.prisma.notification.count({
-      where: {
-        userId: userIds.length === 1 ? userIds[0] : { in: userIds },
-        channel: NotificationChannel.IN_APP,
-        status: { not: NotificationStatus.READ },
-      },
-    });
-    return { unreadCount };
+    return { unreadCount: await this.countUnread(userIds) };
   }
 
   async createInAppNotification(data: {
@@ -114,7 +139,21 @@ export class ProviderNotificationsService {
     });
 
     if (!notification) {
-      return { success: false };
+      const broadcastRecipient = await this.prisma.adminBroadcastRecipient.findFirst({
+        where: {
+          id: notificationId,
+          userId: userIds[0],
+          broadcast: { channel: NotificationChannel.IN_APP },
+        },
+      });
+      if (!broadcastRecipient) return { success: false };
+
+      await this.prisma.adminBroadcastRecipient.update({
+        where: { id: broadcastRecipient.id },
+        data: { status: NotificationStatus.READ, readAt: new Date() },
+      });
+      await this.emitUpdatedReadState(broadcastRecipient.userId, notificationId);
+      return { success: true };
     }
 
     await this.prisma.notification.update({
@@ -124,9 +163,7 @@ export class ProviderNotificationsService {
 
     try {
       this.gateway.emitRead(notification.userId, notificationId);
-      const unread = await this.prisma.notification.count({
-        where: { userId: notification.userId, status: { not: NotificationStatus.READ } },
-      });
+      const unread = await this.countUnread([notification.userId]);
       this.gateway.emitUnreadCount(notification.userId, unread);
     } catch (err: any) {
       this.logger.warn(`Failed to emit read socket event: ${err?.message || err}`);
@@ -147,18 +184,27 @@ export class ProviderNotificationsService {
     };
 
     const result = await this.prisma.notification.updateMany({
-      where,
+      where: { ...where, channel: NotificationChannel.IN_APP },
       data: {
         status: NotificationStatus.READ,
         readAt: now,
       },
     });
 
+    const broadcastResult = userIds[0]
+      ? await this.prisma.adminBroadcastRecipient.updateMany({
+          where: {
+            userId: userIds[0],
+            status: { not: NotificationStatus.READ },
+            broadcast: { channel: NotificationChannel.IN_APP },
+          },
+          data: { status: NotificationStatus.READ, readAt: now },
+        })
+      : { count: 0 };
+
     for (const uid of userIds) {
       try {
-        const remainingUnread = await this.prisma.notification.count({
-          where: { userId: uid, status: { not: NotificationStatus.READ } },
-        });
+        const remainingUnread = await this.countUnread([uid]);
         this.gateway.emitUnreadCount(uid, remainingUnread);
       } catch (err: any) {
         this.logger.warn(`Failed to emit unread count: ${err?.message || err}`);
@@ -166,9 +212,41 @@ export class ProviderNotificationsService {
     }
 
     return {
-      count: result.count,
-      updated: result.count,
+      count: result.count + broadcastResult.count,
+      updated: result.count + broadcastResult.count,
     };
+  }
+
+  private async countUnread(userIds: string[]): Promise<number> {
+    const ids = userIds.filter(Boolean);
+    if (ids.length === 0) return 0;
+
+    const [notificationCount, broadcastCount] = await Promise.all([
+      this.prisma.notification.count({
+        where: {
+          userId: ids.length === 1 ? ids[0] : { in: ids },
+          channel: NotificationChannel.IN_APP,
+          status: { not: NotificationStatus.READ },
+        },
+      }),
+      this.prisma.adminBroadcastRecipient.count({
+        where: {
+          userId: ids[0],
+          status: { not: NotificationStatus.READ },
+          broadcast: { channel: NotificationChannel.IN_APP },
+        },
+      }),
+    ]);
+    return notificationCount + broadcastCount;
+  }
+
+  private async emitUpdatedReadState(userId: string, notificationId: string): Promise<void> {
+    try {
+      this.gateway.emitRead(userId, notificationId);
+      this.gateway.emitUnreadCount(userId, await this.countUnread([userId]));
+    } catch (err: any) {
+      this.logger.warn(`Failed to emit read socket event: ${err?.message || err}`);
+    }
   }
 
   async emitContractStatusChanged(data: {

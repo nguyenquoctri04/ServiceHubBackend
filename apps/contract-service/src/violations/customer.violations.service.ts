@@ -405,7 +405,7 @@ export class CustomerViolationsService {
                     },
                 },
             },
-            orderBy: { createdAt: "asc" },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         });
         const providerIds = [...new Set(appeals.map((appeal) => appeal.violationCase.contract.providerId))];
         const providerProfiles = await Promise.all(providerIds.map((providerId) => this.secureRpc.send<any>(

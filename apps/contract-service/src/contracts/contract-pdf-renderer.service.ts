@@ -1,5 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as fs from 'fs';
+import {
+  deduplicateTermsForRendering,
+  isPartySectionHeading,
+  parseTermTitleAndBody,
+} from './contract-clause-dedup.util';
 
 export interface RenderContractPdfInput {
   contract: {
@@ -244,15 +249,7 @@ export class ContractPdfRendererService {
         return { heading, body };
       }).filter((s) => {
         if (!s.heading && !s.body) return false;
-        const lower = s.heading.toLowerCase();
-        return !lower.includes('thông tin các bên') &&
-               !lower.includes('các bên') &&
-               !lower.includes('bên cho thuê') &&
-               !lower.includes('bên thuê') &&
-               !lower.includes('đơn vị cung cấp') &&
-               !lower.includes('khách hàng sử dụng') &&
-               !lower.includes('bên cung cấp dịch vụ') &&
-               !lower.includes('bên sử dụng dịch vụ');
+        return !isPartySectionHeading(s.heading);
       });
 
       const allClauses: Array<{ number: number; title: string; body: string }> = [];
@@ -271,33 +268,21 @@ export class ContractPdfRendererService {
         });
       });
 
-      if (input.terms && input.terms.length > 0) {
-        input.terms.forEach((t) => {
-          let clean = t.content.trim().replace(/^ĐIỀU\s+\d+[\.:\s\-]*/i, '').trim();
-          let title = '';
-          let body = clean;
+      const templateContentForDedup = input.template?.content ?? { sections: rawSections };
+      const uniqueAdditionalTerms = deduplicateTermsForRendering(
+        input.terms || [],
+        templateContentForDedup,
+      );
 
-          const colonIdx = clean.indexOf(':');
-          if (colonIdx > -1 && colonIdx < 120) {
-            title = clean.substring(0, colonIdx).trim();
-            body = clean.substring(colonIdx + 1).trim();
-          } else {
-            const dotIdx = clean.indexOf('.');
-            if (dotIdx > -1 && dotIdx < 80) {
-              title = clean.substring(0, dotIdx).trim();
-              body = clean.substring(dotIdx + 1).trim();
-            }
-          }
-
-          if (title.startsWith('(') && title.endsWith(')')) {
-            title = title.substring(1, title.length - 1).trim();
-          }
-          if (!title) title = 'Điều khoản thỏa thuận bổ sung';
+      if (uniqueAdditionalTerms.length > 0) {
+        uniqueAdditionalTerms.forEach((t) => {
+          const parsed = parseTermTitleAndBody(t.content);
+          const title = parsed.title || 'Điều khoản thỏa thuận bổ sung';
 
           allClauses.push({
             number: allClauses.length + 1,
             title: this.interpolate(title, vars),
-            body: this.interpolate(body, vars),
+            body: this.interpolate(parsed.body, vars),
           });
         });
       }
@@ -362,7 +347,7 @@ export class ContractPdfRendererService {
       const heading = typeof s.heading === 'string' ? s.heading : (typeof s.title === 'string' ? s.title : '');
       const body = typeof s.body === 'string' ? s.body : (typeof s.content === 'string' ? s.content : '');
       return { heading, body };
-    });
+    }).filter((s) => (s.heading || s.body) && !isPartySectionHeading(s.heading));
     const isRental = Boolean(input.contract.roomId || input.room);
     const title = input.template?.name || (isRental ? 'HỢP ĐỒNG THUÊ NHÀ Ở' : 'HỢP ĐỒNG CUNG CẤP DỊCH VỤ');
 
@@ -389,12 +374,35 @@ export class ContractPdfRendererService {
     lines.push(`(${this.escapePdfText(this.removeVietnameseTones(`BEN B: ${input.customer.name || 'Khach hang'} - SDT: ${input.customer.phone || 'N/A'}`))}) Tj`);
     lines.push('0 -20 Td');
 
-    sections.forEach((sec, idx) => {
+    let clauseIndex = 0;
+    sections.forEach((sec) => {
+      clauseIndex++;
+      let rawHeading = sec.heading.trim().replace(/^ĐIỀU\s+\d+[\.:\s\-]*/i, '').trim();
+      if (rawHeading.startsWith('(') && rawHeading.endsWith(')')) {
+        rawHeading = rawHeading.substring(1, rawHeading.length - 1).trim();
+      }
+      if (!rawHeading) rawHeading = 'Thỏa thuận thực hiện';
       lines.push('/F1 10 Tf');
-      lines.push(`(${this.escapePdfText(this.removeVietnameseTones(`Dieu ${idx + 1}: ${this.interpolate(sec.heading, vars)}`))}) Tj`);
+      lines.push(`(${this.escapePdfText(this.removeVietnameseTones(`Dieu ${clauseIndex}: ${this.interpolate(rawHeading, vars)}`))}) Tj`);
       lines.push('0 -14 Td');
       lines.push('/F1 8 Tf');
       lines.push(`(${this.escapePdfText(this.removeVietnameseTones(this.interpolate(sec.body, vars)))}) Tj`);
+      lines.push('0 -16 Td');
+    });
+
+    const uniqueTerms = deduplicateTermsForRendering(
+      input.terms || [],
+      input.template?.content ?? { sections: rawSections },
+    );
+    uniqueTerms.forEach((t) => {
+      clauseIndex++;
+      const parsed = parseTermTitleAndBody(t.content);
+      const title = parsed.title || 'Dieu khoan thoa thuan bo sung';
+      lines.push('/F1 10 Tf');
+      lines.push(`(${this.escapePdfText(this.removeVietnameseTones(`Dieu ${clauseIndex}: ${this.interpolate(title, vars)}`))}) Tj`);
+      lines.push('0 -14 Td');
+      lines.push('/F1 8 Tf');
+      lines.push(`(${this.escapePdfText(this.removeVietnameseTones(this.interpolate(parsed.body, vars)))}) Tj`);
       lines.push('0 -16 Td');
     });
 

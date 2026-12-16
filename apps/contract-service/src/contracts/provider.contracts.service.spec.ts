@@ -1,4 +1,4 @@
-import { NotificationPatterns } from '@app/common';
+import { CatalogPatterns, NotificationPatterns, ProviderIdentityPatterns } from '@app/common';
 import { ProviderContractsService } from './provider.contracts.service';
 import { RpcException } from '@nestjs/microservices';
 
@@ -542,6 +542,717 @@ describe('ProviderContractsService', () => {
           }),
         }),
       );
+    });
+  });
+
+  describe('sendContract, findSigningFile and createSigningFile resilience', () => {
+    const originalFetch = global.fetch;
+
+    afterEach(() => {
+      global.fetch = originalFetch;
+      jest.restoreAllMocks();
+    });
+
+    const createFullService = (prisma: any, secureRpc: any, pdfBuffer = Buffer.from('mock-pdf-bytes')) =>
+      new ProviderContractsService(
+        prisma as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        secureRpc as any,
+        { get: jest.fn().mockReturnValue(undefined) } as any,
+        { renderContractPdf: jest.fn().mockResolvedValue(pdfBuffer) } as any,
+        { emitStatusChanged: jest.fn() } as any,
+        { publishLocal: jest.fn().mockResolvedValue(undefined) } as any,
+        {} as any,
+        { validateClauseParameters: jest.fn().mockReturnValue({ isValid: true, errors: [], warnings: [] }) } as any,
+      );
+
+    const buildFullContract = (overrides: Record<string, any> = {}) => ({
+      id: 'contract-1',
+      contractNumber: 'HD-2026-0001',
+      providerId: 'provider-1',
+      customerId: 'customer-1',
+      roomId: null,
+      status: 'DRAFT',
+      requireSignature: false,
+      revision: 1,
+      startDate: new Date('2026-12-20T00:00:00.000Z'),
+      endDate: null,
+      createdAt: new Date('2026-12-16T00:00:00.000Z'),
+      updatedAt: new Date('2026-12-16T00:00:00.000Z'),
+      signedAt: null,
+      services: [{ servicePriceId: 'sp-1', quantity: 1 }],
+      terms: [{ termId: 't-1', term: { id: 't-1', content: 'Điều khoản A' } }],
+      files: [],
+      ...overrides,
+    });
+
+    it('sendContract creates a signing file without crashing when no ContractFile exists yet', async () => {
+      const fullContract = buildFullContract();
+      const tx = {
+        contract: {
+          update: jest.fn().mockResolvedValue({ ...fullContract, status: 'PENDING_SIGNATURE', revision: 2 }),
+        },
+      };
+      const prisma = {
+        contract: { findFirst: jest.fn().mockResolvedValue(fullContract) },
+        contractService: { count: jest.fn().mockResolvedValue(1) },
+        contractTemplate: { findFirst: jest.fn().mockResolvedValue(null) },
+        contractFile: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue({
+            id: 'file-new',
+            contractId: 'contract-1',
+            pdfUrl: 'data:application/pdf;base64,bW9jay1wZGYtYnl0ZXM=',
+            hashContract: 'hash-new',
+          }),
+        },
+        $transaction: jest.fn((cb) => cb(tx)),
+      };
+      const secureRpc = { send: jest.fn().mockResolvedValue([]) };
+      const service = createFullService(prisma, secureRpc);
+
+      const res = await service.sendContract('provider-1', 'contract-1');
+
+      expect(res.status).toBe('PENDING_SIGNATURE');
+      expect(prisma.contractFile.create).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['legacy storage.servicehub.vn URL', { id: 'file-1', pdfUrl: 'https://storage.servicehub.vn/c1.pdf', hashContract: 'old-hash' }],
+      ['missing hashContract (null)', { id: 'file-1', pdfUrl: 'data:application/pdf;base64,AAAA', hashContract: null }],
+      ['empty pdfUrl', { id: 'file-1', pdfUrl: '', hashContract: 'old-hash' }],
+    ])('sendContract regenerates signing file when existing file has %s', async (_label, brokenFile) => {
+      const fullContract = buildFullContract({ files: [brokenFile] });
+      const tx = {
+        contract: {
+          update: jest.fn().mockResolvedValue({ ...fullContract, status: 'PENDING_SIGNATURE', revision: 2 }),
+        },
+      };
+      const prisma = {
+        contract: { findFirst: jest.fn().mockResolvedValue(fullContract) },
+        contractService: { count: jest.fn().mockResolvedValue(1) },
+        contractTemplate: { findFirst: jest.fn().mockResolvedValue(null) },
+        contractFile: {
+          findFirst: jest.fn().mockResolvedValue(brokenFile),
+          update: jest.fn().mockResolvedValue({
+            id: 'file-1',
+            pdfUrl: 'data:application/pdf;base64,bW9jay1wZGYtYnl0ZXM=',
+            hashContract: 'regenerated-hash',
+          }),
+        },
+        $transaction: jest.fn((cb) => cb(tx)),
+      };
+      const secureRpc = { send: jest.fn().mockResolvedValue([]) };
+      const service = createFullService(prisma, secureRpc);
+
+      await service.sendContract('provider-1', 'contract-1');
+
+      expect(prisma.contractFile.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'file-1' },
+          data: expect.objectContaining({
+            pdfUrl: expect.stringContaining('data:application/pdf;base64,'),
+            hashContract: expect.any(String),
+          }),
+        }),
+      );
+    });
+
+    it('sendContract preserves accessible Cloudinary file and existing provider signature', async () => {
+      const validCloudinaryFile = {
+        id: 'file-cloud-ok',
+        pdfUrl: 'https://res.cloudinary.com/demo/raw/upload/v1/contract.pdf',
+        hashContract: 'existing-valid-hash',
+      };
+      global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200 } as any);
+
+      const fullContract = buildFullContract({ requireSignature: true, files: [validCloudinaryFile] });
+      const tx = {
+        contract: {
+          update: jest.fn().mockResolvedValue({ ...fullContract, status: 'PENDING_SIGNATURE', revision: 2 }),
+        },
+      };
+      const prisma = {
+        contract: { findFirst: jest.fn().mockResolvedValue(fullContract) },
+        contractService: { count: jest.fn().mockResolvedValue(1) },
+        contractFile: {
+          findFirst: jest.fn().mockResolvedValue(validCloudinaryFile),
+          update: jest.fn(),
+        },
+        $transaction: jest.fn((cb) => cb(tx)),
+      };
+      const secureRpc = {
+        send: jest.fn().mockResolvedValue({ providerSigned: true }),
+      };
+      const service = createFullService(prisma, secureRpc);
+
+      const res = await service.sendContract('provider-1', 'contract-1');
+
+      expect(res.status).toBe('PENDING_SIGNATURE');
+      expect(prisma.contractFile.update).not.toHaveBeenCalled();
+    });
+
+    it('sendContract regenerates restricted (401) Cloudinary URL instead of letting customer fail with 503', async () => {
+      const restrictedFile = {
+        id: 'file-cloud-401',
+        pdfUrl: 'https://res.cloudinary.com/demo/raw/upload/v1/restricted.pdf',
+        hashContract: 'stale-hash',
+      };
+      global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 401 } as any);
+
+      const fullContract = buildFullContract({ requireSignature: true, files: [restrictedFile] });
+      const prisma = {
+        contract: { findFirst: jest.fn().mockResolvedValue(fullContract) },
+        contractService: { count: jest.fn().mockResolvedValue(1) },
+        contractTemplate: { findFirst: jest.fn().mockResolvedValue(null) },
+        contractFile: {
+          findFirst: jest.fn().mockResolvedValue(restrictedFile),
+          update: jest.fn().mockResolvedValue({
+            id: 'file-cloud-401',
+            pdfUrl: 'data:application/pdf;base64,bW9jay1wZGYtYnl0ZXM=',
+            hashContract: 'new-hash',
+          }),
+        },
+      };
+      const secureRpc = {
+        send: jest.fn().mockImplementation((_client, pattern) => {
+          if (pattern?.cmd === 'customer.contracts.verify') {
+            return Promise.resolve({ providerSigned: false });
+          }
+          return Promise.resolve([]);
+        }),
+      };
+      const service = createFullService(prisma, secureRpc);
+
+      await expect(service.sendContract('provider-1', 'contract-1')).rejects.toThrow(RpcException);
+      expect(prisma.contractFile.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'file-cloud-401' },
+          data: expect.objectContaining({
+            pdfUrl: expect.stringContaining('data:application/pdf;base64,'),
+          }),
+        }),
+      );
+    });
+
+    it('findSigningFile regenerates file when pdfUrl is storage.servicehub.vn or hashContract is null', async () => {
+      const fullContract = buildFullContract();
+      const brokenFile = { id: 'file-broken', pdfUrl: 'https://storage.servicehub.vn/old.pdf', hashContract: null };
+      const prisma = {
+        contract: { findFirst: jest.fn().mockResolvedValue(fullContract) },
+        contractTemplate: { findFirst: jest.fn().mockResolvedValue(null) },
+        contractFile: {
+          findFirst: jest.fn().mockResolvedValue(brokenFile),
+          update: jest.fn().mockResolvedValue({
+            id: 'file-broken',
+            pdfUrl: 'data:application/pdf;base64,bW9jay1wZGYtYnl0ZXM=',
+            hashContract: 'new-hash',
+          }),
+        },
+      };
+      const service = createFullService(prisma, { send: jest.fn().mockResolvedValue([]) });
+
+      const result = await service.findSigningFile('provider-1', 'contract-1');
+
+      expect(result.hashContract).toBe('new-hash');
+      expect(prisma.contractFile.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('createSigningFile guards against existingContract missing services or terms.term', async () => {
+      const fullContract = buildFullContract();
+      const prisma = {
+        contract: { findFirst: jest.fn().mockResolvedValue(fullContract) },
+        contractTemplate: { findFirst: jest.fn().mockResolvedValue(null) },
+        contractFile: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue({ id: 'file-1', pdfUrl: 'data:application/pdf;base64,AAAA', hashContract: 'h1' }),
+        },
+      };
+      const service = createFullService(prisma, { send: jest.fn().mockResolvedValue([]) });
+
+      // Truyền object thiếu services và thiếu term nested bên trong terms
+      const created = await (service as any).createSigningFile('provider-1', 'contract-1', {
+        id: 'contract-1',
+        providerId: 'provider-1',
+        contractNumber: 'HD-2026-0001',
+        terms: [{ termId: 't-1' }],
+      });
+
+      expect(created.id).toBe('file-1');
+      expect(prisma.contract.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'contract-1', providerId: 'provider-1' },
+          include: expect.objectContaining({
+            services: true,
+            terms: { include: { term: true } },
+          }),
+        }),
+      );
+    });
+
+    it('updateContract queries files ordered deterministically and invalidates stale hashContract if PDF generation fails', async () => {
+      const existing = buildFullContract({
+        depositAmount: 1000000,
+        files: [{ id: 'file-stale', pdfUrl: 'data:application/pdf;base64,AAAA', hashContract: 'old-hash' }],
+      });
+      const updatedContract = buildFullContract({ depositAmount: 2000000, files: existing.files });
+      const tx = {
+        contract: {
+          update: jest.fn().mockResolvedValue(updatedContract),
+        },
+      };
+      const prisma = {
+        contract: { findFirst: jest.fn().mockResolvedValue(existing) },
+        contractFile: {
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        $transaction: jest.fn((cb) => cb(tx)),
+      };
+      const failingRenderer = {
+        renderContractPdf: jest.fn().mockRejectedValue(new Error('PDF engine error')),
+      };
+      const service = new ProviderContractsService(
+        prisma as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        { send: jest.fn().mockResolvedValue([]) } as any,
+        { get: jest.fn() } as any,
+        failingRenderer as any,
+        { emitStatusChanged: jest.fn() } as any,
+        { publishLocal: jest.fn() } as any,
+        {} as any,
+        { validateClauseParameters: jest.fn().mockReturnValue({ isValid: true, errors: [], warnings: [] }) } as any,
+      );
+
+      const res = await service.updateContract('provider-1', 'contract-1', { depositAmount: 2000000 });
+
+      expect(res.hasChanges).toBe(true);
+      expect(prisma.contract.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          include: expect.objectContaining({
+            files: { orderBy: { id: 'desc' }, take: 1 },
+          }),
+        }),
+      );
+      expect(prisma.contractFile.updateMany).toHaveBeenCalledWith({
+        where: { contractId: 'contract-1' },
+        data: { hashContract: null },
+      });
+    });
+  });
+
+  describe('term validation and template overlap prevention', () => {
+    const sampleTemplate = {
+      id: 'tpl-1',
+      providerId: null,
+      name: 'Mẫu thuê nhà ở',
+      content: {
+        sections: [
+          {
+            title: 'ĐIỀU 1. BẢO VỆ DỮ LIỆU CÁ NHÂN',
+            content: 'Thông tin cá nhân được bảo mật tuyệt đối theo Nghị định 13/2023/NĐ-CP.',
+          },
+        ],
+      },
+    };
+
+    it('createContract rejects duplicate termIds, inactive terms, and terms overlapping with service template', async () => {
+      const prisma = {
+        contract: { findFirst: jest.fn().mockResolvedValue(null) },
+        contractTemplate: { findFirst: jest.fn().mockResolvedValue(sampleTemplate) },
+        term: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'term-overlap',
+              content: 'Điều 8 (Bảo vệ dữ liệu cá nhân theo Nghị định 13/2023/NĐ-CP): Cam kết bảo mật dữ liệu cá nhân.',
+            },
+          ]),
+        },
+      };
+      const secureRpc = {
+        send: jest.fn().mockImplementation((_client, pattern) => {
+          if (pattern?.cmd === ProviderIdentityPatterns.GET_CUSTOMER_BY_ID) {
+            return Promise.resolve({ id: 'customer-1' });
+          }
+          if (pattern?.cmd === CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER) {
+            return Promise.resolve([
+              {
+                id: 'sp-1',
+                price: 3000000,
+                service: { id: 'svc-1', name: 'Thuê phòng', serviceType: 'NORMAL', contractTemplateId: 'tpl-1', requirements: [] },
+              },
+            ]);
+          }
+          return Promise.resolve({ id: 'customer-1' });
+        }),
+      };
+      const service = createService(prisma, secureRpc);
+
+      await expect(
+        service.createContract('provider-1', {
+          customerId: 'customer-1',
+          services: [{ servicePriceId: 'sp-1', quantity: 1 }],
+          termIds: ['term-1', 'term-1'],
+        }),
+      ).rejects.toMatchObject({ message: 'Điều khoản hợp đồng không hợp lệ.' });
+
+      await expect(
+        service.createContract('provider-1', {
+          customerId: 'customer-1',
+          services: [{ servicePriceId: 'sp-1', quantity: 1 }],
+          termIds: ['term-overlap'],
+        }),
+      ).rejects.toMatchObject({ message: expect.stringContaining('đã có trong mẫu hợp đồng') });
+
+      prisma.term.findMany.mockResolvedValueOnce([]);
+      await expect(
+        service.createContract('provider-1', {
+          customerId: 'customer-1',
+          services: [{ servicePriceId: 'sp-1', quantity: 1 }],
+          termIds: ['term-inactive'],
+        }),
+      ).rejects.toMatchObject({ message: 'Có điều khoản không còn hiệu lực.' });
+    });
+
+    it('updateContract rejects terms overlapping with existing services template even when dto.services is omitted', async () => {
+      const prisma = {
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'contract-1',
+            providerId: 'provider-1',
+            contractNumber: 'HD-2026-0001',
+            status: 'DRAFT',
+            services: [{ servicePriceId: 'sp-1', quantity: 1 }],
+            terms: [],
+            files: [],
+          }),
+        },
+        contractTemplate: { findFirst: jest.fn().mockResolvedValue(sampleTemplate) },
+        term: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'term-overlap',
+              content: 'Điều 8 (Bảo vệ dữ liệu cá nhân): Cam kết bảo mật dữ liệu cá nhân theo NĐ 13.',
+            },
+          ]),
+        },
+      };
+      const secureRpc = {
+        send: jest.fn().mockResolvedValue([
+          {
+            id: 'sp-1',
+            price: 3000000,
+            service: { id: 'svc-1', name: 'Thuê phòng', serviceType: 'NORMAL', contractTemplateId: 'tpl-1', requirements: [] },
+          },
+        ]),
+      };
+      const service = createService(prisma, secureRpc);
+
+      await expect(
+        service.updateContract('provider-1', 'contract-1', {
+          termIds: ['term-overlap'],
+        }),
+      ).rejects.toMatchObject({ message: expect.stringContaining('đã có trong mẫu hợp đồng') });
+    });
+
+    it('updateContract rejects two different termIds with identical normalized content', async () => {
+      const prisma = {
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'contract-1',
+            providerId: 'provider-1',
+            contractNumber: 'HD-2026-0001',
+            status: 'DRAFT',
+            services: [{ servicePriceId: 'sp-1', quantity: 1 }],
+            terms: [],
+            files: [],
+          }),
+        },
+        contractTemplate: { findFirst: jest.fn().mockResolvedValue(null) },
+        term: {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'term-a', content: 'Điều 1 (Quy định thú cưng): Không nuôi chó mèo.' },
+            { id: 'term-b', content: 'Điều 5 (Quy định thú cưng): Không nuôi chó mèo.' },
+          ]),
+        },
+      };
+      const secureRpc = { send: jest.fn().mockResolvedValue([]) };
+      const service = createService(prisma, secureRpc);
+
+      await expect(
+        service.updateContract('provider-1', 'contract-1', {
+          termIds: ['term-a', 'term-b'],
+        }),
+      ).rejects.toMatchObject({ message: expect.stringContaining('nội dung bị trùng lặp') });
+    });
+
+    it('updateContract auto-prunes legacy overlapping terms when switching to a service with a matching template', async () => {
+      const existing = {
+        id: 'contract-1',
+        providerId: 'provider-1',
+        contractNumber: 'HD-2026-0001',
+        status: 'DRAFT',
+        services: [{ servicePriceId: 'sp-old', quantity: 1 }],
+        terms: [
+          {
+            termId: 'term-overlap',
+            term: { id: 'term-overlap', content: 'Điều 8 (Bảo vệ dữ liệu cá nhân): Bảo mật thông tin.' },
+          },
+          {
+            termId: 'term-extra',
+            term: { id: 'term-extra', content: 'Điều 9 (Sự kiện bất khả kháng): Tạm hoãn khi có thiên tai.' },
+          },
+        ],
+        files: [],
+      };
+      const tx = {
+        contract: {
+          update: jest.fn().mockResolvedValue({
+            ...existing,
+            services: [{ servicePriceId: 'sp-new', quantity: 1 }],
+            terms: [{ termId: 'term-extra', term: existing.terms[1].term }],
+          }),
+        },
+      };
+      const prisma = {
+        contract: { findFirst: jest.fn().mockResolvedValue(existing) },
+        contractTemplate: {
+          findFirst: jest.fn().mockResolvedValue(sampleTemplate),
+          findUnique: jest.fn().mockResolvedValue(sampleTemplate),
+        },
+        contractFile: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue({ id: 'file-1', pdfUrl: 'data:application/pdf;base64,AA==', hashContract: 'h' }),
+        },
+        $transaction: jest.fn((cb) => cb(tx)),
+      };
+      const secureRpc = {
+        send: jest.fn().mockImplementation((_client, pattern) => {
+          if (pattern?.cmd === CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER) {
+            return Promise.resolve([
+              {
+                id: 'sp-new',
+                price: 3000000,
+                service: { id: 'svc-new', name: 'Thuê phòng chuẩn', serviceType: 'NORMAL', contractTemplateId: 'tpl-1', requirements: [] },
+              },
+            ]);
+          }
+          return Promise.resolve([]);
+        }),
+      };
+      const service = createService(prisma, secureRpc);
+
+      const res = await service.updateContract('provider-1', 'contract-1', {
+        services: [{ servicePriceId: 'sp-new', quantity: 1 }],
+      });
+
+      expect(res.hasChanges).toBe(true);
+      expect(tx.contract.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            terms: {
+              deleteMany: {},
+              create: [{ termId: 'term-extra', createdAt: expect.any(Date) }],
+            },
+          }),
+        }),
+      );
+    });
+
+    it('sorts contract terms deterministically across REST detail and PDF renderer input', async () => {
+      const unorderedContract = {
+        id: 'contract-1',
+        providerId: 'provider-1',
+        customerId: 'customer-1',
+        roomId: null,
+        contractNumber: 'HD-2026-0001',
+        status: 'DRAFT',
+        requireSignature: false,
+        startDate: new Date('2026-12-20T00:00:00.000Z'),
+        endDate: null,
+        createdAt: new Date('2026-12-16T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-16T00:00:00.000Z'),
+        signedAt: null,
+        services: [{ servicePriceId: 'sp-1', quantity: 1 }],
+        terms: [
+          {
+            termId: 'term-b',
+            createdAt: new Date('2026-12-16T00:00:02.000Z'),
+            term: { id: 'term-b', content: 'Điều 2 (Điều khoản B): Nội dung B' },
+          },
+          {
+            termId: 'term-a',
+            createdAt: new Date('2026-12-16T00:00:01.000Z'),
+            term: { id: 'term-a', content: 'Điều 1 (Điều khoản A): Nội dung A' },
+          },
+        ],
+        files: [],
+      };
+      const pdfRenderer = {
+        renderContractPdf: jest.fn().mockResolvedValue(Buffer.from('mock-pdf')),
+      };
+      const prisma = {
+        contract: {
+          findFirst: jest.fn().mockResolvedValue(unorderedContract),
+        },
+        contractTemplate: { findFirst: jest.fn().mockResolvedValue(null) },
+        contractFile: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue({
+            id: 'file-1',
+            contractId: 'contract-1',
+            pdfUrl: 'data:application/pdf;base64,bW9jay1wZGY=',
+            hashContract: 'hash-1',
+          }),
+        },
+      };
+      const secureRpc = { send: jest.fn().mockResolvedValue([]) };
+      const service = new ProviderContractsService(
+        prisma as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        secureRpc as any,
+        { get: jest.fn().mockReturnValue(undefined) } as any,
+        pdfRenderer as any,
+        { emitStatusChanged: jest.fn() } as any,
+        { publishLocal: jest.fn() } as any,
+        {} as any,
+        { validateClauseParameters: jest.fn().mockReturnValue({ isValid: true, errors: [], warnings: [] }) } as any,
+      );
+
+      const detail = await service.findOneContract('provider-1', 'contract-1');
+      expect(detail.terms?.map((t: any) => t.id)).toEqual(['term-a', 'term-b']);
+
+      await service.findSigningFile('provider-1', 'contract-1');
+      expect(pdfRenderer.renderContractPdf).toHaveBeenCalledWith(
+        expect.objectContaining({
+          terms: [
+            { id: 'term-a', content: 'Điều 1 (Điều khoản A): Nội dung A' },
+            { id: 'term-b', content: 'Điều 2 (Điều khoản B): Nội dung B' },
+          ],
+        }),
+      );
+    });
+  });
+
+  describe('roomTypeId and propertyId consistency on lodging contract completion', () => {
+    it('rejects updateContract when roomTypeId mismatches service roomTypeId', async () => {
+      const prisma = {
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'contract-1',
+            providerId: 'provider-1',
+            contractNumber: 'CTR-001',
+            status: 'DRAFT',
+            roomId: null,
+            services: [],
+            terms: [],
+            files: [],
+          }),
+        },
+      };
+      const secureRpc = {
+        send: jest.fn().mockImplementation((_client, pattern) => {
+          if (pattern?.cmd === CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER) {
+            return Promise.resolve([{
+              id: 'room-1',
+              status: 'ACTIVE',
+              roomTypeId: 'rt-standard',
+              propertyId: 'prop-1',
+              floorStatus: 'ACTIVE',
+              blockStatus: 'ACTIVE',
+              propertyStatus: 'ACTIVE',
+            }]);
+          }
+          if (pattern?.cmd === CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER) {
+            return Promise.resolve([{
+              id: 'sp-1',
+              price: 3500000,
+              service: {
+                id: 'svc-1',
+                name: 'Phòng Deluxe',
+                roomTypeId: 'rt-deluxe',
+                roomType: { id: 'rt-deluxe', typeName: 'Deluxe', propertyId: 'prop-1' },
+                requirements: [],
+              },
+            }]);
+          }
+          return Promise.resolve([]);
+        }),
+      };
+      const service = createService(prisma, secureRpc);
+
+      await expect(
+        service.updateContract(
+          'provider-1',
+          'contract-1',
+          { roomId: 'room-1', services: [{ servicePriceId: 'sp-1', quantity: 1 }] },
+          'PROPERTY_MANAGER',
+        ),
+      ).rejects.toThrow(RpcException);
+    });
+
+    it('rejects updateContract when propertyId mismatches service roomType propertyId', async () => {
+      const prisma = {
+        contract: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'contract-1',
+            providerId: 'provider-1',
+            contractNumber: 'CTR-001',
+            status: 'DRAFT',
+            roomId: null,
+            services: [],
+            terms: [],
+            files: [],
+          }),
+        },
+      };
+      const secureRpc = {
+        send: jest.fn().mockImplementation((_client, pattern) => {
+          if (pattern?.cmd === CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER) {
+            return Promise.resolve([{
+              id: 'room-1',
+              status: 'ACTIVE',
+              roomTypeId: 'rt-deluxe',
+              propertyId: 'prop-other',
+              floorStatus: 'ACTIVE',
+              blockStatus: 'ACTIVE',
+              propertyStatus: 'ACTIVE',
+            }]);
+          }
+          if (pattern?.cmd === CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER) {
+            return Promise.resolve([{
+              id: 'sp-1',
+              price: 3500000,
+              service: {
+                id: 'svc-1',
+                name: 'Phòng Deluxe',
+                roomTypeId: 'rt-deluxe',
+                roomType: { id: 'rt-deluxe', typeName: 'Deluxe', propertyId: 'prop-1' },
+                requirements: [],
+              },
+            }]);
+          }
+          return Promise.resolve([]);
+        }),
+      };
+      const service = createService(prisma, secureRpc);
+
+      await expect(
+        service.updateContract(
+          'provider-1',
+          'contract-1',
+          { roomId: 'room-1', services: [{ servicePriceId: 'sp-1', quantity: 1 }] },
+          'PROPERTY_MANAGER',
+        ),
+      ).rejects.toThrow(RpcException);
     });
   });
 });

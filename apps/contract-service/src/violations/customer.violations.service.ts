@@ -45,12 +45,14 @@ export class CustomerViolationsService {
             where: {
                 id: data.contractId,
                 customerId: data.customerId,
-                status: "ACTIVE",
+                status: { in: ["ACTIVE", "EXPIRED"] },
             },
             select: {
                 id: true,
                 providerId: true,
                 customerId: true,
+                status: true,
+                endDate: true,
                 services: { select: { servicePriceId: true } },
             },
         });
@@ -60,6 +62,28 @@ export class CustomerViolationsService {
                 statusCode: 403,
                 message: "Chỉ được báo cáo vi phạm khi bạn có hợp đồng đang hoạt động.",
             });
+        }
+
+        if (contract.status === "EXPIRED") {
+            const todayInVietnam = new Intl.DateTimeFormat("en-CA", {
+                timeZone: "Asia/Ho_Chi_Minh",
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit",
+            }).format(new Date());
+            const endDate = contract.endDate?.toISOString().slice(0, 10);
+            const lastAllowedDate = endDate
+                ? new Date(`${endDate}T00:00:00.000Z`)
+                : null;
+            lastAllowedDate?.setUTCDate(lastAllowedDate.getUTCDate() + 7);
+            const lastAllowedDateText = lastAllowedDate?.toISOString().slice(0, 10);
+
+            if (!endDate || todayInVietnam < endDate || todayInVietnam > lastAllowedDateText!) {
+                throw new RpcException({
+                    statusCode: 403,
+                    message: "Chỉ được báo cáo vi phạm trong vòng 7 ngày sau ngày kết thúc hợp đồng.",
+                });
+            }
         }
 
         const servicePriceIds = [

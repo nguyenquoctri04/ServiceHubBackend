@@ -631,7 +631,11 @@ export class InvoicesService {
   /**
    * Xử lý sự kiện Hợp đồng bị hủy (contract.cancelled.v1) từ Contract Service thông qua Inbox (Saga Step)
    */
-  async handleContractCancelledEvent(envelope: EventEnvelope<{ contractId: string }>) {
+  async handleContractCancelledEvent(envelope: EventEnvelope<{
+    contractId: string;
+    customerId?: string;
+    cancellationInitiator?: string;
+  }>) {
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName: 'billing-contract-cancelled-consumer',
       eventId: envelope.id,
@@ -644,18 +648,84 @@ export class InvoicesService {
     try {
       const contractId = envelope.payload?.contractId || envelope.aggregateId;
       if (contractId) {
-        const invoices = await this.prisma.invoice.findMany({
-          where: { contractId, status: { not: 'PAID' } },
-          select: { id: true },
+        await this.prisma.$transaction(async (tx) => {
+          const invoices = await tx.invoice.findMany({
+            where: { contractId, status: { not: 'PAID' } },
+            select: { id: true },
+          });
+          const ids = invoices.map((invoice) => invoice.id);
+          if (ids.length > 0) {
+            await tx.payment.deleteMany({ where: { invoiceId: { in: ids } } });
+            await tx.invoiceItem.deleteMany({ where: { invoiceId: { in: ids } } });
+            await tx.invoice.deleteMany({ where: { id: { in: ids } } });
+          }
+
+          if (envelope.payload?.cancellationInitiator !== 'CUSTOMER') return;
+
+          // Hoàn mọi khoản trả trước/đặt cọc đã thu. Với trả trước, hủy lịch
+          // chi để các tranche chưa thanh toán không còn được đưa vào payout.
+          const paidUpfrontInvoices = await tx.invoice.findMany({
+            where: {
+              contractId,
+              purpose: { in: ['CONTRACT_PREPAYMENT', 'CONTRACT_DEPOSIT'] },
+              status: 'PAID',
+            },
+            select: { id: true, providerId: true, customerId: true, purpose: true },
+          });
+          for (const invoice of paidUpfrontInvoices) {
+            if (!invoice.customerId) {
+              throw new Error(`Paid upfront invoice ${invoice.id} has no customerId.`);
+            }
+            const sourceType = invoice.purpose === 'CONTRACT_DEPOSIT' ? 'DEPOSIT' : 'INCOME';
+            const receivedLedger = await tx.ledger.findFirst({
+              where: { invoiceId: invoice.id, type: sourceType, status: 'SUCCEEDED' },
+              orderBy: { completedAt: 'desc' },
+              select: { amount: true },
+            });
+            const refundAmount = Number(receivedLedger?.amount ?? 0);
+            if (!Number.isSafeInteger(refundAmount) || refundAmount <= 0) {
+              throw new Error(`Paid upfront invoice ${invoice.id} has no valid successful ${sourceType} ledger.`);
+            }
+
+            if (invoice.purpose === 'CONTRACT_PREPAYMENT') {
+              const plan = await tx.settlementPlan.findUnique({
+                where: { invoiceId: invoice.id },
+                select: { id: true },
+              });
+              if (plan) {
+                await tx.settlementTranche.updateMany({
+                  where: {
+                    settlementPlanId: plan.id,
+                    status: { in: ['SCHEDULED', 'RESERVED'] },
+                  },
+                  data: { status: 'CANCELLED', reservedAt: null },
+                });
+                await tx.settlementPlan.updateMany({
+                  where: { id: plan.id, status: { not: 'CANCELLED' } },
+                  data: { status: 'CANCELLED' },
+                });
+              }
+            }
+
+            const referenceId = `CUSTOMER_CANCEL_REFUND:${contractId}:${invoice.id}`;
+            const existingRefund = await tx.ledger.findUnique({ where: { referenceId }, select: { id: true } });
+            if (existingRefund) continue;
+            await tx.ledger.create({
+              data: {
+                providerId: invoice.providerId,
+                customerId: invoice.customerId,
+                invoiceId: invoice.id,
+                type: 'REFUND',
+                amount: refundAmount,
+                currency: 'VND',
+                status: 'PENDING',
+                referenceId,
+                idempotencyKey: `customer-refund:${referenceId}:0`,
+                errorMessage: `Hoàn tiền ${invoice.purpose === 'CONTRACT_DEPOSIT' ? 'đặt cọc' : 'trả trước'} do khách hàng hủy hợp đồng đang chờ ngày bắt đầu.`,
+              },
+            });
+          }
         });
-        const ids = invoices.map((i) => i.id);
-        if (ids.length > 0) {
-          await this.prisma.$transaction([
-            this.prisma.payment.deleteMany({ where: { invoiceId: { in: ids } } }),
-            this.prisma.invoiceItem.deleteMany({ where: { invoiceId: { in: ids } } }),
-            this.prisma.invoice.deleteMany({ where: { id: { in: ids } } }),
-          ]);
-        }
       }
       await this.inboxService.markProcessed(this.prisma, 'billing-contract-cancelled-consumer', envelope.id);
     } catch (error) {

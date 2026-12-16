@@ -39,6 +39,18 @@ interface SettlementContractContext {
     contract?: { startDate?: string; endDate?: string | null };
 }
 
+/** Trả về mốc 00:00 theo ngày Việt Nam chứa thời điểm đầu vào. */
+function startOfVietnamDay(value: Date): Date {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Ho_Chi_Minh",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+    }).formatToParts(value);
+    const dateParts = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+    return new Date(`${dateParts.year}-${dateParts.month}-${dateParts.day}T00:00:00+07:00`);
+}
+
 @Injectable()
 export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
     private readonly logger = new Logger(CustomerPaymentsService.name);
@@ -154,7 +166,7 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             // ========== Test xong bỏ comment chỗ này ==========
             if (
                 link.status === "PAID"
-                // && link.amountPaid >= Number(invoice.total)
+                && link.amountPaid >= Number(invoice.total)
             ) {
                 const updated = await this.markInvoicePaid(
                     invoice.id,
@@ -222,7 +234,7 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
 
         // ========== Test xong bỏ comment chỗ này ==========
         if (link.status === "PAID"
-            // && amountPaidInFull
+            && amountPaidInFull
         ) {
             const updated = await this.markInvoicePaid(
                 invoiceId,
@@ -383,7 +395,7 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             // ========== Test xong bỏ comment chỗ này ==========
             if (
                 link.status === "PAID"
-                // && link.amountPaid >= Number(invoice.total)
+                && link.amountPaid >= Number(invoice.total)
             ) {
                 const updated = await this.markInvoicePaid(
                     invoice.id,
@@ -690,10 +702,10 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
         const tranches: Array<{ sequence: number; kind: "INITIAL_20_PERCENT" | "INSTALLMENT" | "FINAL" | "OVERDUE_FULL"; amount: number; dueAt: Date }> = [];
 
         if (paymentKind === "PERIODIC" && wasOverdueAtPayment) {
-            tranches.push({ sequence: 1, kind: "OVERDUE_FULL", amount: grossPaidAmount, dueAt: paidAt });
+            tranches.push({ sequence: 1, kind: "OVERDUE_FULL", amount: grossPaidAmount, dueAt: startOfVietnamDay(paidAt) });
         } else if (!context) {
             // Các hóa đơn không gắn hợp đồng giữ hành vi cũ: toàn bộ khoản thu được chi ngay.
-            tranches.push({ sequence: 1, kind: "OVERDUE_FULL", amount: grossPaidAmount, dueAt: paidAt });
+            tranches.push({ sequence: 1, kind: "OVERDUE_FULL", amount: grossPaidAmount, dueAt: startOfVietnamDay(paidAt) });
         } else {
             const initialAmount = Math.round(grossPaidAmount * 0.2);
             const heldAmount = grossPaidAmount - initialAmount;
@@ -702,17 +714,18 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             const scheduleAnchor = paymentKind === "ONE_TIME" && contractStartAt && contractStartAt > paidAt
                 ? contractStartAt
                 : paidAt;
-            tranches.push({ sequence: 1, kind: "INITIAL_20_PERCENT", amount: initialAmount, dueAt: paidAt });
+            tranches.push({ sequence: 1, kind: "INITIAL_20_PERCENT", amount: initialAmount, dueAt: startOfVietnamDay(paidAt) });
             for (let index = 1; index <= installmentCount; index += 1) {
                 const amount = index === installmentCount
                     ? heldAmount - baseAmount * (installmentCount - 1)
                     : baseAmount;
                 const scheduledAt = scheduleAnchor.getTime() + index * 15 * 86_400_000;
-                const dueAt = new Date(
+                const scheduledDueAt = new Date(
                     durationEnd && durationEnd > scheduleAnchor
                         ? Math.min(scheduledAt, durationEnd.getTime())
                         : scheduledAt,
                 );
+                const dueAt = startOfVietnamDay(scheduledDueAt);
                 tranches.push({
                     sequence: index + 1,
                     kind: index === installmentCount ? "FINAL" : "INSTALLMENT",

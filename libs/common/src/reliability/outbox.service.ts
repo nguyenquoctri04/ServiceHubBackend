@@ -14,8 +14,22 @@ export function canonicalizeJson(obj: any): string {
   if (obj === undefined) {
     return 'null';
   }
+  // JSON.stringify chuyển Date thành chuỗi ISO thông qua toJSON(). Nếu coi
+  // Date như object thường, Object.keys(Date) rỗng và chữ ký trước/sau JSONB
+  // sẽ khác nhau ({} so với chuỗi ISO).
+  if (obj instanceof Date) {
+    return JSON.stringify(obj.toJSON());
+  }
   if (obj === null || typeof obj !== 'object') {
     return JSON.stringify(obj);
+  }
+  // Giữ cùng hành vi với JSON.stringify cho các kiểu dữ liệu có toJSON(),
+  // ví dụ Decimal/Buffer khi chúng xuất hiện trong payload.
+  if (typeof obj.toJSON === 'function') {
+    const jsonValue = obj.toJSON();
+    if (jsonValue !== obj) {
+      return canonicalizeJson(jsonValue);
+    }
   }
   if (Array.isArray(obj)) {
     return '[' + obj.map(canonicalizeJson).join(',') + ']';

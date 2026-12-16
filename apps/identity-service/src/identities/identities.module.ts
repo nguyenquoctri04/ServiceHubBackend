@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ClientsModule } from '@nestjs/microservices';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { CommonModule, SERVICE_QUEUES, getRabbitMqClientOptions } from '@app/common';
+import { SERVICE_QUEUES, getRabbitMqClientOptions } from '@app/common';
 import { IdentitiesController } from './identities.controller';
 import { IdentitiesService } from './identities.service';
 import { CustomerIdentitiesController } from './customer.identities.controller';
@@ -9,7 +9,6 @@ import { CustomerIdentitiesService } from './customer.identities.service';
 
 @Module({
   imports: [
-    CommonModule,
     ClientsModule.registerAsync([
       {
         name: 'NOTIFICATION_SERVICE',

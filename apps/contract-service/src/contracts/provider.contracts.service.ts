@@ -187,10 +187,9 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       while (totalChecked < MAX_FILES_PER_STARTUP) {
         const queryOptions: any = {
           where: {
-            OR: [
-              { pdfUrl: { contains: 'res.cloudinary.com' } },
-              { pdfUrl: { contains: 'storage.servicehub.vn' } },
-            ],
+            // Cloudinary là nơi lưu trữ hợp lệ; không xem URL đó là file hỏng.
+            // Chỉ giữ xử lý tương thích cho URL storage cũ.
+            pdfUrl: { contains: 'storage.servicehub.vn' },
           },
           include: {
             contract: {
@@ -209,10 +208,33 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         const brokenFiles: any[] = await this.prisma.contractFile.findMany(queryOptions);
         if (!brokenFiles || brokenFiles.length === 0) break;
 
-        this.logger.log(`Found ${brokenFiles.length} broken contract files with inaccessible URLs. Reconciling...`);
+        // Không ghi đè file đã ký: chữ ký được tạo trên hash của đúng phiên bản PDF hiện tại.
+        // Nếu thay file, chữ ký sẽ không còn khớp và nhà cung cấp phải ký lại.
+        const signatures = await this.secureRpc.send<any[]>(
+          this.signatureClient,
+          { cmd: CustomerPatterns.GET_SIGNATURES_BY_CONTRACT_FILE_IDS },
+          { contractFileIds: brokenFiles.map((file) => file.id) },
+          15000,
+        ).catch((err) => {
+          this.logger.warn(`Could not check signatures before file reconciliation; skipping this batch: ${err?.message || err}`);
+          return null;
+        });
+
+        if (!signatures) {
+          cursor = brokenFiles[brokenFiles.length - 1].id;
+          if (brokenFiles.length < BATCH_SIZE) break;
+          continue;
+        }
+
+        const signedFileIds = new Set(signatures.map((signature) => signature.contractFileId));
+        this.logger.log(`Found ${brokenFiles.length} legacy contract files; reconciling unsigned files only.`);
 
         for (const file of brokenFiles) {
           totalChecked++;
+          if (signedFileIds.has(file.id)) {
+            this.logger.warn(`Skipping legacy file reconciliation for signed contract file ${file.id} to preserve its signatures.`);
+            continue;
+          }
           if (file.contract) {
             try {
               await this.createSigningFile(file.contract.providerId, file.contract.id, file.contract);
@@ -730,7 +752,14 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
   async sendContract(providerId: string, contractId: string): Promise<Contract> {
     this.logger.log(`Sending contract: ${contractId}`);
     await this.assertProviderNotRestricted(providerId);
-    const existing = await this.prisma.contract.findFirst({ where: { id: contractId, providerId } });
+    const existing = await this.prisma.contract.findFirst({
+      where: { id: contractId, providerId },
+      include: {
+        services: true,
+        terms: { include: { term: true } },
+        files: true,
+      },
+    });
 
     if (!existing) throw new RpcException({ statusCode: 404, message: 'Contract not found' });
     if (existing.status !== ContractStatus.DRAFT) {
@@ -753,8 +782,8 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     });
 
     if (existing.requireSignature) {
-      if (!file || file.pdfUrl?.includes('storage.servicehub.vn') || file.pdfUrl?.includes('res.cloudinary.com')) {
-        // Sinh snapshot file nếu chưa có hoặc URL không thể tải trực tiếp
+      if (!file) {
+        // Chỉ tạo snapshot khi chưa có file; thay PDF hiện tại sẽ làm chữ ký cũ mất hiệu lực.
         file = await this.createSigningFile(providerId, contractId, existing);
       }
       // Kiểm tra chữ ký của Provider qua signature-service
@@ -774,7 +803,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           message: 'Hợp đồng này yêu cầu chữ ký điện tử. Nhà cung cấp phải ký hợp đồng trước khi gửi cho khách hàng.',
         });
       }
-    } else if (!file || file.pdfUrl?.includes('storage.servicehub.vn') || file.pdfUrl?.includes('res.cloudinary.com')) {
+    } else if (!file) {
       await this.createSigningFile(providerId, contractId, existing);
     }
 
@@ -838,7 +867,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       orderBy: { id: 'desc' },
       select: { id: true, pdfUrl: true, hashContract: true },
     });
-    if (!file || file.pdfUrl?.includes('storage.servicehub.vn') || file.pdfUrl?.includes('res.cloudinary.com')) {
+    if (!file) {
       const existing = await this.prisma.contract.findFirst({
         where: { id: contractId, providerId },
         include: { services: true, terms: { include: { term: true } }, files: true },
@@ -1080,7 +1109,8 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     const pdfUrl = await this.uploadContractSnapshot(standardFileName, pdfBuffer);
 
     // 9. Lưu bản ghi ContractFile
-    const existingFile = (contract as any)?.files?.[0] || await this.prisma.contractFile.findFirst({
+    // Luôn cập nhật bản ghi mới nhất một cách xác định; quan hệ files không có thứ tự mặc định.
+    const existingFile = await this.prisma.contractFile.findFirst({
       where: { contractId },
       orderBy: { id: 'desc' },
     });

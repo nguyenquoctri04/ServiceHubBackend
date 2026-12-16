@@ -9,7 +9,7 @@ import { ScheduleModule } from "@nestjs/schedule";
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true, envFilePath: "../../.env" }),
+    ConfigModule.forRoot({ isGlobal: true, envFilePath: ".env" }),
     CommonModule.forRoot({
       serviceName: "BILLING_SERVICE_NAME",
       secretEnv: "BILLING_SERVICE_SECRET",

@@ -7,7 +7,7 @@ import { CommonModule } from '@app/common';
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true, envFilePath: '../../.env' }),
+    ConfigModule.forRoot({ isGlobal: true, envFilePath: '.env' }),
     CommonModule.forRoot({
       serviceName: "SIGNATURE_SERVICE_NAME",
       secretEnv: "SIGNATURE_SERVICE_SECRET",

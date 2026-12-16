@@ -14,7 +14,7 @@ import {
 } from "@app/common";
 import { ProviderIdentityPatterns } from "@app/common/constants/provider.patterns";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { firstValueFrom, from, timeout } from "rxjs";
 import { PrismaService } from "../prisma/prisma.service";
 import { PAYOS_PAYOUT_CLIENT } from "../payos/payos.provider";
@@ -32,6 +32,14 @@ const PAYOUT_RETRY_LOCK_SECONDS = 15 * 60;
 const PAYOUT_RETRY_BATCH_SIZE = 10;
 const PAYOS_REQUEST_TIMEOUT_MS = 30_000;
 const PAYOS_PAYOUT_DESCRIPTION = "Doanh thu ServiceHub";
+
+function deterministicUuid(seed: string): string {
+    const bytes = createHash("sha256").update(seed).digest().subarray(0, 16);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = bytes.toString("hex");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 export interface ProviderPayoutInstruction {
     referenceId: string;
@@ -293,9 +301,8 @@ export class PayoutsService {
             trancheMap,
             attempt: 0,
         });
-        // Giữ chỗ các khoản phân bổ hóa đơn trước đợt chi trả kế tiếp.
-        // Worker lặp lại bước này theo cách idempotent trước khi gọi PayOS.
-        await this.ensureBatchReservation(job);
+        // Tranche đã được giữ chỗ trước khi xếp job; xác thực lại phân bổ trước khi gọi PayOS.
+        await this.validateBatchReservation(job);
 
         this.logger.log(
             `Queued payout batch ${referenceId} for the Redis worker.`,
@@ -579,11 +586,12 @@ export class PayoutsService {
     }
 
     /** Chạy mỗi ngày lúc 02:00; các yêu cầu lỗi hoặc đang chờ sẽ được kiểm tra lại ở lượt sau. */
-    @Cron("0 0 2 * * *", {
+    @Cron("0 39 1 * * *", {
         name: "customer-refund-payout-daily",
         timeZone: "Asia/Ho_Chi_Minh",
     })
     async processCustomerRefundsDaily(): Promise<void> {
+        console.log("Refund hoat dong")
         const token = randomUUID();
         const client = this.redis.getClient();
         const acquired = await client.set(CUSTOMER_REFUND_WORKER_LOCK_KEY, token, "EX", 60 * 60 * 3, "NX");
@@ -596,6 +604,8 @@ export class PayoutsService {
                 createdAt: Date;
                 payoutBatchId: string | null;
                 customerId: string | null;
+                status: LedgerStatus;
+                idempotencyKey: string | null;
                 invoice: { customerId: string | null } | null;
             }> = [];
             let cursorId: string | undefined;
@@ -617,6 +627,8 @@ export class PayoutsService {
                         createdAt: true,
                         payoutBatchId: true,
                         customerId: true,
+                        status: true,
+                        idempotencyKey: true,
                         invoice: { select: { customerId: true } },
                     },
                 });
@@ -641,7 +653,8 @@ export class PayoutsService {
             }
 
             // Chỉ các khoản chưa gắn batch mới được gom theo khách hàng để tạo batch.
-            const refundsByCustomer = new Map<string, string[]>();
+            const pendingRefundsByCustomer = new Map<string, string[]>();
+            const inFlightRefundsByCustomer = new Map<string, string[]>();
             for (const refund of refunds) {
                 if (refund.payoutBatchId) continue;
                 const customerId = refund.customerId ?? refund.invoice?.customerId;
@@ -649,15 +662,30 @@ export class PayoutsService {
                     this.logger.warn(`Refund ledger ${refund.id} is missing customerId; skipped.`);
                     continue;
                 }
-                const customerRefunds = refundsByCustomer.get(customerId) ?? [];
-                customerRefunds.push(refund.id);
-                refundsByCustomer.set(customerId, customerRefunds);
+                if (refund.status === "PENDING") {
+                    const customerRefunds = pendingRefundsByCustomer.get(customerId) ?? [];
+                    customerRefunds.push(refund.id);
+                    pendingRefundsByCustomer.set(customerId, customerRefunds);
+                } else {
+                    const customerRefunds = inFlightRefundsByCustomer.get(customerId) ?? [];
+                    customerRefunds.push(refund.id);
+                    inFlightRefundsByCustomer.set(customerId, customerRefunds);
+                }
             }
 
-            for (const [customerId, ledgerIds] of refundsByCustomer) {
+            // Chỉ PENDING được dùng để tạo lệnh chi mới. PROCESSING/UNKNOWN phải tra
+            // PayOS theo reference đã xác định trước; nếu không thấy batch mới hạ về PENDING.
+            for (const [customerId, ledgerIds] of inFlightRefundsByCustomer) {
                 try {
-                    const batchId = await this.createCustomerRefundBatch(customerId, ledgerIds);
-                    if (batchId) await this.processCustomerRefundBatch(batchId);
+                    await this.reconcileUnlinkedCustomerRefunds(customerId, ledgerIds);
+                } catch (error) {
+                    this.logger.error(`Customer ${customerId} refund reconciliation failed: ${this.errorMessage(error)}`);
+                }
+            }
+
+            for (const [customerId, ledgerIds] of pendingRefundsByCustomer) {
+                try {
+                    await this.submitCustomerRefundBatch(customerId, ledgerIds);
                 } catch (error) {
                     this.logger.error(`Customer ${customerId} refund batch failed: ${this.errorMessage(error)}`);
                 }
@@ -667,59 +695,141 @@ export class PayoutsService {
         }
     }
 
-    private async createCustomerRefundBatch(customerId: string, ledgerIds: string[]): Promise<string | null> {
-        const profile = await this.getCustomerRefundPayoutProfile(customerId);
-        if (!profile.bin || !profile.accountNumber) {
-            this.logger.warn(`Customer ${customerId} has not completed bank details; refunds stay pending.`);
-            return null;
-        }
+    private async submitCustomerRefundBatch(customerId: string, ledgerIds: string[]): Promise<void> {
+        const ledgers = await this.prisma.ledger.findMany({
+            where: {
+                id: { in: ledgerIds },
+                type: "REFUND",
+                payoutBatchId: null,
+                status: "PENDING",
+            },
+            orderBy: [{ id: "asc" }],
+            select: {
+                id: true,
+                amount: true,
+                idempotencyKey: true,
+                recipientBin: true,
+                recipientAccountNumber: true,
+            },
+        });
+        if (ledgers.length !== ledgerIds.length) return;
 
-        const requestReferenceId = randomUUID();
-        const idempotencyKey = randomUUID();
-        const localBatchId = await this.prisma.$transaction(async (tx) => {
-            const ledgers = await tx.ledger.findMany({
+        const profile = ledgers.some((item) => !item.recipientBin || !item.recipientAccountNumber)
+            ? await this.getCustomerRefundPayoutProfile(customerId)
+            : null;
+        const ids = ledgers.map((item) => item.id);
+        const seed = ledgers.map((item) => `${item.id}:${item.idempotencyKey ?? ""}`).join("|");
+        const idempotencyKey = deterministicUuid(`customer-refund-idempotency:${seed}`);
+        const requestReferenceId = deterministicUuid(`customer-refund-reference:${seed}`);
+
+        const request = await this.prisma.$transaction(async (tx) => {
+            const current = await tx.ledger.findMany({
                 where: {
-                    id: { in: ledgerIds },
+                    id: { in: ids },
                     type: "REFUND",
                     payoutBatchId: null,
-                    status: { in: ["PENDING", "PROCESSING", "UNKNOWN"] },
+                    status: "PENDING",
                 },
-                select: { id: true },
+                orderBy: [{ id: "asc" }],
+                select: { id: true, amount: true, recipientBin: true, recipientAccountNumber: true },
             });
-            if (ledgers.length === 0) return null;
+            if (current.length !== ids.length) return null;
 
-            const batch = await tx.payoutBatch.create({
-                data: {
-                    // Rỗng cho biết yêu cầu đã được lưu nhưng chưa nhận được ID từ PayOS.
-                    batchId: "",
-                    requestReferenceId,
-                    idempotencyKey,
-                    status: "DRAFTING",
-                    createdAt: new Date(),
-                },
+            const payouts = current.map((item) => {
+                const toBin = item.recipientBin ?? profile?.bin;
+                const toAccountNumber = item.recipientAccountNumber ?? profile?.accountNumber;
+                const amount = Math.round(Number(item.amount));
+                if (!toBin || !toAccountNumber) {
+                    throw new Error(`Customer ${customerId} has not completed bank details; refund remains pending.`);
+                }
+                if (!Number.isSafeInteger(amount) || amount <= 0) {
+                    throw new Error(`Refund ledger ${item.id} has an invalid amount.`);
+                }
+                return {
+                    referenceId: item.id,
+                    amount,
+                    description: "Hoan tien ServiceHub",
+                    toBin,
+                    toAccountNumber,
+                };
             });
-            await tx.ledger.updateMany({
-                where: { id: { in: ledgers.map((ledger) => ledger.id) }, payoutBatchId: null },
-                data: {
-                    customerId,
-                    payoutBatchId: batch.id,
-                    recipientBin: profile.bin,
-                    recipientAccountNumber: profile.accountNumber,
-                    status: "PROCESSING",
-                    updatedAt: new Date(),
-                },
-            });
-            return batch.id;
+
+            for (const payout of payouts) {
+                await tx.ledger.updateMany({
+                    where: { id: payout.referenceId, payoutBatchId: null, status: "PENDING" },
+                    data: {
+                        customerId,
+                        recipientBin: payout.toBin,
+                        recipientAccountNumber: payout.toAccountNumber,
+                        status: "PROCESSING",
+                        updatedAt: new Date(),
+                    },
+                });
+            }
+            return {
+                referenceId: requestReferenceId,
+                validateDestination: true,
+                category: null,
+                payouts,
+            } satisfies PayoutBatchRequest;
         });
+        if (!request) return;
 
-        if (!localBatchId) {
-            const attached = await this.prisma.ledger.findFirst({
-                where: { id: { in: ledgerIds }, payoutBatch: { is: { requestReferenceId } } },
-                select: { payoutBatchId: true },
+        const result = await this.createAndFetchPayOSBatch(request, idempotencyKey);
+        await this.persistCustomerRefundBatchResult(randomUUID(), result, {
+            ledgerIds: ids,
+            idempotencyKey,
+            requestReferenceId,
+        });
+    }
+
+    private async reconcileUnlinkedCustomerRefunds(customerId: string, ledgerIds: string[]): Promise<void> {
+        const ledgers = await this.prisma.ledger.findMany({
+            where: {
+                id: { in: ledgerIds },
+                type: "REFUND",
+                payoutBatchId: null,
+                status: { in: ["PROCESSING", "UNKNOWN"] },
+            },
+            orderBy: [{ id: "asc" }],
+            select: { id: true, idempotencyKey: true },
+        });
+        if (ledgers.length === 0) return;
+
+        const seed = ledgers.map((item) => `${item.id}:${item.idempotencyKey ?? ""}`).join("|");
+        const requestReferenceId = deterministicUuid(`customer-refund-reference:${seed}`);
+        const idempotencyKey = deterministicUuid(`customer-refund-idempotency:${seed}`);
+        const page = await this.withTimeout(
+            this.payOS.payouts.list({ referenceId: requestReferenceId, limit: 100, offset: 0 }),
+        );
+        const knownBatch = page.data.find((item) => item.referenceId === requestReferenceId);
+
+        if (knownBatch) {
+            const result = await this.withTimeout(this.payOS.payouts.get(knownBatch.id));
+            await this.persistCustomerRefundBatchResult(randomUUID(), result, {
+                ledgerIds: ledgers.map((item) => item.id),
+                idempotencyKey,
+                requestReferenceId,
             });
-            return attached?.payoutBatchId ?? null;
+            return;
         }
-        return localBatchId;
+
+        // PayOS xác nhận không có batch nào mang reference này; lần cron tiếp theo
+        // mới tạo lệnh chi từ trạng thái PENDING.
+        await this.prisma.ledger.updateMany({
+            where: {
+                id: { in: ledgers.map((item) => item.id) },
+                type: "REFUND",
+                payoutBatchId: null,
+                status: { in: ["PROCESSING", "UNKNOWN"] },
+            },
+            data: {
+                status: "PENDING",
+                errorMessage: "PayOS chưa có batch hoàn tiền; sẽ thử tạo lại ở lần chạy kế tiếp.",
+                updatedAt: new Date(),
+            },
+        });
+        this.logger.warn(`No PayOS refund batch found for customer ${customerId} reference ${requestReferenceId}; reset to PENDING.`);
     }
 
     private async processCustomerRefundBatch(localBatchId: string): Promise<void> {
@@ -734,45 +844,48 @@ export class PayoutsService {
         });
         if (!batch || batch.ledgerEntries.length === 0) return;
 
+        let result: Payout;
         let externalBatchId = batch.batchId;
         if (!externalBatchId) {
-            if (!batch.requestReferenceId || !batch.idempotencyKey) {
-                throw new Error(`Refund batch ${batch.id} is missing its saved request keys.`);
-            }
-            const payouts = batch.ledgerEntries.map((ledger) => {
-                const amount = Math.round(Number(ledger.amount));
-                if (!Number.isSafeInteger(amount) || amount <= 0 || !ledger.recipientBin || !ledger.recipientAccountNumber) {
-                    throw new Error(`Refund ledger ${ledger.id} has an invalid amount or bank destination.`);
-                }
-                return {
-                    referenceId: ledger.id,
-                    amount,
-                    description: "Hoan tien ServiceHub",
-                    toBin: ledger.recipientBin,
-                    toAccountNumber: ledger.recipientAccountNumber,
-                };
-            });
-            const request: PayoutBatchRequest = {
-                referenceId: batch.requestReferenceId,
-                validateDestination: true,
-                category: null,
-                payouts,
-            };
-            const created = await this.withTimeout(this.payOS.payouts.batch.create(request, batch.idempotencyKey));
-            externalBatchId = created.id;
-            await this.prisma.payoutBatch.update({
-                where: { id: batch.id },
-                data: { batchId: externalBatchId, status: created.approvalState as PayoutBatchStatus },
-            });
+            throw new Error(`Refund batch ${batch.id} has no PayOS batch ID; refusing to create a new payout while reconciling.`);
         }
+        result = await this.withTimeout(this.payOS.payouts.get(externalBatchId));
 
-        const result = await this.withTimeout(this.payOS.payouts.get(externalBatchId));
         await this.persistCustomerRefundBatchResult(batch.id, result);
+
     }
 
-    private async persistCustomerRefundBatchResult(batchId: string, result: Payout): Promise<void> {
+    private async persistCustomerRefundBatchResult(
+        batchId: string,
+        result: Payout,
+        newBatch?: { ledgerIds: string[]; idempotencyKey: string; requestReferenceId: string },
+    ): Promise<void> {
         await this.prisma.$transaction(async (tx) => {
-            const batch = await tx.payoutBatch.findUnique({ where: { id: batchId } });
+            let batch = await tx.payoutBatch.findUnique({ where: { id: batchId } });
+            if (!batch && newBatch) {
+                batch = await tx.payoutBatch.create({
+                    data: {
+                        id: batchId,
+                        batchId: result.id,
+                        status: result.approvalState as PayoutBatchStatus,
+                        createdAt: result.createdAt ? new Date(result.createdAt) : new Date(),
+                        idempotencyKey: newBatch.idempotencyKey,
+                        requestReferenceId: newBatch.requestReferenceId,
+                    },
+                });
+                const linked = await tx.ledger.updateMany({
+                    where: {
+                        id: { in: newBatch.ledgerIds },
+                        type: "REFUND",
+                        payoutBatchId: null,
+                        status: { in: ["PROCESSING", "UNKNOWN"] },
+                    },
+                    data: { payoutBatchId: batchId, updatedAt: new Date() },
+                });
+                if (linked.count !== newBatch.ledgerIds.length) {
+                    throw new Error("Could not link every refund ledger to its payout batch.");
+                }
+            }
             if (!batch) throw new Error(`Refund payout batch ${batchId} not found.`);
             await tx.payoutBatch.update({
                 where: { id: batchId },
@@ -957,27 +1070,22 @@ export class PayoutsService {
             );
         }
 
-        await this.ensureBatchReservation(job);
+        await this.validateBatchReservation(job);
+        let payout: Payout;
         if (!job.payoutId) {
             // Chuẩn hóa cả job cũ trong Redis để lần retry không bị PayOS từ chối.
             for (const payout of job.request.payouts) {
                 payout.description = PAYOS_PAYOUT_DESCRIPTION;
             }
-            const created = await this.withTimeout(
-                this.payOS.payouts.batch.create(
-                    job.request,
-                    job.idempotencyKey,
-                ),
-            );
-            job.payoutId = created.id;
+            payout = await this.createAndFetchPayOSBatch(job.request, job.idempotencyKey);
+            job.payoutId = payout.id;
+        } else {
+            payout = await this.withTimeout(this.payOS.payouts.get(job.payoutId));
         }
-
-        const payout = await this.withTimeout(
-            this.payOS.payouts.get(job.payoutId),
-        );
         const providerIds = await this.persistPayoutResults(
             job.payoutBatchId,
             payout,
+            job,
         );
         if (providerIds.length > 0) {
             await this.enqueueRetry({
@@ -988,6 +1096,17 @@ export class PayoutsService {
                 attempt: 0,
             });
         }
+    }
+
+    /** Tạo batch PayOS rồi dùng data.id trả về để lấy kết quả batch. */
+    private async createAndFetchPayOSBatch(
+        request: PayoutBatchRequest,
+        idempotencyKey: string,
+    ): Promise<Payout> {
+        const created = await this.withTimeout(
+            this.payOS.payouts.batch.create(request, idempotencyKey),
+        );
+        return this.withTimeout(this.payOS.payouts.get(created.id));
     }
 
     /** Hỏi lại PayOS các batch còn PROCESSING để đồng bộ trạng thái cuối về CSDL. */
@@ -1029,20 +1148,39 @@ export class PayoutsService {
     async persistPayoutResults(
         batchId: string,
         result: Payout,
+        allocationJob?: PayoutRetryJob,
     ): Promise<string[]> {
         return this.prisma.$transaction(async (tx) => {
-            const batch = await tx.payoutBatch.findUnique({
+            let batch = await tx.payoutBatch.findUnique({
                 where: { id: batchId },
             });
-            if (!batch) throw new Error(`Payout batch ${batchId} not found.`);
+            if (!batch) {
+                if (!allocationJob) throw new Error(`Payout batch ${batchId} not found.`);
+                batch = await tx.payoutBatch.create({
+                    data: {
+                        id: batchId,
+                        batchId: result.id,
+                        status: result.approvalState as PayoutBatchStatus,
+                        createdAt: result.createdAt ? new Date(result.createdAt) : new Date(allocationJob.enqueuedAt),
+                        idempotencyKey: allocationJob.idempotencyKey,
+                        requestReferenceId: allocationJob.referenceId,
+                    },
+                });
+            } else {
+                batch = await tx.payoutBatch.update({
+                    where: { id: batchId },
+                    data: {
+                        batchId: result.id,
+                        status: result.approvalState as PayoutBatchStatus,
+                        ...(allocationJob?.idempotencyKey ? { idempotencyKey: allocationJob.idempotencyKey } : {}),
+                        ...(allocationJob?.referenceId ? { requestReferenceId: allocationJob.referenceId } : {}),
+                    },
+                });
+            }
 
-            await tx.payoutBatch.update({
-                where: { id: batchId },
-                data: {
-                    batchId: result.id,
-                    status: result.approvalState as PayoutBatchStatus,
-                },
-            });
+            // Chỉ tạo ledger sau khi đã nhận dữ liệu GET từ PayOS. Các ledger
+            // này cùng transaction với payout_batch để luôn gắn đúng khóa nội bộ.
+            if (allocationJob) await this.createPayoutLedgerEntries(tx, batchId, allocationJob);
 
             const entries = await tx.ledger.findMany({
                 where: { payoutBatchId: batchId, type: "PAYOUT" },
@@ -1581,8 +1719,85 @@ export class PayoutsService {
         return profiles;
     }
 
-    private async ensureBatchReservation(job: PayoutRetryJob): Promise<void> {
-        const batchId = job.payoutBatchId!;
+    private async createPayoutLedgerEntries(
+        tx: Prisma.TransactionClient,
+        batchId: string,
+        job: PayoutRetryJob,
+    ): Promise<void> {
+        const invoiceAmounts = job.invoiceAmounts ?? {};
+        if (job.trancheMap) {
+            for (const [providerId, trancheItems] of Object.entries(job.trancheMap)) {
+                for (const trancheItem of trancheItems) {
+                    const referenceId = `PAYOUT:${job.referenceId}:${providerId}:${trancheItem.trancheId}`;
+                    const existing = await tx.ledger.findUnique({ where: { referenceId } });
+                    if (existing) {
+                        if (
+                            existing.providerId !== providerId ||
+                            existing.invoiceId !== trancheItem.invoiceId ||
+                            existing.settlementTrancheId !== trancheItem.trancheId ||
+                            Number(existing.amount) !== trancheItem.amount ||
+                            existing.payoutBatchId !== batchId
+                        ) {
+                            throw new Error(`Conflicting payout ledger reservation ${referenceId}.`);
+                        }
+                        continue;
+                    }
+                    await tx.ledger.create({
+                        data: {
+                            providerId,
+                            invoiceId: trancheItem.invoiceId,
+                            settlementTrancheId: trancheItem.trancheId,
+                            payoutBatchId: batchId,
+                            type: "PAYOUT",
+                            amount: trancheItem.amount,
+                            currency: "VND",
+                            status: "PENDING",
+                            referenceId,
+                            idempotencyKey: `${job.idempotencyKey}:${providerId}:${trancheItem.trancheId}`,
+                            createdAt: new Date(job.enqueuedAt),
+                            updatedAt: new Date(),
+                        },
+                    });
+                }
+            }
+            return;
+        }
+
+        for (const [providerId, amountsByInvoice] of Object.entries(invoiceAmounts)) {
+            for (const [invoiceId, amount] of Object.entries(amountsByInvoice)) {
+                const referenceId = `PAYOUT:${job.referenceId}:${providerId}:${invoiceId}`;
+                const existing = await tx.ledger.findUnique({ where: { referenceId } });
+                if (existing) {
+                    if (
+                        existing.providerId !== providerId ||
+                        existing.invoiceId !== invoiceId ||
+                        Number(existing.amount) !== amount ||
+                        existing.payoutBatchId !== batchId
+                    ) {
+                        throw new Error(`Conflicting payout ledger reservation ${referenceId}.`);
+                    }
+                    continue;
+                }
+                await tx.ledger.create({
+                    data: {
+                        providerId,
+                        invoiceId,
+                        payoutBatchId: batchId,
+                        type: "PAYOUT",
+                        amount,
+                        currency: "VND",
+                        status: "PENDING",
+                        referenceId,
+                        idempotencyKey: `${job.idempotencyKey}:${providerId}:${invoiceId}`,
+                        createdAt: new Date(job.enqueuedAt),
+                        updatedAt: new Date(),
+                    },
+                });
+            }
+        }
+    }
+
+    private async validateBatchReservation(job: PayoutRetryJob): Promise<void> {
         const request = job.request!;
         const invoiceAmounts = job.invoiceAmounts ?? {};
         const invoiceMap = job.invoiceMap ?? {};
@@ -1626,33 +1841,9 @@ export class PayoutsService {
             }
         }
 
-        await this.prisma.$transaction(async (tx) => {
-            const existingBatch = await tx.payoutBatch.findUnique({
-                where: { id: batchId },
-            });
-            if (existingBatch) {
-                if (
-                    existingBatch.batchId !== job.referenceId &&
-                    job.payoutId &&
-                    existingBatch.batchId !== job.payoutId
-                ) {
-                    throw new Error(
-                        `Payout batch ${batchId} does not match the retry reference.`,
-                    );
-                }
-            } else {
-                await tx.payoutBatch.create({
-                    data: {
-                        id: batchId,
-                        batchId: job.referenceId!,
-                        status: "DRAFTING",
-                        createdAt: new Date(job.enqueuedAt),
-                    },
-                });
-            }
-
-            if (job.trancheMap) {
-                for (const [providerId, trancheItems] of Object.entries(job.trancheMap)) {
+        if (job.trancheMap) {
+            await this.prisma.$transaction(async (tx) => {
+                for (const [providerId, trancheItems] of Object.entries(job.trancheMap!)) {
                     const amountByInvoice: Record<string, number> = {};
                     for (const trancheItem of trancheItems) {
                         amountByInvoice[trancheItem.invoiceId] =
@@ -1665,9 +1856,8 @@ export class PayoutsService {
                             !tranche || tranche.providerId !== providerId ||
                             tranche.invoiceId !== trancheItem.invoiceId ||
                             tranche.status !== "RESERVED"
-                        ) {
-                            throw new Error(`Settlement tranche ${trancheItem.trancheId} is not reserved for this payout.`);
-                        }
+                        ) throw new Error(`Settlement tranche ${trancheItem.trancheId} is not reserved for this payout.`);
+
                         const activeAllocations = await tx.settlementAdjustmentAllocation.findMany({
                             where: { settlementTrancheId: trancheItem.trancheId, status: "RESERVED" },
                             select: { settlementAdjustmentId: true, amount: true },
@@ -1677,95 +1867,19 @@ export class PayoutsService {
                         if (
                             Number(tranche.amount) - allocationAmount !== trancheItem.amount ||
                             allocationAmount !== expectedAllocation
-                        ) {
-                            throw new Error(`Recovery allocation changed for tranche ${trancheItem.trancheId}.`);
-                        }
+                        ) throw new Error(`Recovery allocation changed for tranche ${trancheItem.trancheId}.`);
                         for (const expected of trancheItem.recoveryAllocations) {
                             if (!activeAllocations.some((item) =>
                                 item.settlementAdjustmentId === expected.adjustmentId && Number(item.amount) === expected.amount
-                            )) {
-                                throw new Error(`Missing reserved provider recovery for tranche ${trancheItem.trancheId}.`);
-                            }
+                            )) throw new Error(`Missing reserved provider recovery for tranche ${trancheItem.trancheId}.`);
                         }
-                        const referenceId = `PAYOUT:${job.referenceId}:${providerId}:${trancheItem.trancheId}`;
-                        const existing = await tx.ledger.findUnique({ where: { referenceId } });
-                        if (existing) {
-                            if (
-                                existing.providerId !== providerId ||
-                                existing.invoiceId !== trancheItem.invoiceId ||
-                                existing.settlementTrancheId !== trancheItem.trancheId ||
-                                Number(existing.amount) !== trancheItem.amount ||
-                                existing.payoutBatchId !== batchId
-                            ) throw new Error(`Conflicting payout ledger reservation ${referenceId}.`);
-                            continue;
-                        }
-                        await tx.ledger.create({
-                            data: {
-                                providerId,
-                                invoiceId: trancheItem.invoiceId,
-                                settlementTrancheId: trancheItem.trancheId,
-                                payoutBatchId: batchId,
-                                type: "PAYOUT",
-                                amount: trancheItem.amount,
-                                currency: "VND",
-                                status: "PENDING",
-                                referenceId,
-                                idempotencyKey: `${job.idempotencyKey}:${providerId}:${trancheItem.trancheId}`,
-                                createdAt: new Date(),
-                                updatedAt: new Date(),
-                            },
-                        });
                     }
                     if (JSON.stringify(amountByInvoice) !== JSON.stringify(invoiceAmounts[providerId] ?? {})) {
                         throw new Error(`Invoice allocation does not match tranche payout for provider ${providerId}.`);
                     }
                 }
-            } else for (const [providerId, amountsByInvoice] of Object.entries(invoiceAmounts)) {
-                const item = request.payouts.find(
-                    (payout) => payout.referenceId === providerId,
-                );
-                if (!item)
-                    throw new Error(
-                        `Missing PayOS request item for provider ${providerId}.`,
-                    );
-                for (const [invoiceId, amount] of Object.entries(
-                    amountsByInvoice,
-                )) {
-                    const referenceId = `PAYOUT:${job.referenceId}:${providerId}:${invoiceId}`;
-                    const existing = await tx.ledger.findUnique({
-                        where: { referenceId },
-                    });
-                    if (existing) {
-                        if (
-                            existing.providerId !== providerId ||
-                            existing.invoiceId !== invoiceId ||
-                            Number(existing.amount) !== amount ||
-                            existing.payoutBatchId !== batchId
-                        ) {
-                            throw new Error(
-                                `Conflicting payout ledger reservation ${referenceId}.`,
-                            );
-                        }
-                        continue;
-                    }
-                    await tx.ledger.create({
-                        data: {
-                            providerId,
-                            invoiceId,
-                            payoutBatchId: batchId,
-                            type: "PAYOUT",
-                            amount,
-                            currency: "VND",
-                            status: "PENDING",
-                            referenceId,
-                            idempotencyKey: `${job.idempotencyKey}:${providerId}:${invoiceId}`,
-                            createdAt: new Date(),
-                            updatedAt: new Date(),
-                        },
-                    });
-                }
-            }
-        });
+            });
+        }
     }
 
     private async markBatchUnknown(

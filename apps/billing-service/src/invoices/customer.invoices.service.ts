@@ -503,7 +503,7 @@ export class CustomerInvoicesService {
             // ========== Test xong bỏ comment chỗ này ==========
             if (
                 existingLink.status === "PAID"
-                // && existingLink.amountPaid >= Number(invoice.total)
+                && existingLink.amountPaid >= Number(invoice.total)
             ) {
                 onPaymentLinkPaid({
                     invoiceId: invoice.id,
@@ -547,15 +547,16 @@ export class CustomerInvoicesService {
             });
         }
 
-        // const amount = Number(invoice.total);
-        // if (!Number.isSafeInteger(amount) || amount <= 0) {
-        //     throw new RpcException({
-        //         statusCode: 400,
-        //         message: "Số tiền hóa đơn phải là số nguyên dương hợp lệ để thanh toán.",
-        //     });
-        // }
+        // ========== Test xong bỏ comment chỗ này ==========
+        const amount = Number(invoice.total);
+        if (!Number.isSafeInteger(amount) || amount <= 0) {
+            throw new RpcException({
+                statusCode: 400,
+                message: "Số tiền hóa đơn phải là số nguyên dương hợp lệ để thanh toán.",
+            });
+        }
 
-        const amount = 2000;
+        // const amount = 2000;
 
         const returnUrl = this.configService.get<string>("PAYOS_RETURN_URL");
         const cancelUrl = this.configService.get<string>("PAYOS_CANCEL_URL");

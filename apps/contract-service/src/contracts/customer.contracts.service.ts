@@ -1362,7 +1362,13 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
     async cancelService(customerId: string, contractId: string) {
         const contract = await this.prisma.contract.findFirst({
             where: { id: contractId, customerId },
-            select: { id: true, status: true, providerId: true },
+            select: {
+                id: true,
+                status: true,
+                providerId: true,
+                revision: true,
+                contractNumber: true,
+            },
         });
         if (!contract) {
             throw new RpcException(
@@ -1374,6 +1380,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             "DRAFT",
             "PENDING_SIGNATURE",
             "PENDING_PAYMENT",
+            "WAIT",
         ] as const;
         if (
             !cancellableStatuses.includes(
@@ -1382,26 +1389,44 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         ) {
             throw new RpcException(
                 new ConflictException(
-                    "Chỉ có thể hủy dịch vụ đang chờ nhà cung cấp duyệt, chờ xác nhận hoặc chờ thanh toán.",
+                    "Chỉ có thể hủy dịch vụ đang chờ nhà cung cấp duyệt, chờ xác nhận, chờ thanh toán hoặc chờ ngày bắt đầu.",
                 ),
             );
         }
 
-        if (contract.status === "PENDING_PAYMENT") {
-            await this.secureRpc.send(
-                this.billingClient,
-                { cmd: CustomerPatterns.CANCEL_CONTRACT_PREPAYMENT_INVOICE },
-                { contractId },
-            );
-        }
+        const cancelledAt = new Date();
+        const updated = await this.prisma.$transaction(async (tx) => {
+            const changed = await tx.contract.updateMany({
+                where: {
+                    id: contractId,
+                    customerId,
+                    status: contract.status,
+                },
+                data: {
+                    status: "CANCELLED",
+                    updatedAt: cancelledAt,
+                    revision: { increment: 1 },
+                },
+            });
+            if (changed.count !== 1) return changed;
 
-        const updated = await this.prisma.contract.updateMany({
-            where: {
-                id: contractId,
-                customerId,
-                status: contract.status,
-            },
-            data: { status: "CANCELLED", updatedAt: new Date() },
+            await this.outboxService.publishLocal(tx, {
+                eventType: ContractEventPatterns.CANCELLED,
+                aggregateType: "Contract",
+                aggregateId: contract.id,
+                aggregateRevision: contract.revision + 1,
+                orderingKey: contract.id,
+                payload: {
+                    contractId: contract.id,
+                    contractNumber: contract.contractNumber,
+                    providerId: contract.providerId,
+                    customerId,
+                    cancellationInitiator: "CUSTOMER",
+                    reason: "Khách hàng chủ động hủy dịch vụ.",
+                    cancelledAt: cancelledAt.toISOString(),
+                },
+            });
+            return changed;
         });
         if (updated.count !== 1) {
             throw new RpcException(

@@ -1422,7 +1422,7 @@ export class InvoicesService {
 
     return {
       enabled: process.env.RECURRING_INVOICE_CRON_ENABLED !== 'false',
-      cronExpression: '0 15 2 * * *',
+      cronExpression: '0 * * * * *',
       timeZone: 'Asia/Ho_Chi_Minh',
       data,
       total,

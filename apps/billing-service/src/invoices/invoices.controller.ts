@@ -102,6 +102,11 @@ export class InvoicesController {
     await this.service.handleContractActivationFailedEvent(envelope);
   }
 
+  @EventPattern(ContractEventPatterns.EXPIRED)
+  async handleContractExpired(@Payload() envelope: EventEnvelope<any>) {
+    await this.domainEventsConsumer?.handleContractExpiredForSettlement(envelope);
+  }
+
   @EventPattern(ViolationEventPatterns.FINE_IMPOSED)
   async handleViolationFineImposed(@Payload() envelope: EventEnvelope<any>) {
     await this.service.handleViolationFineImposedEvent(envelope);

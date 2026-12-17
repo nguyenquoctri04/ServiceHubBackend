@@ -490,6 +490,8 @@ enum InvoicePurpose {
   CONTRACT_DEPOSIT
   /// Hóa đơn phạt gắn với một vụ vi phạm.
   VIOLATION_FINE
+  /// Phần công nợ còn phải thu sau khi hợp đồng kết thúc và đã đối trừ tiền cọc.
+  CONTRACT_SETTLEMENT
 }
 
 /// Cách một lần chạy cron hóa đơn định kỳ được kích hoạt.

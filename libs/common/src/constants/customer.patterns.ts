@@ -112,6 +112,8 @@ export class CustomerPatterns {
         this.CONTRACTS + "get-used-service-detail";
     public static readonly GET_DUE_RECURRING_BILLING_PERIODS =
         this.CONTRACTS + "get-due-recurring-billing-periods";
+    public static readonly GET_CONTRACT_SETTLEMENT_CONTEXT =
+        this.CONTRACTS + "get-contract-settlement-context";
     public static readonly GET_CONTRACT_STATUSES_BY_IDS =
         this.CONTRACTS + "get-contract-statuses-by-ids";
 

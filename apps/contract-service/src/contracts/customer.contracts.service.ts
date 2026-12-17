@@ -214,27 +214,84 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 }
             }
 
+            // Lập hóa đơn ở đầu mỗi kỳ hợp đồng: tiền cố định thuộc kỳ mới,
+            // còn phí đo theo mức dùng sẽ được Billing lấy từ kỳ liền trước.
             const duePeriods = await this.prisma.billingPeriod.findMany({
-                // periodEnd là ngày cuối kỳ dạng inclusive; chỉ xuất từ ngày kế tiếp.
                 where: {
                     contractId: contract.id,
-                    periodEnd: { lt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())) },
+                    periodStart: {
+                        lte: contract.endDate && contract.endDate < currentWindow.periodStart
+                            ? contract.endDate
+                            : currentWindow.periodStart,
+                    },
+                },
+                orderBy: { periodStart: "asc" },
+                select: { id: true, periodStart: true, periodEnd: true },
+            });
+            const allPeriods = await this.prisma.billingPeriod.findMany({
+                where: {
+                    contractId: contract.id,
+                    periodStart: { lte: currentWindow.periodStart },
                 },
                 orderBy: { periodStart: "asc" },
                 select: { id: true, periodStart: true, periodEnd: true },
             });
             for (const period of duePeriods) {
+                const previousPeriod = allPeriods.find((item) => item.periodEnd < period.periodStart);
                 candidates.push({
                     contractId: contract.id,
                     contractNumber: contract.contractNumber,
                     providerId: contract.providerId,
                     customerId: contract.customerId,
                     billingPeriod: period,
+                    previousBillingPeriod: previousPeriod ?? null,
+                    roomId: contract.roomId,
+                    isInitialPeriod: period.periodStart.toISOString().slice(0, 10) === contract.startDate.toISOString().slice(0, 10),
                     services: recurring.map(({ detail: _detail, ...service }) => service),
                 });
             }
         }
         return candidates;
+    }
+
+    /** Billing calls this RPC for a final settlement snapshot; it does not query Contract DB directly. */
+    async getContractSettlementContext(contractId: string) {
+        const contract = await this.prisma.contract.findUnique({
+            where: { id: contractId },
+            include: {
+                services: true,
+                billingPeriods: { orderBy: { periodStart: "desc" }, take: 1 },
+            },
+        });
+        if (!contract || !["EXPIRED", "TERMINATED"].includes(contract.status)) {
+            throw new RpcException(new NotFoundException("Không tìm thấy hợp đồng đã kết thúc để tất toán."));
+        }
+
+        const servicePriceIds = [...new Set(contract.services.map((service) => service.servicePriceId))];
+        const prices = servicePriceIds.length
+            ? await this.secureRpc.send<any[]>(
+                this.catalogClient,
+                { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
+                { servicePriceIds },
+            )
+            : [];
+        const priceById = new Map((prices ?? []).map((price) => [price.servicePriceId, price]));
+
+        return {
+            contractId: contract.id,
+            contractNumber: contract.contractNumber,
+            providerId: contract.providerId,
+            customerId: contract.customerId,
+            roomId: contract.roomId,
+            startDate: contract.startDate,
+            endDate: contract.endDate,
+            services: contract.services.map((service) => ({
+                servicePriceId: service.servicePriceId,
+                quantity: Number(service.quantity ?? 1),
+                price: priceById.get(service.servicePriceId) ?? null,
+            })),
+            finalBillingPeriod: contract.billingPeriods[0] ?? null,
+        };
     }
 
     async getContractStatusesByIds(contractIds: string[]) {

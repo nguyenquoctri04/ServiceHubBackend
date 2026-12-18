@@ -14,6 +14,14 @@ import {
   ViolationEventPatterns,
 } from '@app/common';
 
+function restrictionEndAt(now: Date, days: number): Date {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(now);
+  const value = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+  return new Date(Date.UTC(value('year'), value('month') - 1, value('day') + days) - 7 * 60 * 60 * 1000);
+}
+
 @Injectable()
 export class ViolationsService {
   private readonly logger = new Logger(ViolationsService.name);
@@ -880,7 +888,7 @@ export class ViolationsService {
   // ─── Admin: xử lý vi phạm (không lọc theo providerId) ────────────────────
   async adminHandleViolationAction(data: {
     violationCaseId: string;
-    action: 'FINE' | 'REFUND' | 'RESTRICT' | 'DISMISS';
+    action: 'FINE' | 'REFUND' | 'RESTRICT' | 'TERMINATE_CONTRACT' | 'DISMISS';
     reason: string;
     amount?: number;
     invoiceId?: string;
@@ -889,18 +897,20 @@ export class ViolationsService {
     restrictionScope?: 'PLATFORM' | 'PROVIDER' | 'SERVICE';
     restrictionDays?: number;
     liablePartyType?: 'CUSTOMER' | 'PROVIDER';
+    terminateContract?: boolean;
+    createRestriction?: boolean;
     adminUserId: string;
   }) {
     const reason = data.reason?.trim();
     if (!reason || reason.length > 4000) {
       throw new RpcException({ statusCode: 400, message: 'Vui lòng nhập lý do xử lý, tối đa 4000 ký tự.' });
     }
-    if (data.action === 'FINE' && (!Number.isFinite(data.amount) || Number(data.amount) <= 0)) {
-      throw new RpcException({ statusCode: 400, message: 'Nhập số tiền phạt lớn hơn 0.' });
+    if (data.action === 'DISMISS' && (data.terminateContract || data.createRestriction)) {
+      throw new RpcException({ statusCode: 400, message: 'Không thể chấm dứt hợp đồng hoặc áp dụng lệnh cấm khi bác bỏ vi phạm.' });
     }
     const scope = data.restrictionScope ?? 'PLATFORM';
     const restrictionDays = Math.floor(data.restrictionDays ?? 30);
-    if (data.action === 'RESTRICT' && (!['PLATFORM', 'PROVIDER', 'SERVICE'].includes(scope) || !Number.isFinite(restrictionDays) || restrictionDays < 1 || restrictionDays > 365)) {
+    if ((data.action === 'RESTRICT' || data.createRestriction) && (!['PLATFORM', 'PROVIDER', 'SERVICE'].includes(scope) || !Number.isFinite(restrictionDays) || restrictionDays < 1 || restrictionDays > 365)) {
       throw new RpcException({ statusCode: 400, message: 'Phạm vi hoặc thời hạn hạn chế không hợp lệ (1–365 ngày).' });
     }
     const now = new Date();
@@ -908,7 +918,7 @@ export class ViolationsService {
       const violation = await tx.violationCase.findUnique({
         where: { id: data.violationCaseId },
         include: {
-          contract: { select: { id: true, customerId: true, providerId: true, status: true } },
+          contract: { select: { id: true, customerId: true, providerId: true, status: true, contractNumber: true, roomId: true, revision: true } },
           violationRule: { select: { targetType: true } },
         },
       });
@@ -936,11 +946,9 @@ export class ViolationsService {
       if (data.action !== 'DISMISS' && !liablePartyType) {
         throw new RpcException({ statusCode: 400, message: 'Chọn đúng bên chịu trách nhiệm trước khi áp dụng chế tài.' });
       }
-      if (data.action === 'FINE' && liablePartyType === 'PROVIDER') {
-        throw new RpcException({
-          statusCode: 409,
-          message: 'Chưa thể lập hóa đơn phạt nhà cung cấp: Billing hiện chỉ hỗ trợ hóa đơn phạt khách hàng. Không có hóa đơn nào được tạo để tránh tính nhầm cho khách hàng.',
-        });
+      const isProviderFine = data.action === 'FINE' && liablePartyType === 'PROVIDER';
+      if (data.action === 'FINE' && !isProviderFine && (!Number.isFinite(data.amount) || Number(data.amount) <= 0)) {
+        throw new RpcException({ statusCode: 400, message: 'Nhập số tiền phạt lớn hơn 0.' });
       }
       if (latestAppeal?.finding === 'VIOLATION_CONFIRMED' && data.liablePartyType && data.liablePartyType !== latestAppeal.liablePartyType) {
         throw new RpcException({ statusCode: 409, message: 'Đối tượng xử lý phải trùng với kết luận tranh chấp.' });
@@ -952,7 +960,7 @@ export class ViolationsService {
         ? violation.contract.providerId
         : violation.contract.customerId;
       let refundAmount: number | undefined;
-      if (data.action === 'REFUND') {
+      if (data.action === 'REFUND' || isProviderFine) {
         if (liablePartyType !== 'PROVIDER') {
           throw new RpcException({ statusCode: 400, message: 'Chỉ có thể hoàn tiền cho khách hàng khi nhà cung cấp được xác định là bên chịu trách nhiệm.' });
         }
@@ -988,12 +996,8 @@ export class ViolationsService {
           throw new RpcException({ statusCode: 400, message: 'Số tiền hoàn vượt quá số tiền còn có thể hoàn trên hóa đơn.' });
         }
       }
-      if (data.action === 'RESTRICT' && liablePartyType === 'PROVIDER' && scope === 'SERVICE') {
-        throw new RpcException({ statusCode: 400, message: 'Không thể áp dụng hạn chế dịch vụ lên tài khoản nhà cung cấp; chọn phạm vi nhà cung cấp hoặc toàn nền tảng.' });
-      }
-
       // Kiểm tra DisputeFreeze trước khi áp dụng FINE
-      if (data.action === 'FINE') {
+      if (data.action === 'FINE' && !isProviderFine) {
         const contract = await tx.contract.findUnique({ where: { id: violation.contractId } });
         const isExecutionPaused = (contract as any)?.isExecutionPaused ?? false;
         if (isExecutionPaused) {
@@ -1001,8 +1005,15 @@ export class ViolationsService {
         }
       }
 
+      const terminates = data.action === 'TERMINATE_CONTRACT' || data.terminateContract === true;
+      if (terminates && violation.contract.status !== 'ACTIVE') {
+        throw new RpcException({ statusCode: 409, message: 'Chỉ có thể chấm dứt hợp đồng đang hoạt động.' });
+      }
+
       const actionType =
-        data.action === 'FINE' ? ViolationActionType.FINE
+        isProviderFine ? ViolationActionType.REFUND
+        : data.action === 'TERMINATE_CONTRACT' ? ViolationActionType.TERMINATE_CONTRACT
+        : data.action === 'FINE' ? ViolationActionType.FINE
         : data.action === 'REFUND' ? ViolationActionType.REFUND
         : data.action === 'RESTRICT' ? ViolationActionType.RESTRICT
         : ViolationActionType.NO_ACTION;
@@ -1013,15 +1024,15 @@ export class ViolationsService {
           performedBy: data.adminUserId,
           actionType,
           reason,
-          amount: data.action === 'FINE' ? new Prisma.Decimal(data.amount!) : data.action === 'REFUND' ? new Prisma.Decimal(refundAmount!) : null,
-          invoiceId: data.action === 'REFUND' ? data.invoiceId : null,
-          ratePercent: data.action === 'REFUND' && data.refundMode === 'PERCENTAGE' ? new Prisma.Decimal(data.ratePercent!) : null,
+          amount: data.action === 'FINE' && !isProviderFine ? new Prisma.Decimal(data.amount!) : (data.action === 'REFUND' || isProviderFine) ? new Prisma.Decimal(refundAmount!) : null,
+          invoiceId: data.action === 'REFUND' || isProviderFine ? data.invoiceId : null,
+          ratePercent: (data.action === 'REFUND' || isProviderFine) && data.refundMode === 'PERCENTAGE' ? new Prisma.Decimal(data.ratePercent!) : null,
           liablePartyType: liablePartyType as any,
           createdAt: now,
         },
       });
 
-      if (data.action === 'FINE') {
+      if (data.action === 'FINE' && !isProviderFine) {
         await this.outboxService.publishLocal(tx, {
           aggregateType: 'ViolationCase',
           aggregateId: violation.id,
@@ -1040,7 +1051,7 @@ export class ViolationsService {
         });
       }
 
-      if (data.action === 'REFUND') {
+      if (data.action === 'REFUND' || isProviderFine) {
         await this.outboxService.publishLocal(tx, {
           aggregateType: 'ViolationCase',
           aggregateId: violation.id,
@@ -1061,7 +1072,29 @@ export class ViolationsService {
         });
       }
 
-      if (data.action === 'RESTRICT') {
+      if (terminates) {
+        const contract = await tx.contract.update({
+          where: { id: violation.contractId },
+          data: { status: 'TERMINATED', updatedAt: now, revision: { increment: 1 } },
+        });
+        await this.outboxService.publishLocal(tx, {
+          aggregateType: 'Contract',
+          aggregateId: contract.id,
+          aggregateRevision: contract.revision,
+          eventType: ContractEventPatterns.TERMINATED,
+          payload: {
+            contractId: contract.id,
+            contractNumber: contract.contractNumber,
+            providerId: violation.contract.providerId,
+            customerId: violation.contract.customerId,
+            roomId: contract.roomId,
+            reason,
+            violationCaseId: violation.id,
+          },
+        });
+      }
+
+      if (data.action === 'RESTRICT' || data.createRestriction) {
         if (scope === 'SERVICE' && !(violation as any).serviceId) {
           throw new RpcException({ statusCode: 400, message: 'Báo cáo này không gắn với dịch vụ cụ thể.' });
         }
@@ -1074,7 +1107,7 @@ export class ViolationsService {
             scopeType: scope as any,
             reason,
             startAt: now,
-            endAt: new Date(now.getTime() + restrictionDays * 24 * 60 * 60 * 1000),
+            endAt: restrictionEndAt(now, restrictionDays),
             createdBy: data.adminUserId,
             createdAt: now,
             updatedAt: now,
@@ -1095,6 +1128,7 @@ export class ViolationsService {
         customerId: violation.contract?.customerId,
         liablePartyType,
         liablePartyId,
+        terminated: terminates,
       };
     }, { isolationLevel: 'Serializable' });
   }

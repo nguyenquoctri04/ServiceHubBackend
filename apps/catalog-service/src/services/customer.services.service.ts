@@ -1616,6 +1616,27 @@ export class CustomerServicesService {
                 : { usageCounts: [], blockedServiceIds: [] as string[] };
 
         const blockedSet = new Set(blockedServiceIds);
+        let platformBlocked = false;
+        if (customerId && services.length > 0) {
+            const marketplaceRestrictions = await this.secureRpc.send<{
+                platformBlocked: boolean;
+                blockedProviderIds: string[];
+                blockedServiceIds: string[];
+            }>(
+                this.contractClient,
+                { cmd: CustomerPatterns.GET_MARKETPLACE_RESTRICTIONS },
+                {
+                    customerId,
+                    serviceIds: services.map((service) => service.id),
+                    providerIds: [providerId],
+                },
+            );
+            platformBlocked = marketplaceRestrictions.platformBlocked;
+            marketplaceRestrictions.blockedServiceIds.forEach((id) => blockedSet.add(id));
+            if (marketplaceRestrictions.blockedProviderIds.includes(providerId)) {
+                services.forEach((service) => blockedSet.add(service.id));
+            }
+        }
 
         const featuredServiceIds = new Set(
             usageCounts
@@ -1631,7 +1652,7 @@ export class CustomerServicesService {
             services: services
                 // Loại dịch vụ đang bị Restriction (scopeType=SERVICE) với
                 // đúng customer này.
-                .filter((s) => !blockedSet.has(s.id))
+                .filter((s) => !platformBlocked && !blockedSet.has(s.id))
                 .map((s) => ({
                     id: s.id,
                     name: s.name,

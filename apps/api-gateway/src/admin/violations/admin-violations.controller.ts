@@ -62,7 +62,7 @@ export class AdminViolationsController {
   async handleAction(
     @Param('id') id: string,
     @Body() body: {
-      action: 'FINE' | 'REFUND' | 'RESTRICT' | 'DISMISS';
+      action: 'FINE' | 'REFUND' | 'RESTRICT' | 'TERMINATE_CONTRACT' | 'DISMISS';
       reason: string;
       amount?: number;
       invoiceId?: string;
@@ -71,6 +71,8 @@ export class AdminViolationsController {
       restrictionScope?: 'PLATFORM' | 'PROVIDER' | 'SERVICE';
       restrictionDays?: number;
       liablePartyType?: 'CUSTOMER' | 'PROVIDER';
+      terminateContract?: boolean;
+      createRestriction?: boolean;
     },
     @CurrentUser('id') adminUserId: string,
   ) {
@@ -88,6 +90,8 @@ export class AdminViolationsController {
         restrictionScope: body.restrictionScope,
         restrictionDays: body.restrictionDays,
         liablePartyType: body.liablePartyType,
+        terminateContract: body.terminateContract,
+        createRestriction: body.createRestriction,
         adminUserId,
       },
     );

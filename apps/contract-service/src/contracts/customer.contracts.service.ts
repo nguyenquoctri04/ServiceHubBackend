@@ -33,16 +33,30 @@ function addBillingInterval(start: Date, amount: number, unit: string): Date {
     return result;
 }
 
+function vietnamDateKey(value: Date): string {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Ho_Chi_Minh",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+    }).formatToParts(value);
+    const dateParts = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+    return `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
+}
+
 function currentBillingWindow(start: Date, now: Date, interval: number, unit: string) {
     const safeInterval = Math.max(1, Math.min(3650, Math.floor(interval || 1)));
     let periodStart = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate()));
     let periodEnd = addBillingInterval(periodStart, safeInterval, unit);
     let guard = 0;
-    while (periodEnd <= now && guard++ < 5000) {
+    // Billing periods are calendar dates in Vietnam. Compare date keys in the
+    // same timezone instead of UTC instants, so a period starting today is due
+    // from 00:00 Asia/Ho_Chi_Minh rather than 07:00 local time.
+    while (vietnamDateKey(periodEnd) <= vietnamDateKey(now) && guard++ < 5000) {
         periodStart = periodEnd;
         periodEnd = addBillingInterval(periodStart, safeInterval, unit);
     }
-    periodEnd.setUTCDate(periodEnd.getUTCDate() - 1);
+    // periodEnd is the exclusive boundary (the next cycle's start date).
     return { periodStart, periodEnd };
 }
 
@@ -161,6 +175,15 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         const candidates: Array<Record<string, any>> = [];
 
         for (const contract of contracts) {
+            const contractPriceDetails = contract.services.flatMap((service) => {
+                const price = priceMap.get(service.servicePriceId);
+                return price ? [price] : [];
+            });
+            const attachedServiceIds = new Set(
+                contractPriceDetails.flatMap((price: any) =>
+                    (price.service?.requirements ?? []).map((requirement: any) => requirement.additionalServiceId),
+                ),
+            );
             const services = contract.services.map((service) => ({
                 servicePriceId: service.servicePriceId,
                 quantity: service.quantity ? Number(service.quantity) : 1,
@@ -169,19 +192,19 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             const recurring = services.filter((service) => service.detail?.service?.billingRule?.billingFrequency === "RECURRING");
             if (recurring.length === 0) continue;
 
-            const cadence = recurring[0].detail.service.billingRule;
-            const incompatibleCadence = recurring.some((service) => {
-                const rule = service.detail.service.billingRule;
-                return rule.billingIntervalUnit !== cadence.billingIntervalUnit ||
-                    Number(rule.billingIntervalValue) !== Number(cadence.billingIntervalValue);
-            });
-            if (incompatibleCadence) {
-                this.logger.warn(`Bỏ qua phát hành hóa đơn định kỳ cho hợp đồng ${contract.id}: dịch vụ có chu kỳ không đồng nhất.`);
-                continue;
-            }
+            const primary = recurring.find((service) => !attachedServiceIds.has(service.detail?.service?.id)) ?? recurring[0];
+            const cadence = primary.detail.service.billingRule;
 
             // Hợp đồng hết hạn vẫn cần được xuất hóa đơn cho kỳ cuối cùng.
-            const billingAnchor = contract.endDate && contract.endDate < now ? contract.endDate : now;
+            // Contract endDate is an exclusive boundary. Anchor an ended contract
+            // to its final active date so an exact cycle boundary doesn't create a
+            // zero-length/one-day extra period.
+            const finalActiveDate = contract.endDate
+                ? new Date(contract.endDate.getTime() - 86400000)
+                : null;
+            const billingAnchor = finalActiveDate && finalActiveDate < now
+                ? finalActiveDate
+                : now;
             const currentWindow = currentBillingWindow(
                 contract.startDate,
                 billingAnchor,
@@ -194,28 +217,39 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             for (let offset = 0; offset < 12; offset++) {
                 const periodStart = addBillingInterval(currentWindow.periodStart, interval * offset, cadence.billingIntervalUnit);
                 const nextStart = addBillingInterval(periodStart, interval, cadence.billingIntervalUnit);
-                const rawEnd = new Date(nextStart);
-                rawEnd.setUTCDate(rawEnd.getUTCDate() - 1);
-                if (contract.endDate && periodStart > contract.endDate) break;
-                const periodEnd = contract.endDate && contract.endDate < rawEnd ? contract.endDate : rawEnd;
+                if (contract.endDate && periodStart >= contract.endDate) break;
+                const periodEnd = contract.endDate && contract.endDate < nextStart
+                    ? contract.endDate
+                    : nextStart;
                 const existingPeriod = await this.prisma.billingPeriod.findFirst({
                     where: {
                         contractId: contract.id,
-                        periodStart: { lte: periodEnd },
-                        periodEnd: { gte: periodStart },
+                        periodStart: { lt: periodEnd },
+                        periodEnd: { gt: periodStart },
                     },
                     select: { id: true, periodStart: true, periodEnd: true },
                     orderBy: { periodStart: "asc" },
                 });
-                if (!existingPeriod) {
+                if (existingPeriod) {
+                    // Upgrade previously stored inclusive-end periods to the
+                    // exclusive boundary used by the current billing calendar.
+                    if (existingPeriod.periodStart.getTime() === periodStart.getTime() &&
+                        existingPeriod.periodEnd.getTime() !== periodEnd.getTime()) {
+                        await this.prisma.billingPeriod.update({
+                            where: { id: existingPeriod.id },
+                            data: { periodEnd, updatedAt: now },
+                        });
+                    }
+                } else {
                     await this.prisma.billingPeriod.create({
                         data: { contractId: contract.id, periodStart, periodEnd, createdAt: now, updatedAt: now },
                     });
                 }
             }
 
-            // Lập hóa đơn ở đầu mỗi kỳ hợp đồng: tiền cố định thuộc kỳ mới,
-            // còn phí đo theo mức dùng sẽ được Billing lấy từ kỳ liền trước.
+            // The main service's cadence anchors the shared contract billing periods.
+            // Billing uses these periods to combine current principal charges with
+            // prior-period room add-ons, or current-period charges for other contracts.
             const duePeriods = await this.prisma.billingPeriod.findMany({
                 where: {
                     contractId: contract.id,
@@ -237,7 +271,9 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 select: { id: true, periodStart: true, periodEnd: true },
             });
             for (const period of duePeriods) {
-                const previousPeriod = allPeriods.find((item) => item.periodEnd < period.periodStart);
+                const previousPeriod = allPeriods
+                    .filter((item) => item.periodEnd <= period.periodStart)
+                    .at(-1);
                 candidates.push({
                     contractId: contract.id,
                     contractNumber: contract.contractNumber,
@@ -247,7 +283,10 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                     previousBillingPeriod: previousPeriod ?? null,
                     roomId: contract.roomId,
                     isInitialPeriod: period.periodStart.toISOString().slice(0, 10) === contract.startDate.toISOString().slice(0, 10),
-                    services: recurring.map(({ detail: _detail, ...service }) => service),
+                    services: recurring.map(({ detail, ...service }) => ({
+                        ...service,
+                        isPrimary: !attachedServiceIds.has(detail?.service?.id),
+                    })),
                 });
             }
         }
@@ -272,7 +311,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         const endDate = contract.endDate
             ? new Date(Date.UTC(contract.endDate.getUTCFullYear(), contract.endDate.getUTCMonth(), contract.endDate.getUTCDate()))
             : null;
-        if (date < startDate || (endDate && date > endDate)) {
+        if (date < startDate || (endDate && date >= endDate)) {
             throw new RpcException(new BadRequestException("Ngày chỉ số nằm ngoài thời hạn hợp đồng."));
         }
 
@@ -284,24 +323,24 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 { servicePriceIds },
             )
             : [];
-        const recurringRules = (prices ?? [])
-            .map((price: any) => price.service?.billingRule)
-            .filter((rule: any) => rule?.billingFrequency === "RECURRING");
+        const attachedServiceIds = new Set(
+            (prices ?? []).flatMap((price: any) =>
+                (price.service?.requirements ?? []).map((requirement: any) => requirement.additionalServiceId),
+            ),
+        );
+        const recurringPrices = (prices ?? []).filter((price: any) => price.service?.billingRule?.billingFrequency === "RECURRING");
+        const primaryPrice = recurringPrices.find((price: any) => !attachedServiceIds.has(price.service?.id)) ?? recurringPrices[0];
+        const recurringRules = primaryPrice ? [primaryPrice.service.billingRule] : [];
         if (recurringRules.length === 0) {
             throw new RpcException(new BadRequestException("Hợp đồng không có dịch vụ thanh toán định kỳ."));
         }
         const cadence = recurringRules[0];
-        if (recurringRules.some((rule: any) =>
-            rule.billingIntervalUnit !== cadence.billingIntervalUnit ||
-            Number(rule.billingIntervalValue) !== Number(cadence.billingIntervalValue))) {
-            throw new RpcException(new BadRequestException("Các dịch vụ trong hợp đồng có chu kỳ thanh toán không đồng nhất."));
-        }
 
         const interval = Math.max(1, Number(cadence.billingIntervalValue) || 1);
         const window = currentBillingWindow(contract.startDate, date, interval, cadence.billingIntervalUnit);
         const persistPeriod = async (periodStart: Date, periodEnd: Date) => {
             const existing = await this.prisma.billingPeriod.findFirst({
-                where: { contractId, periodStart: { lte: periodEnd }, periodEnd: { gte: periodStart } },
+                where: { contractId, periodStart: { lt: periodEnd }, periodEnd: { gt: periodStart } },
                 select: { id: true, periodStart: true, periodEnd: true },
                 orderBy: { periodStart: "asc" },
             });
@@ -313,7 +352,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 });
             } catch (error) {
                 const raced = await this.prisma.billingPeriod.findFirst({
-                    where: { contractId, periodStart: { lte: periodEnd }, periodEnd: { gte: periodStart } },
+                    where: { contractId, periodStart: { lt: periodEnd }, periodEnd: { gt: periodStart } },
                     select: { id: true, periodStart: true, periodEnd: true },
                     orderBy: { periodStart: "asc" },
                 });
@@ -325,7 +364,6 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
 
         const previousStart = addBillingInterval(window.periodStart, -interval, cadence.billingIntervalUnit);
         const previousEnd = new Date(window.periodStart);
-        previousEnd.setUTCDate(previousEnd.getUTCDate() - 1);
         const previousBillingPeriod = previousStart >= startDate
             ? await persistPeriod(previousStart, previousEnd)
             : null;
@@ -355,6 +393,46 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             )
             : [];
         const priceById = new Map((prices ?? []).map((price) => [price.servicePriceId, price]));
+        const attachedServiceIds = new Set(
+            (prices ?? []).flatMap((price: any) =>
+                (price.service?.requirements ?? []).map((requirement: any) => requirement.additionalServiceId),
+            ),
+        );
+        let finalBillingPeriod: { id: string; periodStart: Date; periodEnd: Date } | null =
+            contract.billingPeriods[0] ?? null;
+        const primaryRecurringPrice = (prices ?? []).find((price: any) =>
+            price.service?.billingRule?.billingFrequency === "RECURRING" &&
+            !attachedServiceIds.has(price.service?.id),
+        );
+        if (contract.endDate && primaryRecurringPrice) {
+            const rule = primaryRecurringPrice.service.billingRule;
+            const interval = Math.max(1, Number(rule.billingIntervalValue) || 1);
+            const finalActiveDate = new Date(contract.endDate.getTime() - 86400000);
+            const window = currentBillingWindow(contract.startDate, finalActiveDate, interval, rule.billingIntervalUnit);
+            const nextStart = addBillingInterval(window.periodStart, interval, rule.billingIntervalUnit);
+            const periodEnd = contract.endDate < nextStart ? contract.endDate : nextStart;
+            finalBillingPeriod = await this.prisma.billingPeriod.findFirst({
+                where: {
+                    contractId: contract.id,
+                    periodStart: { lt: periodEnd },
+                    periodEnd: { gt: window.periodStart },
+                },
+                orderBy: { periodStart: "desc" },
+                select: { id: true, periodStart: true, periodEnd: true },
+            });
+            if (!finalBillingPeriod) {
+                finalBillingPeriod = await this.prisma.billingPeriod.create({
+                    data: {
+                        contractId: contract.id,
+                        periodStart: window.periodStart,
+                        periodEnd,
+                        createdAt: new Date(),
+                        updatedAt: new Date(),
+                    },
+                    select: { id: true, periodStart: true, periodEnd: true },
+                });
+            }
+        }
 
         return {
             contractId: contract.id,
@@ -367,9 +445,10 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             services: contract.services.map((service) => ({
                 servicePriceId: service.servicePriceId,
                 quantity: Number(service.quantity ?? 1),
+                isPrimary: !attachedServiceIds.has(priceById.get(service.servicePriceId)?.service?.id),
                 price: priceById.get(service.servicePriceId) ?? null,
             })),
-            finalBillingPeriod: contract.billingPeriods[0] ?? null,
+            finalBillingPeriod,
         };
     }
 
@@ -394,7 +473,6 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
 
         const restrictions = await this.prisma.restriction.findMany({
             where: {
-                customerId,
                 isDeleted: false,
                 startAt: {
                     lte: now,
@@ -414,18 +492,20 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                         OR: [
                             {
                                 scopeType: "PLATFORM",
+                                OR: [
+                                    { customerId },
+                                    { customerId: null, providerId: { in: providerIds } },
+                                ],
                             },
                             {
                                 scopeType: "PROVIDER",
-                                providerId: {
-                                    in: providerIds,
-                                },
+                                providerId: { in: providerIds },
+                                OR: [{ customerId: null }, { customerId }],
                             },
                             {
                                 scopeType: "SERVICE",
-                                serviceId: {
-                                    in: serviceIds,
-                                },
+                                serviceId: { in: serviceIds },
+                                OR: [{ customerId: null }, { customerId }],
                             },
                         ],
                     },
@@ -434,6 +514,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             select: {
                 scopeType: true,
                 providerId: true,
+                customerId: true,
                 serviceId: true,
             },
         });
@@ -446,7 +527,11 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         for (const restriction of restrictions) {
             switch (restriction.scopeType) {
                 case "PLATFORM":
-                    platformBlocked = true;
+                    if (restriction.customerId === customerId) {
+                        platformBlocked = true;
+                    } else if (restriction.providerId) {
+                        blockedProviderIds.add(restriction.providerId);
+                    }
                     break;
 
                 case "PROVIDER":
@@ -498,6 +583,11 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                                 ]
                                 : []),
                             {
+                                scopeType: "PLATFORM",
+                                providerId,
+                                customerId: null,
+                            },
+                            {
                                 scopeType: "PROVIDER",
                                 providerId,
                                 OR: [
@@ -542,7 +632,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 customerId,
                 isDeleted: false,
                 startAt: { lte: now },
-                OR: [{ endAt: null }, { endAt: { gte: now } }],
+                OR: [{ endAt: null }, { endAt: { gt: now } }],
             },
             select: { id: true },
         });
@@ -605,7 +695,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                     customerId,
                     isDeleted: false,
                     startAt: { lte: now },
-                    OR: [{ endAt: null }, { endAt: { gte: now } }],
+                    OR: [{ endAt: null }, { endAt: { gt: now } }],
                 },
                 select: { serviceId: true },
             });
@@ -2078,10 +2168,11 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 unitPrice,
             };
         });
-        const firstBillableService = billableServices[0];
-        const primaryPriceDetail = firstBillableService
-            ? detailsByPriceId.get(firstBillableService.servicePriceId)
-            : undefined;
+        const primaryService = contract.services.find((item) => {
+            const detail = detailsByPriceId.get(item.servicePriceId);
+            return detail?.service?.id && !attachedServiceIds.has(detail.service.id);
+        }) ?? contract.services[0];
+        const primaryPriceDetail = primaryService ? detailsByPriceId.get(primaryService.servicePriceId) : undefined;
         const billingRule = primaryPriceDetail?.service?.billingRule;
         let billingPeriodId: string | null = null;
         if (billingRule?.billingFrequency === "RECURRING") {
@@ -2100,15 +2191,14 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 billingRule.billingIntervalUnit,
             );
             const unboundedPeriodEnd = new Date(nextPeriodStart);
-            unboundedPeriodEnd.setUTCDate(unboundedPeriodEnd.getUTCDate() - 1);
             const periodEnd = contract.endDate && contract.endDate < unboundedPeriodEnd
                 ? contract.endDate
                 : unboundedPeriodEnd;
             const firstPeriod = await this.prisma.billingPeriod.findFirst({
                 where: {
                     contractId: contract.id,
-                    periodStart: { lte: periodEnd },
-                    periodEnd: { gte: periodStart },
+                    periodStart: { lt: periodEnd },
+                    periodEnd: { gt: periodStart },
                 },
                 select: { id: true },
                 orderBy: { periodStart: "asc" },

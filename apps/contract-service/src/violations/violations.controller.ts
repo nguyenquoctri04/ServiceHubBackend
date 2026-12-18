@@ -93,7 +93,7 @@ export class ViolationsController {
   async adminHandleViolationAction(
     @Payload() data: {
       violationCaseId: string;
-      action: 'FINE' | 'REFUND' | 'RESTRICT' | 'DISMISS';
+      action: 'FINE' | 'REFUND' | 'RESTRICT' | 'TERMINATE_CONTRACT' | 'DISMISS';
       reason: string;
       amount?: number;
       invoiceId?: string;
@@ -102,6 +102,8 @@ export class ViolationsController {
       restrictionScope?: 'PLATFORM' | 'PROVIDER' | 'SERVICE';
       restrictionDays?: number;
       liablePartyType?: 'CUSTOMER' | 'PROVIDER';
+      terminateContract?: boolean;
+      createRestriction?: boolean;
       adminUserId: string;
     },
   ) {

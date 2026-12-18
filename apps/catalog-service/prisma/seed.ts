@@ -1163,7 +1163,7 @@ async function main() {
             address: prop.address,
             latitude: prop.lat,
             longitude: prop.lng,
-            requiresPrepayment: false,
+            requiresPrepayment: true,
             requiresContract: true,
             contractTemplateId: contractTemplateId(2), // Gắn Template Hợp đồng điện sinh hoạt phụ trợ (Template 2)
             providerId: providerId(prop.providerNum),
@@ -1231,7 +1231,7 @@ async function main() {
             address: prop.address,
             latitude: prop.lat,
             longitude: prop.lng,
-            requiresPrepayment: false,
+            requiresPrepayment: true,
             requiresContract: true,
             contractTemplateId: contractTemplateId(3), // Gắn Template Hợp đồng nước sinh hoạt phụ trợ (Template 3)
             providerId: providerId(prop.providerNum),
@@ -1316,7 +1316,7 @@ async function main() {
             address: "TP. Hồ Chí Minh",
             latitude: 10.7769,
             longitude: 106.7009,
-            requiresPrepayment: s.freq === "ONE_TIME",
+            requiresPrepayment: true,
             requiresContract: true,
             contractTemplateId: contractTemplateId((s as any).templateNum || 20),
             providerId: providerId(s.providerNum),

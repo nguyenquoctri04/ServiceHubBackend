@@ -25,7 +25,7 @@ model Service {
   address            String
   latitude           Decimal              @db.Decimal(9, 6)
   longitude          Decimal              @map("longitude") @db.Decimal(10, 6)
-  requiresPrepayment Boolean              @default(false) @map("requires_prepayment")
+  requiresPrepayment Boolean              @default(true) @map("requires_prepayment")
   requiresContract   Boolean              @default(true) @map("requires_contract")
   contractTemplateId String?              @map("contract_template_id") @db.Uuid
   providerId         String               @map("provider_id") @db.Uuid

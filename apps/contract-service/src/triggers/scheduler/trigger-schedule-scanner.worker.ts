@@ -519,7 +519,7 @@ export class TriggerScheduleScannerWorker implements OnModuleInit, OnModuleDestr
 
           for (const c of expiredContracts) {
             const daysSinceExpired = Math.floor((now.getTime() - new Date(c.updatedAt).getTime()) / 86_400_000);
-            if (daysSinceExpired >= 30 && postGraceTrigger) {
+            if (daysSinceExpired >= 3 && postGraceTrigger) {
               const added = await this.enqueueExecution(
                 postGraceTrigger,
                 c.id,

@@ -19,11 +19,12 @@ export class ContractActivationWorker {
     private readonly outboxService: OutboxService,
   ) {}
 
-  @Cron('0 0 0 * * *', {
+  @Cron('0 12 2 * * *', {
     name: 'activate-waiting-contracts',
     timeZone: 'Asia/Ho_Chi_Minh',
   })
   async activateWaitingContracts(): Promise<void> {
+    console.log("ACTIVE HOP DONG")
     const today = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Ho_Chi_Minh',
       year: 'numeric',

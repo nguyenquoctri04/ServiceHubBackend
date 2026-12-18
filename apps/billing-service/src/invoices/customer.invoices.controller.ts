@@ -28,10 +28,12 @@ export class CustomerInvoicesController {
             contractId: string;
             customerId: string;
             providerId: string;
-            servicePriceId: string;
-            quantity: number;
-            unit: string;
-            unitPrice: number;
+            items: Array<{
+                servicePriceId: string;
+                quantity: number;
+                unit: string;
+                unitPrice: number;
+            }>;
             requiredPaymentCount: number;
         },
     ) {
@@ -49,6 +51,11 @@ export class CustomerInvoicesController {
         },
     ) {
         return this.service.createContractDepositInvoice(payload);
+    }
+
+    @MessagePattern({ cmd: CustomerPatterns.CHECK_CONTRACT_REQUIRED_PAYMENTS })
+    checkContractRequiredPayments(@Payload() payload: { contractId: string }) {
+        return this.service.checkContractRequiredPayments(payload.contractId);
     }
 
     @MessagePattern({

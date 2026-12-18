@@ -103,13 +103,13 @@ describe('ViolationsService.findByProvider', () => {
     expect(result).toEqual(mockViolation);
   });
 
-  it('allows creation for EXPIRED contract within 30 days', async () => {
-    const twentyDaysAgo = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000);
+  it('allows creation for EXPIRED contract within 3 days', async () => {
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
     const mockContract = {
       id: 'contract-expired-valid',
       customerId: 'customer-1',
       status: 'EXPIRED',
-      endDate: twentyDaysAgo,
+      endDate: twoDaysAgo,
     };
     const mockRule = { id: 'rule-1', name: 'PROPERTY_DAMAGE' };
     const mockViolation = { id: 'case-exp', contractId: 'contract-expired-valid' };
@@ -149,13 +149,13 @@ describe('ViolationsService.findByProvider', () => {
     ).rejects.toThrow();
   });
 
-  it('rejects creation for EXPIRED contract older than 30 days', async () => {
-    const fortyDaysAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+  it('rejects creation for EXPIRED contract older than 3 days', async () => {
+    const fourDaysAgo = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000);
     const mockContract = {
       id: 'contract-old',
       customerId: 'customer-1',
       status: 'EXPIRED',
-      endDate: fortyDaysAgo,
+      endDate: fourDaysAgo,
     };
     const prisma = {
       contract: { findFirst: jest.fn().mockResolvedValue(mockContract) },
@@ -167,7 +167,7 @@ describe('ViolationsService.findByProvider', () => {
         providerId: 'provider-1',
         contractId: 'contract-old',
         reportedBy: 'provider-user-1',
-        description: 'Testing expired over 30 days',
+        description: 'Testing expired over 3 days',
       }),
     ).rejects.toThrow();
   });

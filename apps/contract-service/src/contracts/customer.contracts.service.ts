@@ -1560,7 +1560,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
     private async transitionAfterCustomerApproval(contractId: string) {
         const contract = await this.prisma.contract.findUnique({
             where: { id: contractId },
-            include: { services: { take: 1 } },
+            include: { services: true },
         });
         if (!contract) {
             throw new RpcException(new NotFoundException("Không tìm thấy hợp đồng."));
@@ -1568,18 +1568,18 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         if (contract.status === "ACTIVE") {
             return { contractId, status: contract.status };
         }
-        const service = contract.services[0];
-        const billingFrequency = service
-            ? await this.getServiceBillingFrequency(service.servicePriceId)
-            : null;
-        const isPrepayment = billingFrequency === "ONE_TIME";
+        if (contract.services.length === 0) {
+            throw new RpcException(new BadRequestException(
+                "Hợp đồng phải có ít nhất một dịch vụ để lập hóa đơn thanh toán.",
+            ));
+        }
         const hasDeposit = Number(contract.depositAmount ?? 0) > 0;
-        const requiresPayment = isPrepayment || hasDeposit;
+        const requiresPayment = contract.services.length > 0;
         const paymentDeadlineAt = contract.signedAt
             ? new Date(contract.signedAt.getTime() + 2 * 60 * 60 * 1000)
             : null;
         if (contract.status === "PENDING_PAYMENT" && paymentDeadlineAt) {
-            await this.ensureContractPaymentInvoices(contract, isPrepayment, hasDeposit);
+            await this.ensureContractPaymentInvoices(contract, true, hasDeposit);
             return {
                 contractId,
                 status: contract.status,
@@ -1670,7 +1670,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 select: { status: true, signedAt: true },
             });
             if (current?.status === "PENDING_PAYMENT" && current.signedAt) {
-                await this.ensureContractPaymentInvoices(contract, isPrepayment, hasDeposit).catch((err) => {
+                await this.ensureContractPaymentInvoices(contract, true, hasDeposit).catch((err) => {
                     console.warn("[transitionAfterCustomerApproval] Billing chưa sẵn sàng:", err?.message || err);
                 });
                 return {
@@ -1686,7 +1686,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         }
 
         if (requiresPayment) {
-            await this.ensureContractPaymentInvoices({ ...contract, signedAt: now }, isPrepayment, hasDeposit).catch((err) => {
+            await this.ensureContractPaymentInvoices({ ...contract, signedAt: now }, true, hasDeposit).catch((err) => {
                 console.warn(
                     "[transitionAfterCustomerApproval] Billing Service chưa sẵn sàng (sẽ được cron processPrepaymentDeadlines thử lại):",
                     err?.message || err,
@@ -1724,6 +1724,22 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         }
         if (contract.status !== "PENDING_PAYMENT") {
             throw new RpcException(new ConflictException("Hợp đồng không ở trạng thái chờ thanh toán."));
+        }
+
+        const requiredPayments = await this.secureRpc.send<{
+            complete: boolean;
+            invoiceCount: number;
+            expectedCount: number;
+        }>(
+            this.billingClient,
+            { cmd: CustomerPatterns.CHECK_CONTRACT_REQUIRED_PAYMENTS },
+            { contractId },
+            10_000,
+        );
+        if (!requiredPayments?.complete) {
+            throw new RpcException(new ConflictException(
+                "Chưa thể kích hoạt hợp đồng vì khách hàng chưa thanh toán đủ các hóa đơn bắt buộc.",
+            ));
         }
 
         // Kiểm tra điều kiện chữ ký 2 bên trước khi kích hoạt ACTIVE
@@ -1808,15 +1824,6 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         return { success: true };
     }
 
-    private async getServiceBillingFrequency(servicePriceId: string) {
-        const [detail] = await this.secureRpc.send<any[]>(
-            this.catalogClient,
-            { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
-            { servicePriceIds: [servicePriceId] },
-        );
-        return detail?.service?.billingRule?.billingFrequency ?? null;
-    }
-
     private getContractStartStatus(startDate: Date | null | undefined, now: Date): "WAIT" | "ACTIVE" {
         if (!startDate) return "ACTIVE";
         // startDate is stored as a calendar DATE. Compare calendar dates in the app timezone.
@@ -1880,16 +1887,30 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 "Thiếu thông tin dịch vụ để tạo hóa đơn trả trước.",
             ));
         }
-        const [priceDetail] = await this.secureRpc.send<any[]>(
+        const priceDetails = await this.secureRpc.send<any[]>(
             this.catalogClient,
             { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
-            { servicePriceIds: [service.servicePriceId] },
+            { servicePriceIds: [...new Set(contract.services.map((item) => item.servicePriceId))] },
         );
-        if (!priceDetail || priceDetail.service?.billingRule?.billingFrequency !== "ONE_TIME") {
-            throw new RpcException(new BadRequestException(
-                "Chỉ dịch vụ thanh toán một lần mới tạo hóa đơn trả trước.",
-            ));
-        }
+        const detailsByPriceId = new Map((priceDetails ?? []).map((detail) => [detail.servicePriceId, detail]));
+        const invoiceItems = contract.services.map((item) => {
+            const detail = detailsByPriceId.get(item.servicePriceId);
+            const frequency = detail?.service?.billingRule?.billingFrequency;
+            const quantity = Number(item.quantity ?? 1);
+            const unitPrice = Number(detail?.price);
+            if (!detail || !["ONE_TIME", "RECURRING"].includes(frequency) ||
+                !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(unitPrice) || unitPrice <= 0) {
+                throw new RpcException(new BadRequestException(
+                    "Thông tin giá hoặc chu kỳ thanh toán của dịch vụ không hợp lệ.",
+                ));
+            }
+            return {
+                servicePriceId: item.servicePriceId,
+                quantity,
+                unit: detail.unit || "lần",
+                unitPrice,
+            };
+        });
         await this.secureRpc.send(
             this.billingClient,
             { cmd: CustomerPatterns.CREATE_CONTRACT_PREPAYMENT_INVOICE },
@@ -1897,10 +1918,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 contractId: contract.id,
                 customerId: contract.customerId,
                 providerId: contract.providerId,
-                servicePriceId: service.servicePriceId,
-                quantity: Number(service.quantity ?? 1),
-                unit: priceDetail.unit,
-                unitPrice: Number(priceDetail.price),
+                items: invoiceItems,
                 requiredPaymentCount,
             },
         );
@@ -1979,20 +1997,16 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 signedAt: { gt: new Date(Date.now() - 2 * 60 * 60 * 1000) },
                 services: { some: {} },
             },
-            include: { services: { take: 1 } },
+            include: { services: true },
         });
 
         await Promise.all(
             pending.map(async (contract) => {
                 try {
-                    const service = contract.services[0];
-                    const frequency = service
-                        ? await this.getServiceBillingFrequency(service.servicePriceId)
-                        : null;
                     const hasDeposit = Number(contract.depositAmount ?? 0) > 0;
                     await this.ensureContractPaymentInvoices(
                         contract,
-                        frequency === "ONE_TIME",
+                        contract.services.length > 0,
                         hasDeposit,
                     );
                 } catch (error) {

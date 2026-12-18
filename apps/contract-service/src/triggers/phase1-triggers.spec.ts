@@ -36,7 +36,7 @@ export const CANONICAL_29_TRIGGERS: TriggerSpecDef[] = [
   { code: 'TRIG_EXPIRY_NOTICE_30D', name: 'Thông báo hết hạn trước 30 ngày', class: TriggerClass.EXPIRY, source: 'cron.daily', defaultAction: 'PROMPT_RENEWAL', risk: TriggerRiskLevel.LOW },
   { code: 'TRIG_EXPIRY_NOTICE_7D', name: 'Nhắc lịch bàn giao phòng trước 7 ngày', class: TriggerClass.EXPIRY, source: 'cron.daily', defaultAction: 'SEND_HANDOVER_CHECKLIST', risk: TriggerRiskLevel.LOW },
   { code: 'TRIG_CONTRACT_EXPIRE', name: 'Chuyển trạng thái hết hạn hợp đồng', class: TriggerClass.EXPIRY, source: 'cron.daily', defaultAction: 'MARK_EXPIRED', risk: TriggerRiskLevel.LOW },
-  { code: 'TRIG_POST_EXPIRY_GRACE', name: 'Khóa quyền tạo biên bản cọc sau 30 ngày', class: TriggerClass.EXPIRY, source: 'cron.daily', defaultAction: 'LOCK_DEPOSIT_DISPUTE', risk: TriggerRiskLevel.LOW },
+  { code: 'TRIG_POST_EXPIRY_GRACE', name: 'Khóa quyền tạo biên bản cọc sau 3 ngày', class: TriggerClass.EXPIRY, source: 'cron.daily', defaultAction: 'LOCK_DEPOSIT_DISPUTE', risk: TriggerRiskLevel.LOW },
   { code: 'TRIG_DEPOSIT_REFUND_DUE', name: 'Nhắc & Mở khóa hoàn trả tiền cọc', class: TriggerClass.EXPIRY, source: 'cron.daily', defaultAction: 'UNLOCK_DEPOSIT_REFUND', risk: TriggerRiskLevel.LOW },
   // 7. VIOLATION
   { code: 'TRIG_APPEAL_WINDOW_EXPIRE', name: 'Hết hạn nộp đơn khiếu nại vi phạm', class: TriggerClass.VIOLATION, source: 'cron.daily', defaultAction: 'FINALIZE_VIOLATION_DECISION', risk: TriggerRiskLevel.LOW },

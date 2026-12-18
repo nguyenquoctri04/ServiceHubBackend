@@ -5,6 +5,15 @@ import { BillingEventPatterns, ContractEventPatterns, NotificationPatterns, Outb
 import { AppealStatus, Prisma, RestrictionScopeType, ViolationActionType } from "@prisma/client-contract";
 import { PrismaService } from "../prisma/prisma.service";
 
+function restrictionEndAt(now: Date, days: number): Date {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit",
+    }).formatToParts(now);
+    const value = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+    // endAt is exclusive, so access is restored at 00:00 VN after the final banned day.
+    return new Date(Date.UTC(value("year"), value("month") - 1, value("day") + days) - 7 * 60 * 60 * 1000);
+}
+
 @Injectable()
 export class CustomerViolationsService {
     private readonly logger = new Logger(CustomerViolationsService.name);
@@ -539,6 +548,8 @@ export class CustomerViolationsService {
         ratePercent?: number;
         createRestriction?: boolean;
         restrictionScopeType?: RestrictionScopeType;
+        restrictionDays?: number;
+        terminateContract?: boolean;
     }) {
         const reason = data.reason?.trim();
         if (!reason || reason.length > 4000) {
@@ -549,6 +560,17 @@ export class CustomerViolationsService {
         }
 
         const item = await this.getAdminDisputeCase(data.violationCaseId);
+        const expectedLiableParty = data.liablePartyType ??
+            (item.violationRule.targetType === "CUSTOMER" || item.violationRule.targetType === "PROVIDER"
+                ? item.violationRule.targetType
+                : undefined);
+        // A provider penalty is represented as a refund to the customer, never a customer invoice.
+        const isProviderFine = data.actionType === ViolationActionType.FINE && expectedLiableParty === "PROVIDER";
+        const restrictionDays = Math.floor(data.restrictionDays ?? 30);
+        if ((data.actionType === ViolationActionType.RESTRICT || data.createRestriction) &&
+            (!Number.isFinite(restrictionDays) || restrictionDays < 1 || restrictionDays > 365)) {
+            throw new RpcException({ statusCode: 400, message: "Thời hạn cấm phải từ 1 đến 365 ngày." });
+        }
 
         // Nhánh 1: Xử lý trực tiếp giải pháp trong chat (AI Copilot / AdminDisputeResolutionPanel)
         if (data.actionType) {
@@ -559,12 +581,12 @@ export class CustomerViolationsService {
             if (item.appeals[0]?.finding || item.appeals[0]?.resolutionNote) {
                 throw new RpcException({ statusCode: 409, message: "Tranh chấp này đã được admin chốt giải pháp." });
             }
-            if (data.actionType === ViolationActionType.FINE &&
+            if (data.actionType === ViolationActionType.FINE && !isProviderFine &&
                 (data.amount === undefined || !Number.isFinite(data.amount) || data.amount <= 0)) {
                 throw new RpcException({ statusCode: 400, message: "Giải pháp phạt tiền cần số tiền lớn hơn 0." });
             }
             let refundAmount: number | undefined;
-            if (data.actionType === ViolationActionType.REFUND) {
+            if (data.actionType === ViolationActionType.REFUND || isProviderFine) {
                 if (!data.invoiceId || !data.refundMode) {
                     throw new RpcException({ statusCode: 400, message: "Hoàn tiền cần chọn hóa đơn và cách tính." });
                 }
@@ -602,17 +624,24 @@ export class CustomerViolationsService {
                     });
                 }
             }
-            if (data.actionType === ViolationActionType.TERMINATE_CONTRACT && item.contract.status !== "ACTIVE") {
+            if ((data.actionType === ViolationActionType.TERMINATE_CONTRACT || data.terminateContract) && item.contract.status !== "ACTIVE") {
                 throw new RpcException({ statusCode: 409, message: "Chỉ có thể chấm dứt hợp đồng đang hoạt động." });
             }
 
             const now = new Date();
-            const actionType = data.actionType as ViolationActionType;
+            const actionType = isProviderFine ? ViolationActionType.REFUND : data.actionType as ViolationActionType;
             const resolvedFinding = data.finding ?? (actionType === ViolationActionType.NO_ACTION ? "NO_VIOLATION" : "VIOLATION_CONFIRMED");
             const ruleTarget = item.violationRule.targetType;
             const resolvedLiableParty = resolvedFinding === "NO_VIOLATION"
                 ? null
                 : (data.liablePartyType ?? (ruleTarget === "CUSTOMER" || ruleTarget === "PROVIDER" ? ruleTarget : null));
+            if (resolvedFinding === "VIOLATION_CONFIRMED" && !resolvedLiableParty) {
+                throw new RpcException({ statusCode: 400, message: "Hãy chọn khách hàng hoặc nhà cung cấp là bên chịu trách nhiệm." });
+            }
+            if ((ruleTarget === "CUSTOMER" || ruleTarget === "PROVIDER") &&
+                resolvedLiableParty && resolvedLiableParty !== ruleTarget) {
+                throw new RpcException({ statusCode: 400, message: "Bên chịu trách nhiệm không khớp với đối tượng của loại vi phạm." });
+            }
             if (actionType === ViolationActionType.FINE && resolvedLiableParty !== "CUSTOMER") {
                 throw new RpcException({
                     statusCode: 409,
@@ -705,7 +734,7 @@ export class CustomerViolationsService {
                     });
                 }
 
-                if (actionType === ViolationActionType.TERMINATE_CONTRACT) {
+                if (actionType === ViolationActionType.TERMINATE_CONTRACT || data.terminateContract) {
                     const contract = await tx.contract.update({
                         where: { id: item.contractId },
                         data: { status: "TERMINATED", updatedAt: now, revision: { increment: 1 } },
@@ -727,8 +756,7 @@ export class CustomerViolationsService {
                     });
                 }
 
-                if (actionType === ViolationActionType.RESTRICT ||
-                    (actionType === ViolationActionType.TERMINATE_CONTRACT && data.createRestriction)) {
+                if (actionType === ViolationActionType.RESTRICT || data.createRestriction) {
                     const scopeType = data.restrictionScopeType ?? RestrictionScopeType.PROVIDER;
                     if (scopeType === RestrictionScopeType.SERVICE && !item.serviceId) {
                         throw new RpcException({ statusCode: 400, message: "Không thể hạn chế theo dịch vụ vì báo cáo không gắn với dịch vụ cụ thể." });
@@ -737,16 +765,14 @@ export class CustomerViolationsService {
                     await tx.restriction.create({
                         data: {
                             violationActionId: action.id,
-                            providerId: scopeType === RestrictionScopeType.PROVIDER ? item.providerId : null,
-                            customerId: scopeType === RestrictionScopeType.PLATFORM
-                                ? latest.appeals[0].appellantId
-                                : scopeType === RestrictionScopeType.SERVICE && latest.appeals[0].appellantId === item.contract.customerId
-                                    ? item.contract.customerId
-                                    : null,
+                            providerId: resolvedLiableParty === "PROVIDER" ? item.providerId :
+                                scopeType === RestrictionScopeType.PROVIDER ? item.providerId : null,
+                            customerId: resolvedLiableParty === "CUSTOMER" ? item.contract.customerId : null,
                             serviceId: scopeType === RestrictionScopeType.SERVICE ? item.serviceId : null,
                             scopeType,
                             reason,
                             startAt: now,
+                            endAt: restrictionEndAt(now, restrictionDays),
                             createdBy: data.adminId,
                             createdAt: now,
                             updatedAt: now,

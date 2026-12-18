@@ -423,6 +423,29 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         if (targetRoom) {
           this.assertRoomMatchesServiceRoomType(targetRoom, resolvedPrices);
         }
+        const restrictedServiceIds = [...new Set(
+          resolvedPrices.map((price) => price.service?.id).filter((id): id is string => !!id),
+        )];
+        if (restrictedServiceIds.length > 0) {
+          const serviceRestriction = await this.prisma.restriction.findFirst({
+            where: {
+              providerId,
+              customerId: null,
+              scopeType: RestrictionScopeType.SERVICE,
+              serviceId: { in: restrictedServiceIds },
+              isDeleted: false,
+              startAt: { lte: new Date() },
+              OR: [{ endAt: null }, { endAt: { gt: new Date() } }],
+            },
+            select: { reason: true },
+          });
+          if (serviceRestriction) {
+            throw new RpcException({
+              statusCode: 403,
+              message: `Dịch vụ đang bị hạn chế nhận yêu cầu mới: ${serviceRestriction.reason}`,
+            });
+          }
+        }
       } catch (error: any) {
         if (error instanceof RpcException) throw error;
         this.logger.warn(`Could not validate/resolve accompanying services: ${error?.message || error}`);

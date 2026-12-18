@@ -85,6 +85,8 @@ export class CustomerViolationsController {
         ratePercent?: number;
         createRestriction?: boolean;
         restrictionScopeType?: "PLATFORM" | "PROVIDER" | "SERVICE";
+        restrictionDays?: number;
+        terminateContract?: boolean;
     }) {
         return this.service.resolveAdminDispute(payload);
     }

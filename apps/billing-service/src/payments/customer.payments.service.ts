@@ -711,11 +711,14 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             : null;
         const periodStartAt = period ? new Date(period.periodStart) : null;
         const periodEndAt = period ? new Date(period.periodEnd) : null;
-        if (paymentKind === "PERIODIC" && (!periodStartAt || !periodEndAt)) {
+        const isFinalSettlement = invoice.purpose === "CONTRACT_SETTLEMENT";
+        if (
+            paymentKind === "PERIODIC" &&
+            !isFinalSettlement &&
+            (!periodStartAt || !periodEndAt)
+        ) {
             throw new Error(`Invoice ${invoice.id} is missing its contract billing period.`);
         }
-        const durationStart = paymentKind === "PERIODIC" ? periodStartAt : contractStartAt;
-        const durationEnd = paymentKind === "PERIODIC" ? periodEndAt : contractEndAt;
         const isFinalContractPeriod = Boolean(
             paymentKind === "PERIODIC" &&
             periodEndAt &&
@@ -723,59 +726,37 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             startOfVietnamDay(periodEndAt).getTime() >=
                 startOfVietnamDay(contractEndAt).getTime(),
         );
-        const finalTrancheHoldUntil = contractEndAt
-            ? startOfVietnamDay(
-                new Date(contractEndAt.getTime() + 3 * 24 * 60 * 60 * 1000),
-            )
-            : null;
-        const durationDays = durationStart && durationEnd
-            ? Math.max(1, Math.ceil((durationEnd.getTime() - durationStart.getTime()) / 86_400_000))
-            : 1;
         const wasOverdueAtPayment = invoice.status === "OVERDUE";
-        const tranches: Array<{ sequence: number; kind: "INITIAL_20_PERCENT" | "INSTALLMENT" | "FINAL" | "OVERDUE_FULL"; amount: number; dueAt: Date }> = [];
+        const tranches: Array<{ sequence: number; kind: "FINAL" | "OVERDUE_FULL"; amount: number; dueAt: Date }> = [];
 
-        if (paymentKind === "PERIODIC" && wasOverdueAtPayment) {
-            tranches.push({ sequence: 1, kind: "OVERDUE_FULL", amount: grossPaidAmount, dueAt: startOfVietnamDay(paidAt) });
-        } else if (!context) {
-            // Các hóa đơn không gắn hợp đồng giữ hành vi cũ: toàn bộ khoản thu được chi ngay.
-            tranches.push({ sequence: 1, kind: "OVERDUE_FULL", amount: grossPaidAmount, dueAt: startOfVietnamDay(paidAt) });
+        if (!context) {
+            tranches.push({
+                sequence: 1,
+                kind: "OVERDUE_FULL",
+                amount: grossPaidAmount,
+                dueAt: startOfVietnamDay(paidAt),
+            });
         } else {
-            const initialAmount = Math.round(grossPaidAmount * 0.2);
-            const heldAmount = grossPaidAmount - initialAmount;
-            const installmentCount = Math.max(1, Math.ceil(durationDays / 15));
-            const baseAmount = Math.floor(heldAmount / installmentCount);
-            const scheduleAnchor = paymentKind === "ONE_TIME" && contractStartAt && contractStartAt > paidAt
-                ? contractStartAt
-                : paidAt;
-            tranches.push({ sequence: 1, kind: "INITIAL_20_PERCENT", amount: initialAmount, dueAt: startOfVietnamDay(paidAt) });
-            for (let index = 1; index <= installmentCount; index += 1) {
-                const amount = index === installmentCount
-                    ? heldAmount - baseAmount * (installmentCount - 1)
-                    : baseAmount;
-                const scheduledAt = scheduleAnchor.getTime() + index * 15 * 86_400_000;
-                const scheduledDueAt = new Date(
-                    durationEnd && durationEnd > scheduleAnchor
-                        ? Math.min(scheduledAt, durationEnd.getTime())
-                        : scheduledAt,
-                );
-                let dueAt = startOfVietnamDay(scheduledDueAt);
-                const isFinalTranche = index === installmentCount;
-                if (
-                    isFinalTranche &&
-                    finalTrancheHoldUntil &&
-                    (paymentKind === "ONE_TIME" || isFinalContractPeriod)
-                ) {
-                    dueAt = finalTrancheHoldUntil;
-                }
-                tranches.push({
-                    sequence: index + 1,
-                    kind: isFinalTranche ? "FINAL" : "INSTALLMENT",
-                    amount,
-                    dueAt,
-                });
+            const thresholdEnd =
+                isFinalSettlement || paymentKind === "ONE_TIME" || isFinalContractPeriod
+                    ? contractEndAt
+                    : periodEndAt;
+            if (!thresholdEnd) {
+                throw new Error(`Invoice ${invoice.id} has no contract/period end date for payout scheduling.`);
             }
+            const threeDaysAfterEnd = startOfVietnamDay(
+                new Date(thresholdEnd.getTime() + 3 * 24 * 60 * 60 * 1000),
+            );
+            const paidDay = startOfVietnamDay(paidAt);
+            // Release the full amount on the payment day when it arrived after the hold period.
+            const dueAt = paidDay > threeDaysAfterEnd ? paidDay : threeDaysAfterEnd;
+            tranches.push({
+                sequence: 1,
+                kind: "FINAL",
+                amount: grossPaidAmount,
+                dueAt,
+            });
         }
-
         await tx.settlementPlan.create({
             data: {
                 invoiceId: invoice.id,
@@ -791,7 +772,7 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
                 contractEndAt,
                 periodStartAt,
                 periodEndAt,
-                ruleVersion: "SETTLEMENT_V1",
+                ruleVersion: "SETTLEMENT_V2_FULL_HOLD",
                 tranches: {
                     create: tranches.map((tranche) => ({
                         ...tranche,

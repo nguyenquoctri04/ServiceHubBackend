@@ -51,26 +51,59 @@ export class BillingDomainEventsConsumer {
         throw new Error(`Hợp đồng ${contractId} thiếu thông tin khách hàng/nhà cung cấp để tất toán.`);
       }
 
+      // Non-room recurring contracts have no final-settlement invoice. Return their
+      // deposit only after expiry; the daily refund worker holds it while any invoice
+      // on this contract is still unpaid (cancelled invoices are ignored there).
+      if (!context.roomId) {
+        const deposit = await this.prisma.ledger.aggregate({
+          where: {
+            type: 'DEPOSIT', status: 'SUCCEEDED',
+            providerId: context.providerId, customerId: context.customerId,
+            invoice: { is: { contractId, purpose: 'CONTRACT_DEPOSIT' } },
+          },
+          _sum: { amount: true },
+        });
+        const depositAmount = Math.max(0, Number(deposit._sum.amount ?? 0));
+        if (depositAmount > 0) {
+          const depositInvoice = await this.prisma.invoice.findFirst({
+            where: { contractId, purpose: 'CONTRACT_DEPOSIT', status: 'PAID' },
+            orderBy: { createdAt: 'asc' },
+            select: { id: true },
+          });
+          if (!depositInvoice) throw new Error(`Contract ${contractId} has a successful deposit ledger but no paid deposit invoice.`);
+          const refundReference = `CONTRACT_DEPOSIT_REFUND:${contractId}`;
+          await this.prisma.ledger.upsert({
+            where: { referenceId: refundReference },
+            create: {
+              providerId: context.providerId, customerId: context.customerId,
+              invoiceId: depositInvoice.id, type: 'REFUND', amount: depositAmount,
+              currency: 'VND', status: 'PENDING', referenceId: refundReference,
+              idempotencyKey: refundReference,
+              errorMessage: 'Hoàn tiền cọc sau khi hợp đồng kết thúc; chờ khách hàng thanh toán đầy đủ hóa đơn.',
+            },
+            update: {},
+          });
+        }
+        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+        return;
+      }
+
       const periodId = context.finalBillingPeriod?.id as string | undefined;
       const usageRows = periodId ? await this.prisma.serviceUsage.findMany({
         where: { billingPeriodId: periodId },
         include: { startReading: { include: { meter: true } }, endReading: { include: { meter: true } } },
       }) : [];
-      const invoicedLines = periodId ? await this.prisma.invoiceItem.findMany({
-        where: { invoice: { is: { contractId, billingPeriodId: periodId } } },
-        select: { servicePriceId: true },
-      }) : [];
-      const alreadyInvoiced = new Set(invoicedLines.map((line) => line.servicePriceId).filter(Boolean));
       const finalCharges: Array<{ servicePriceId: string; amount: number }> = [];
 
       for (const service of context.services ?? []) {
         const price = service.price;
         const rule = price?.service?.billingRule;
-        if (!price || rule?.billingFrequency !== 'RECURRING' || alreadyInvoiced.has(service.servicePriceId)) continue;
-        const isMetered = rule.calculationMethod === 'METERED';
-        // A room's rent is collected at the start of the next period. Its final settlement
-        // contains only metered utilities used in the last period, never another rent charge.
-        if (context.roomId && !isMetered) continue;
+        if (!price || rule?.billingFrequency !== 'RECURRING') continue;
+        // A room's principal service is billed in advance. Settlement includes every
+        // recurring attached service consumed during the final period, regardless of
+        // whether it is metered or fixed/quantity based.
+        if (service.isPrimary !== false) continue;
+        const isMetered = rule.calculationMethod === 'METERED' || rule.usageSource === true;
 
         const quantity = isMetered
           ? usageRows
@@ -155,9 +188,18 @@ export class BillingDomainEventsConsumer {
         }
       }
 
-      if (amountDue > 0) {
+      // Always keep a final-settlement invoice when there are final charges.
+      // A zero balance means the deposit fully covered it; the deposit tranche
+      // above remains the provider's payout source and this invoice is marked paid.
+      if (grossAmount > 0) {
         const now = new Date();
         const month = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
+        const depositApplied = Math.min(grossAmount, depositAmount);
+        const settlementDescription = amountDue === 0
+          ? `Tất toán kỳ cuối ${grossAmount}; đã thanh toán bằng tiền cọc ${depositApplied}.`
+          : depositApplied > 0
+            ? `Tất toán kỳ cuối còn thiếu sau khi trừ tiền cọc ${depositApplied} từ ${grossAmount}.`
+            : 'Tất toán dịch vụ kỳ cuối.';
         let created = false;
         for (let attempt = 0; attempt < 5 && !created; attempt += 1) {
           const invoiceNumber = `HDTT-${month}-${String(randomInt(1, 100000)).padStart(5, '0')}`;
@@ -172,14 +214,14 @@ export class BillingDomainEventsConsumer {
                   customerId: context.customerId,
                   contractId,
                   total: amountDue,
-                  status: 'UNPAID',
+                  status: amountDue === 0 ? 'PAID' : 'UNPAID',
                   purpose: 'CONTRACT_SETTLEMENT',
                   revision: 1,
                   createdAt: now,
                   updatedAt: now,
                   items: { create: [{
                     quantity: 1,
-                    unit: `Tất toán sau đối trừ cọc (${grossAmount} - ${Math.min(grossAmount, depositAmount)})`,
+                    unit: settlementDescription,
                     unitPrice: amountDue,
                     amount: amountDue,
                     createdAt: now,

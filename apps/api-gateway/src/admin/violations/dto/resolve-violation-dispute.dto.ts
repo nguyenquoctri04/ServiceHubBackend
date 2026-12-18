@@ -45,6 +45,17 @@ export class ResolveViolationDisputeDto {
   @IsOptional()
   createRestriction?: boolean;
 
+  /** Số ngày cấm theo ngày lịch Việt Nam. */
+  @IsNumber()
+  @Min(1)
+  @Max(365)
+  @IsOptional()
+  restrictionDays?: number;
+
+  @IsBoolean()
+  @IsOptional()
+  terminateContract?: boolean;
+
   /** Phạm vi áp dụng lệnh hạn chế khi actionType là RESTRICT. */
   @IsString()
   @IsIn(["PLATFORM", "PROVIDER", "SERVICE"])

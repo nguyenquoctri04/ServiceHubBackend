@@ -8,6 +8,10 @@ import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { NotificationPatterns } from "@app/common/constants/notification.patterns";
 import { PrismaService } from "../prisma/prisma.service";
 
+// Tạm bật để test hóa đơn khi chưa có chỉ số. Đổi thành false để dùng dữ liệu thật.
+const isTest = true;
+const TEST_METERED_USAGE_QUANTITY = 1;
+
 function calculateTieredAmount(quantity: number, tiers: Array<{ fromValue: number | null; toValue: number | null; price: number }>, basePrice: number) {
     if (tiers.length === 0) return quantity * basePrice;
     let total = 0;
@@ -54,7 +58,7 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
 
     // Quét thường xuyên để phát hành sát ngày bắt đầu kỳ của từng hợp đồng;
     // kỳ thanh toán được tính từ ngày hiệu lực hợp đồng, không theo giờ cron.
-    @Cron("0 33 3 * * *", { name: "recurring-invoice-issuance", timeZone: "Asia/Ho_Chi_Minh" })
+    @Cron("0 14 3 * * *", { name: "recurring-invoice-issuance", timeZone: "Asia/Ho_Chi_Minh" })
     async runScheduled() {
         if (process.env.RECURRING_INVOICE_CRON_ENABLED === "false") return;
         try {
@@ -125,18 +129,21 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                             .filter((id): id is string => Boolean(id))),
                     );
 
-                    // The initial rent may have been paid at contract registration
-                    // without a billingPeriodId. Exclude those already-paid service lines
-                    // from the first recurring invoice, while still invoicing other lines.
+                    // The initial prepayment can already cover the first period. Exclude
+                    // those paid service lines from the first recurring invoice to avoid
+                    // charging the same period twice.
                     const candidateServices = candidate.services ?? [];
                     const paidInitialServiceIds = new Set<string>();
-                    if (candidate.roomId && candidate.isInitialPeriod && candidateServices.length > 0) {
+                    if (candidate.isInitialPeriod && candidateServices.length > 0) {
                         const paidInitialInvoices = await this.prisma.invoice.findMany({
                             where: {
                                 contractId: candidate.contractId,
-                                billingPeriodId: null,
                                 status: "PAID",
                                 purpose: { in: ["SERVICE", "CONTRACT_PREPAYMENT"] },
+                                OR: [
+                                    { billingPeriodId: null },
+                                    { billingPeriodId: candidate.billingPeriod.id },
+                                ],
                                 items: { some: { servicePriceId: { in: candidateServices.map((service: any) => service.servicePriceId) } } },
                             },
                             select: { items: { select: { servicePriceId: true } } },
@@ -148,18 +155,39 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                         }
                     }
 
-                    // Fixed recurring charges belong to the new contract period;
-                    // metered services are billed from usage in the immediately prior period.
-                    const usagePeriod = candidate.previousBillingPeriod;
+                    // Room rental: the main service is billed for this period, while
+                    // attached services use the preceding period. Other contracts bill
+                    // all recurring services for the current period.
+                    const usagePeriod = candidate.roomId
+                        ? candidate.previousBillingPeriod
+                        : candidate.billingPeriod;
                     const usagePeriodId = usagePeriod?.id ?? null;
                     const usageByServiceId = new Map<string, any[]>();
                     const missingMeteredServiceIds = new Set<string>();
                     const missingMeteredServices: Array<{ servicePriceId: string; serviceName: string }> = [];
-                    if (usagePeriodId && usagePeriod?.periodStart && usagePeriod?.periodEnd) {
+                    if (isTest) {
                         for (const service of candidateServices) {
                             const detail = detailById.get(service.servicePriceId);
                             const billingRule = detail?.service?.billingRule;
-                            if (!detail || !(billingRule?.calculationMethod === "METERED" || billingRule?.usageSource === true)) continue;
+                            const isUsageBilledInThisInvoice = !candidate.roomId || service.isPrimary !== true;
+                            if (!isUsageBilledInThisInvoice || !detail || !(billingRule?.calculationMethod === "METERED" || billingRule?.usageSource === true)) continue;
+
+                            this.logger.warn(
+                                `[TEST ONLY] Using ${TEST_METERED_USAGE_QUANTITY} synthetic usage units for contract ${candidate.contractId}, service ${detail.service.name || service.servicePriceId}.`,
+                            );
+                            usageByServiceId.set(detail.service.id, [{
+                                startReading: { value: 0 },
+                                endReading: { value: TEST_METERED_USAGE_QUANTITY },
+                            }]);
+                        }
+                    }
+                    // Giữ nguyên luồng cũ: khi isTest=false, lấy usage từ chỉ số thực tế.
+                    if (!isTest && usagePeriodId && usagePeriod?.periodStart && usagePeriod?.periodEnd) {
+                        for (const service of candidateServices) {
+                            const detail = detailById.get(service.servicePriceId);
+                            const billingRule = detail?.service?.billingRule;
+                            const isUsageBilledInThisInvoice = !candidate.roomId || service.isPrimary !== true;
+                            if (!isUsageBilledInThisInvoice || !detail || !(billingRule?.calculationMethod === "METERED" || billingRule?.usageSource === true)) continue;
                             const usage = await this.getOrCreatePeriodUsage(
                                 candidate,
                                 detail.service.id,
@@ -184,11 +212,11 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                     const graceEndsAt = new Date(candidate.billingPeriod.periodStart);
                     graceEndsAt.setUTCDate(graceEndsAt.getUTCDate() + graceDays + 1);
                     if (missingMeteredServiceIds.size > 0) {
-                        const summary = `${candidate.contractNumber || candidate.contractId} / ${usagePeriodId || "chưa có kỳ trước"}: ${missingMeteredServices.map((service) => service.serviceName).join(", ")}`;
+                        const summary = `${candidate.contractNumber || candidate.contractId} / ${usagePeriodId || "chưa có kỳ usage"}: ${missingMeteredServices.map((service) => service.serviceName).join(", ")}`;
                         missingReadingSummaries.push(summary);
-                        await this.notifyMissingReadings(candidate, usagePeriodId, missingMeteredServices);
+                        await this.notifyMissingReadings(candidate, usagePeriod, usagePeriodId, missingMeteredServices);
                     }
-                    if (missingMeteredServiceIds.size > 0 && new Date() < graceEndsAt) {
+                    if (candidate.roomId && missingMeteredServiceIds.size > 0 && new Date() < graceEndsAt) {
                         result.skipped++;
                         continue;
                     }
@@ -198,8 +226,10 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                         if (alreadyBilledServiceIds.has(service.servicePriceId)) continue;
                         const detail = detailById.get(service.servicePriceId);
                         if (!detail || detail.service?.billingRule?.billingFrequency !== "RECURRING") continue;
+                        const isPrimary = service.isPrimary === true;
                         const method = detail.service.billingRule.calculationMethod;
                         const isMetered = method === "METERED" || detail.service.billingRule.usageSource === true;
+                        if (candidate.roomId && !isPrimary && !usagePeriodId) continue;
                         const usageRows = usageByServiceId.get(detail.service.id) ?? [];
                         const quantity = isMetered
                             ? usageRows
@@ -349,10 +379,11 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
 
     private async notifyMissingReadings(
         candidate: any,
+        usagePeriod: any,
         usagePeriodId: string | null,
         missingServices: Array<{ servicePriceId: string; serviceName: string }>,
     ) {
-        if (!candidate.providerId || !usagePeriodId) return;
+        if (!candidate.providerId || !usagePeriodId || !usagePeriod?.periodStart || !usagePeriod?.periodEnd) return;
         for (const service of missingServices) {
             const key = `sh:billing:missing-reading:${candidate.contractId}:${usagePeriodId}:${service.servicePriceId}`;
             let shouldSend = !this.localMissingReminderKeys.has(key);
@@ -373,7 +404,7 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                     {
                         userId: candidate.providerId,
                         title: "Cần bổ sung chỉ số dịch vụ",
-                        content: `Hợp đồng ${candidate.contractNumber || candidate.contractId}, kỳ ${new Date(candidate.previousBillingPeriod.periodStart).toLocaleDateString("vi-VN")} – ${new Date(candidate.previousBillingPeriod.periodEnd).toLocaleDateString("vi-VN")}: chưa có đủ chỉ số cho ${service.serviceName}. Vui lòng bổ sung để hệ thống tính hóa đơn chính xác.`,
+                        content: `Hợp đồng ${candidate.contractNumber || candidate.contractId}, kỳ ${new Date(usagePeriod.periodStart).toLocaleDateString("vi-VN")} – ${new Date(usagePeriod.periodEnd).toLocaleDateString("vi-VN")}: chưa có đủ chỉ số cho ${service.serviceName}. Vui lòng bổ sung để hệ thống tính hóa đơn chính xác.`,
                         type: "WARNING",
                     },
                     5_000,
@@ -435,9 +466,6 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
         });
         const rows: any[] = [];
         let foundMeter = false;
-        const endExclusive = new Date(periodEnd);
-        endExclusive.setUTCDate(endExclusive.getUTCDate() + 1);
-
         for (const meter of meters) {
             const readingScope = {
                 meterId: meter.id,
@@ -448,7 +476,9 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
             const endReading = await this.prisma.meterReading.findFirst({
                 where: {
                     ...readingScope,
-                    createdAt: { gte: periodStart, lt: endExclusive },
+                    // BillingPeriod.periodEnd is the next cycle boundary and is
+                    // exclusive, matching the contract service's date windows.
+                    createdAt: { gte: periodStart, lt: periodEnd },
                 },
                 orderBy: [{ createdAt: "desc" }, { id: "desc" }],
                 include: { meter: true },

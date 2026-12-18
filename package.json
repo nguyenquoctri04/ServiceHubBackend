@@ -39,6 +39,7 @@
     "seed:notification": "npx tsx apps/notification-service/prisma/seed.ts",
     "seed:audit": "npx tsx apps/audit-service/prisma/seed.ts",
     "seed": "npm run seed:identity && npm run seed:catalog && npm run seed:contract && npm run seed:signature && npm run seed:billing && npm run seed:notification && npm run seed:audit",
+    "seed:ha": "npx tsx apps/identity-service/prisma/seed-ha.ts && npx tsx apps/catalog-service/prisma/seed.ts && npx tsx apps/contract-service/prisma/seed-ha.ts",
     "eval:ai": "npx tsx evals/run-eval.ts run",
     "eval:ai:dry": "npx tsx evals/run-eval.ts run --dry-run",
     "eval:ai:generate": "npx tsx evals/run-eval.ts generate",

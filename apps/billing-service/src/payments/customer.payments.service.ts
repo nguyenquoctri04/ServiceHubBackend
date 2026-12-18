@@ -571,6 +571,26 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             const expectedPaymentCount = requiredInvoices._max.requiredPaymentCount ?? 1;
             // Chỉ phát sự kiện kích hoạt khi tất cả hóa đơn bắt buộc (cọc/trả trước) đã thanh toán.
             if (paidRequiredInvoiceCount >= expectedPaymentCount) {
+                const paidRequiredInvoices = await tx.invoice.findMany({
+                    where: {
+                        contractId: payment.invoice.contractId,
+                        purpose: { in: ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"] },
+                        status: "PAID",
+                    },
+                    select: {
+                        payments: {
+                            where: { status: "SUCCESS" },
+                            select: { paidAt: true },
+                        },
+                    },
+                });
+                const successfulPaidAt = paidRequiredInvoices
+                    .flatMap((invoice) => invoice.payments.map((item) => item.paidAt))
+                    .filter((value): value is Date => value instanceof Date)
+                    .sort((a, b) => b.getTime() - a.getTime());
+                const latestRequiredPaidAt = successfulPaidAt.length >= expectedPaymentCount
+                    ? successfulPaidAt[0]
+                    : null;
                 await this.outboxService.publishLocal(tx, {
                     eventType: BillingEventPatterns.INVOICE_PAID,
                     aggregateType: 'INVOICE',
@@ -586,7 +606,7 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
                         amount: Number(payment.invoice.total),
                         requiredPaymentsComplete: true,
                         paymentMethod: 'TRANSFER',
-                        paidAt,
+                        paidAt: latestRequiredPaidAt?.toISOString() ?? null,
                     },
                 });
             }

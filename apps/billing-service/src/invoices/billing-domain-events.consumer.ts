@@ -5,6 +5,12 @@ import { BillingEventPatterns, EventEnvelope, InboxService, OutboxService, Secur
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { PrismaService } from '../prisma/prisma.service';
 
+function startOfVietnamDay(value: Date): Date {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(value);
+  const date = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return new Date(date.year + '-' + date.month + '-' + date.day + 'T00:00:00+07:00');
+}
+
 @Injectable()
 export class BillingDomainEventsConsumer {
   private readonly logger = new Logger(BillingDomainEventsConsumer.name);
@@ -43,15 +49,6 @@ export class BillingDomainEventsConsumer {
       );
       if (!context?.providerId || !context?.customerId) {
         throw new Error(`Hợp đồng ${contractId} thiếu thông tin khách hàng/nhà cung cấp để tất toán.`);
-      }
-
-      const existingSettlement = await this.prisma.invoice.findFirst({
-        where: { contractId, purpose: 'CONTRACT_SETTLEMENT' },
-        select: { id: true },
-      });
-      if (existingSettlement) {
-        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
-        return;
       }
 
       const periodId = context.finalBillingPeriod?.id as string | undefined;
@@ -111,9 +108,54 @@ export class BillingDomainEventsConsumer {
       const depositAmount = Math.max(0, Number(paidDeposit._sum.amount ?? 0));
       const amountDue = Math.max(0, grossAmount - depositAmount);
 
-      if (depositAmount > grossAmount) {
-        // ====== Hoàn tiền cọc ở đây ======
-      } else if (amountDue > 0) {
+      const providerDepositAmount = Math.min(depositAmount, grossAmount);
+      if (depositAmount > 0) {
+        const depositInvoices = await this.prisma.invoice.findMany({
+          where: { contractId, purpose: 'CONTRACT_DEPOSIT', status: 'PAID' },
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true, providerId: true,
+            payments: { where: { status: 'SUCCESS' }, orderBy: { paidAt: 'desc' }, take: 1, select: { id: true, paidAt: true } },
+            ledgerEntries: { where: { type: 'DEPOSIT', status: 'SUCCEEDED' }, select: { amount: true } },
+          },
+        });
+        if (depositInvoices.length === 0) throw new Error(`Contract ${contractId} has a successful deposit ledger but no paid deposit invoice.`);
+        const collected = depositInvoices.reduce((sum, invoice) => sum + invoice.ledgerEntries.reduce((part, entry) => part + Number(entry.amount), 0), 0);
+        const contractEndAt = context.endDate ? new Date(context.endDate) : null;
+        if (!contractEndAt || Number.isNaN(contractEndAt.getTime())) throw new Error(`Contract ${contractId} has no valid endDate; cannot schedule the deposit payout.`);
+        const dueAt = startOfVietnamDay(new Date(contractEndAt.getTime() + 3 * 86400000));
+        let remaining = providerDepositAmount;
+        for (const invoice of depositInvoices) {
+          const invoiceAmount = invoice.ledgerEntries.reduce((sum, entry) => sum + Number(entry.amount), 0);
+          const trancheAmount = Math.min(remaining, invoiceAmount);
+          if (trancheAmount <= 0) continue;
+          await this.prisma.$transaction(async (tx) => {
+            if (await tx.settlementPlan.findUnique({ where: { invoiceId: invoice.id }, select: { id: true } })) return;
+            await tx.settlementPlan.create({ data: {
+              invoiceId: invoice.id, paymentId: invoice.payments[0]?.id,
+              providerId: invoice.providerId, contractId, paymentKind: 'PERIODIC',
+              grossPaidAmount: trancheAmount, paidAt: invoice.payments[0]?.paidAt ?? new Date(),
+              wasOverdueAtPayment: false,
+              contractStartAt: context.startDate ? startOfVietnamDay(new Date(context.startDate)) : null,
+              contractEndAt: startOfVietnamDay(contractEndAt), ruleVersion: 'DEPOSIT_SETTLEMENT_V1',
+              tranches: { create: [{ invoiceId: invoice.id, providerId: invoice.providerId, sequence: 1, kind: 'FINAL', amount: trancheAmount, dueAt }] },
+            } });
+          });
+          remaining -= trancheAmount;
+        }
+        if (remaining > 0) throw new Error(`Could not allocate provider deposit payout for contract ${contractId}.`);
+        const excess = Math.max(0, collected - grossAmount);
+        if (excess > 0) {
+          const refundReference = `CONTRACT_DEPOSIT_SURPLUS_REFUND:${contractId}`;
+          await this.prisma.ledger.upsert({
+            where: { referenceId: refundReference },
+            create: { providerId: context.providerId, customerId: context.customerId, invoiceId: depositInvoices[0].id, type: 'REFUND', amount: excess, currency: 'VND', status: 'PENDING', referenceId: refundReference, idempotencyKey: refundReference, errorMessage: 'Hoàn phần tiền cọc còn dư sau khi đối trừ tất toán hợp đồng.' },
+            update: {},
+          });
+        }
+      }
+
+      if (amountDue > 0) {
         const now = new Date();
         const month = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
         let created = false;
@@ -350,94 +392,6 @@ export class BillingDomainEventsConsumer {
   }
 
   /** Tạo ledger hoàn cọc cho khách hàng để worker payout hằng ngày xử lý. */
-  async handleDepositRefundRequested(
-    envelope: EventEnvelope<{
-      contractId: string;
-      providerId: string;
-      customerId: string;
-      depositAmount: number;
-      reason?: string;
-    }>,
-  ): Promise<void> {
-    const consumerName = 'billing-deposit-refund-consumer';
-    const claimed = await this.inboxService.claim(this.prisma, {
-      consumerName,
-      eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source || 'servicehub.contract',
-      orderingKey: envelope.orderingKey,
-    });
-    if (!claimed) return;
-
-    try {
-      const payload = envelope.payload || ({} as any);
-      const amount = Math.round(Number(payload.depositAmount));
-      if (
-        !payload.contractId || !payload.providerId || !payload.customerId ||
-        !Number.isSafeInteger(amount) || amount <= 0
-      ) {
-        throw new Error('Deposit refund event is missing valid contract, parties, or amount.');
-      }
-
-      const referenceId = `DEPOSIT_REFUND:${payload.contractId}`;
-      await this.prisma.$transaction(async (tx) => {
-        const paidDeposit = await tx.ledger.aggregate({
-          where: {
-            type: 'DEPOSIT',
-            status: 'SUCCEEDED',
-            providerId: payload.providerId,
-            customerId: payload.customerId,
-            invoice: {
-              is: {
-                contractId: payload.contractId,
-                purpose: 'CONTRACT_DEPOSIT',
-              },
-            },
-          },
-          _sum: { amount: true },
-        });
-        if (Number(paidDeposit._sum.amount ?? 0) < amount) {
-          throw new Error(`Paid deposit for contract ${payload.contractId} is insufficient for the requested refund.`);
-        }
-
-        const existing = await tx.ledger.findUnique({ where: { referenceId } });
-        if (existing) {
-          if (
-            existing.type !== 'REFUND' || existing.customerId !== payload.customerId ||
-            existing.providerId !== payload.providerId || Number(existing.amount) !== amount
-          ) {
-            throw new Error(`Conflicting deposit refund ledger for contract ${payload.contractId}.`);
-          }
-          return;
-        }
-
-        const now = new Date();
-        await tx.ledger.create({
-          data: {
-            providerId: payload.providerId,
-            customerId: payload.customerId,
-            invoiceId: null,
-            payoutBatchId: null,
-            type: 'REFUND',
-            amount,
-            currency: 'VND',
-            status: 'PENDING',
-            referenceId,
-            idempotencyKey: `customer-refund:${referenceId}:0`,
-            errorMessage: payload.reason ?? null,
-            createdAt: now,
-            updatedAt: now,
-          },
-        });
-      });
-
-      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
-    } catch (err: any) {
-      this.logger.error(`[handleDepositRefundRequested] Failed ${envelope.id}: ${err?.message || err}`);
-      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id).catch(() => undefined);
-      throw err;
-    }
-  }
 
   /**
    * Ghi nhận các sự kiện đối soát dịch vụ / phát sinh không có giao dịch tiền tệ trực tiếp để không mất ACK.

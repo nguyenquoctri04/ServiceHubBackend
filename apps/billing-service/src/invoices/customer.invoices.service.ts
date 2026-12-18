@@ -132,7 +132,7 @@ export class CustomerInvoicesService {
                 const signedAt = contractsById.get(invoice.contractId)?.contract
                     ?.signedAt;
                 return signedAt &&
-                    invoice.purpose === "CONTRACT_PREPAYMENT"
+                    ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"].includes(invoice.purpose)
                     ? new Date(
                           new Date(signedAt).getTime() + 2 * 60 * 60 * 1000,
                       ).toISOString()
@@ -185,22 +185,38 @@ export class CustomerInvoicesService {
         }));
     }
 
-    async checkContractRequiredPayments(contractId: string) {
+    async checkContractRequiredPayments(contractId: string, deadlineAt?: string) {
         const invoices = await this.prisma.invoice.findMany({
             where: {
                 contractId,
                 purpose: { in: ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"] },
             },
-            select: { status: true, requiredPaymentCount: true },
+            select: {
+                status: true,
+                requiredPaymentCount: true,
+                payments: {
+                    where: { status: "SUCCESS" },
+                    select: { paidAt: true },
+                },
+            },
         });
         const expectedCount = invoices.reduce(
             (max, invoice) => Math.max(max, invoice.requiredPaymentCount),
             1,
         );
+        const paidInvoices = invoices.filter((invoice) => invoice.status === "PAID");
+        const complete = invoices.length >= expectedCount && paidInvoices.length >= expectedCount;
+        const deadline = deadlineAt ? new Date(deadlineAt) : null;
+        const completeBeforeDeadline = deadline && Number.isFinite(deadline.getTime())
+            ? complete && paidInvoices.filter((invoice) =>
+                invoice.payments.some((payment) =>
+                    payment.paidAt !== null && payment.paidAt <= deadline,
+                ),
+            ).length >= expectedCount
+            : false;
         return {
-            complete:
-                invoices.length >= expectedCount &&
-                invoices.filter((invoice) => invoice.status === "PAID").length >= expectedCount,
+            complete,
+            completeBeforeDeadline,
             invoiceCount: invoices.length,
             expectedCount,
         };
@@ -210,6 +226,7 @@ export class CustomerInvoicesService {
         contractId: string;
         customerId: string;
         providerId: string;
+        billingPeriodId?: string | null;
         items: Array<{
             servicePriceId: string;
             quantity: number;
@@ -218,12 +235,6 @@ export class CustomerInvoicesService {
         }>;
         requiredPaymentCount: number;
     }) {
-        const existing = await this.prisma.invoice.findFirst({
-            where: { contractId: input.contractId, purpose: "CONTRACT_PREPAYMENT" },
-            select: { id: true, status: true },
-        });
-        if (existing) return existing;
-
         const items = input.items.map((item) => {
             const quantity = Number(item.quantity);
             const unitPrice = Number(item.unitPrice);
@@ -237,6 +248,20 @@ export class CustomerInvoicesService {
         if (!items.length || !Number.isFinite(amount) || amount <= 0) {
             throw new RpcException({ statusCode: 400, message: "Hóa đơn trả trước phải có ít nhất một dịch vụ có giá trị hợp lệ." });
         }
+        const existing = await this.prisma.invoice.findFirst({
+            where: { contractId: input.contractId, purpose: "CONTRACT_PREPAYMENT" },
+            select: { id: true, status: true, billingPeriodId: true },
+        });
+        if (existing) {
+            if (input.billingPeriodId && !existing.billingPeriodId) {
+                await this.prisma.invoice.update({
+                    where: { id: existing.id },
+                    data: { billingPeriodId: input.billingPeriodId },
+                });
+            }
+            return { id: existing.id, status: existing.status };
+        }
+
         const now = new Date();
         const month = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
 
@@ -248,6 +273,7 @@ export class CustomerInvoicesService {
                         invoiceNumber,
                         customerId: input.customerId,
                         contractId: input.contractId,
+                        billingPeriodId: input.billingPeriodId ?? null,
                         providerId: input.providerId,
                         total: amount,
                         status: "UNPAID",
@@ -262,9 +288,17 @@ export class CustomerInvoicesService {
             } catch (error) {
                 const duplicate = await this.prisma.invoice.findFirst({
                     where: { contractId: input.contractId, purpose: "CONTRACT_PREPAYMENT" },
-                    select: { id: true, status: true },
+                    select: { id: true, status: true, billingPeriodId: true },
                 });
-                if (duplicate) return duplicate;
+                if (duplicate) {
+                    if (input.billingPeriodId && !duplicate.billingPeriodId) {
+                        await this.prisma.invoice.update({
+                            where: { id: duplicate.id },
+                            data: { billingPeriodId: input.billingPeriodId },
+                        });
+                    }
+                    return { id: duplicate.id, status: duplicate.status };
+                }
 
                 if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002" && attempt < 4) {
                     continue;

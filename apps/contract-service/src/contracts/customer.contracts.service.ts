@@ -1771,7 +1771,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
     async activateContractAfterPrepayment(contractId: string) {
         const contract = await this.prisma.contract.findUnique({
             where: { id: contractId },
-            select: { id: true, status: true, providerId: true, customerId: true, requireSignature: true, startDate: true, revision: true, contractNumber: true, roomId: true, renewedFromContractId: true },
+            select: { id: true, status: true, providerId: true, customerId: true, requireSignature: true, startDate: true, signedAt: true, revision: true, contractNumber: true, roomId: true, renewedFromContractId: true },
         });
         if (!contract) {
             throw new RpcException(new NotFoundException("Không tìm thấy hợp đồng."));
@@ -1785,17 +1785,23 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
 
         const requiredPayments = await this.secureRpc.send<{
             complete: boolean;
+            completeBeforeDeadline: boolean;
             invoiceCount: number;
             expectedCount: number;
         }>(
             this.billingClient,
             { cmd: CustomerPatterns.CHECK_CONTRACT_REQUIRED_PAYMENTS },
-            { contractId },
+            {
+                contractId,
+                deadlineAt: contract.signedAt
+                    ? new Date(contract.signedAt.getTime() + 2 * 60 * 60 * 1000).toISOString()
+                    : undefined,
+            },
             10_000,
         );
-        if (!requiredPayments?.complete) {
+        if (!requiredPayments?.completeBeforeDeadline) {
             throw new RpcException(new ConflictException(
-                "Chưa thể kích hoạt hợp đồng vì khách hàng chưa thanh toán đủ các hóa đơn bắt buộc.",
+                "Chưa thể kích hoạt hợp đồng: khách hàng phải thanh toán đủ hóa đơn trả trước và hóa đơn đặt cọc (nếu có) trong vòng 2 giờ kể từ khi ký.",
             ));
         }
 
@@ -1899,7 +1905,10 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             id: string;
             customerId: string;
             providerId: string;
+            roomId?: string | null;
             signedAt?: Date | null;
+            startDate: Date;
+            endDate?: Date | null;
             depositAmount?: Prisma.Decimal | number | null;
             services: Array<{
                 servicePriceId: string;
@@ -1932,7 +1941,10 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         id: string;
         customerId: string;
         providerId: string;
+        roomId?: string | null;
         signedAt?: Date | null;
+        startDate: Date;
+        endDate?: Date | null;
         services: Array<{
             servicePriceId: string;
             quantity: Prisma.Decimal | null;
@@ -1950,7 +1962,26 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             { servicePriceIds: [...new Set(contract.services.map((item) => item.servicePriceId))] },
         );
         const detailsByPriceId = new Map((priceDetails ?? []).map((detail) => [detail.servicePriceId, detail]));
-        const invoiceItems = contract.services.map((item) => {
+        const attachedServiceIds = new Set(
+            (priceDetails ?? []).flatMap((detail) =>
+                (detail.service?.requirements ?? []).map(
+                    (requirement) => requirement.additionalServiceId,
+                ),
+            ),
+        );
+        const billableServices = contract.roomId
+            ? contract.services.filter((item) => {
+                const detail = detailsByPriceId.get(item.servicePriceId);
+                const serviceId = detail?.service?.id;
+                return !serviceId || !attachedServiceIds.has(serviceId);
+            })
+            : contract.services;
+        if (billableServices.length === 0) {
+            throw new RpcException(new BadRequestException(
+                "KhÃ´ng cÃ³ dá»‹ch vá»¥ chÃ­nh Ä‘á»ƒ láº­p hÃ³a Ä‘Æ¡n tráº£ trÆ°á»›c cho há»£p Ä‘á»“ng thuÃª phÃ²ng.",
+            ));
+        }
+        const invoiceItems = billableServices.map((item) => {
             const detail = detailsByPriceId.get(item.servicePriceId);
             const frequency = detail?.service?.billingRule?.billingFrequency;
             const quantity = Number(item.quantity ?? 1);
@@ -1968,6 +1999,53 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 unitPrice,
             };
         });
+        const firstBillableService = billableServices[0];
+        const primaryPriceDetail = firstBillableService
+            ? detailsByPriceId.get(firstBillableService.servicePriceId)
+            : undefined;
+        const billingRule = primaryPriceDetail?.service?.billingRule;
+        let billingPeriodId: string | null = null;
+        if (billingRule?.billingFrequency === "RECURRING") {
+            const intervalValue = Math.max(
+                1,
+                Math.floor(Number(billingRule.billingIntervalValue) || 1),
+            );
+            const periodStart = new Date(Date.UTC(
+                contract.startDate.getUTCFullYear(),
+                contract.startDate.getUTCMonth(),
+                contract.startDate.getUTCDate(),
+            ));
+            const nextPeriodStart = addBillingInterval(
+                periodStart,
+                intervalValue,
+                billingRule.billingIntervalUnit,
+            );
+            const unboundedPeriodEnd = new Date(nextPeriodStart);
+            unboundedPeriodEnd.setUTCDate(unboundedPeriodEnd.getUTCDate() - 1);
+            const periodEnd = contract.endDate && contract.endDate < unboundedPeriodEnd
+                ? contract.endDate
+                : unboundedPeriodEnd;
+            const firstPeriod = await this.prisma.billingPeriod.findFirst({
+                where: {
+                    contractId: contract.id,
+                    periodStart: { lte: periodEnd },
+                    periodEnd: { gte: periodStart },
+                },
+                select: { id: true },
+                orderBy: { periodStart: "asc" },
+            });
+            const period = firstPeriod ?? await this.prisma.billingPeriod.create({
+                data: {
+                    contractId: contract.id,
+                    periodStart,
+                    periodEnd,
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                },
+                select: { id: true },
+            });
+            billingPeriodId = period.id;
+        }
         await this.secureRpc.send(
             this.billingClient,
             { cmd: CustomerPatterns.CREATE_CONTRACT_PREPAYMENT_INVOICE },
@@ -1975,6 +2053,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 contractId: contract.id,
                 customerId: contract.customerId,
                 providerId: contract.providerId,
+                billingPeriodId,
                 items: invoiceItems,
                 requiredPaymentCount,
             },
@@ -1995,9 +2074,24 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 providerId: true,
                 customerId: true,
                 revision: true,
+                signedAt: true,
             },
         });
         for (const contract of expired) {
+            const paymentDeadlineAt = new Date(
+                contract.signedAt!.getTime() + 2 * 60 * 60 * 1000,
+            );
+            const paymentCheck = await this.secureRpc.send<{
+                completeBeforeDeadline: boolean;
+            }>(
+                this.billingClient,
+                { cmd: CustomerPatterns.CHECK_CONTRACT_REQUIRED_PAYMENTS },
+                { contractId: contract.id, deadlineAt: paymentDeadlineAt.toISOString() },
+                10_000,
+            ).catch(() => ({ completeBeforeDeadline: false }));
+            // Webhook/trigger processing may lag; don't cancel when all required invoices were paid in time.
+            if (paymentCheck.completeBeforeDeadline) continue;
+
             await this.secureRpc.send(
                 this.billingClient,
                 { cmd: CustomerPatterns.DELETE_CONTRACT_PREPAYMENT_INVOICE },

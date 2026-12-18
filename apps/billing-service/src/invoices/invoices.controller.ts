@@ -137,11 +137,6 @@ export class InvoicesController {
     await this.domainEventsConsumer?.handleEscrowOrWarrantyRelease(envelope);
   }
 
-  @EventPattern(BillingEventPatterns.DEPOSIT_REFUND_REQUESTED)
-  async handleDepositRefundRequested(@Payload() envelope: EventEnvelope<any>) {
-    await this.domainEventsConsumer?.handleDepositRefundRequested(envelope);
-  }
-
   @EventPattern(ContractEventPatterns.SERVICE_AUTO_ACCEPTED)
   async handleServiceAutoAccepted(@Payload() envelope: EventEnvelope<any>) {
     await this.domainEventsConsumer?.handleLifecycleAck(envelope);

@@ -363,7 +363,7 @@ export class TriggerScheduleScannerWorker implements OnModuleInit, OnModuleDestr
   /**
    * Chu kỳ hàng ngày (giờ VN Asia/Ho_Chi_Minh):
    * - TRIG_DEPOSIT_CHECK, TRIG_CHECKIN_INSPECTION_CONFIRM, TRIG_EXPIRY_NOTICE_30D,
-   *   TRIG_EXPIRY_NOTICE_7D, TRIG_CONTRACT_EXPIRE, TRIG_POST_EXPIRY_GRACE, TRIG_DEPOSIT_REFUND_DUE
+   *   TRIG_EXPIRY_NOTICE_7D, TRIG_CONTRACT_EXPIRE, TRIG_POST_EXPIRY_GRACE
    * - TRIG_METER_WINDOW_OPEN, TRIG_METER_OVERDUE_READ
    * - TRIG_WARRANTY_EXPIRY, TRIG_APPEAL_WINDOW_EXPIRE, TRIG_INTEGRITY_TAMPER
    */
@@ -499,76 +499,27 @@ export class TriggerScheduleScannerWorker implements OnModuleInit, OnModuleDestr
           }
         }
 
-        const [postGraceTrigger, refundDueTrigger] = await Promise.all([
-          this.getEffectiveTriggerVersion('TRIG_POST_EXPIRY_GRACE'),
-          this.getEffectiveTriggerVersion('TRIG_DEPOSIT_REFUND_DUE'),
-        ]);
-
-        if (postGraceTrigger || refundDueTrigger) {
-          const ago15d = new Date(now.getTime() - 15 * 86_400_000);
+        const postGraceTrigger = await this.getEffectiveTriggerVersion('TRIG_POST_EXPIRY_GRACE');
+        if (postGraceTrigger) {
+          const ago3d = new Date(now.getTime() - 3 * 86_400_000);
           const expiredContracts = await this.prisma.contract.findMany({
-            where: {
-              status: ContractStatus.EXPIRED,
-              isExecutionPaused: false,
-              updatedAt: { lte: ago15d },
-            },
-            orderBy: { id: 'asc' },
-            take: DEFAULT_BATCH_SIZE,
-            select: { id: true, updatedAt: true, depositAmount: true, roomId: true },
+            where: { status: ContractStatus.EXPIRED, isExecutionPaused: false, updatedAt: { lte: ago3d } },
+            orderBy: { id: 'asc' }, take: DEFAULT_BATCH_SIZE, select: { id: true, updatedAt: true },
           });
-
-          for (const c of expiredContracts) {
-            const daysSinceExpired = Math.floor((now.getTime() - new Date(c.updatedAt).getTime()) / 86_400_000);
-            if (daysSinceExpired >= 3 && postGraceTrigger) {
-              const added = await this.enqueueExecution(
-                postGraceTrigger,
-                c.id,
-                `post_grace_${c.id}`,
-                { bypassBusinessHours: true, daysSinceExpired },
-                now,
-              );
-              if (added) scheduled++;
-              else skipped++;
-            }
-
-            if (
-              daysSinceExpired >= 15 &&
-              c.roomId &&
-              Number(c.depositAmount || 0) > 0 &&
-              refundDueTrigger
-            ) {
-              let settlementStatus: { isSettled?: boolean };
-              try {
-                settlementStatus = await this.secureRpc.send(
-                  this.billingClient,
-                  { cmd: ProviderBillingPatterns.CONTRACT_INVOICE_SETTLEMENT_STATUS },
-                  { contractId: c.id },
-                );
-              } catch (error: any) {
-                this.logger.warn(`Không kiểm tra được tình trạng tất toán hợp đồng ${c.id}: ${error?.message || error}`);
-                skipped++;
-                continue;
-              }
-
-              if (settlementStatus?.isSettled !== true) {
-                skipped++;
-                continue;
-              }
-
-              const added = await this.enqueueExecution(
-                refundDueTrigger,
-                c.id,
-                `dep_refund_${c.id}`,
-                { daysSinceExpired, depositAmount: Number(c.depositAmount) },
-                BusinessHoursFilter.scheduleExecutionTime(now, false, 5, 25),
-              );
-              if (added) scheduled++;
-              else skipped++;
-            }
+          for (const contract of expiredContracts) {
+            const daysSinceExpired = Math.floor((now.getTime() - new Date(contract.updatedAt).getTime()) / 86_400_000);
+            const added = await this.enqueueExecution(
+              postGraceTrigger,
+              contract.id,
+              `post_grace_${contract.id}`,
+              { bypassBusinessHours: true, daysSinceExpired },
+              now,
+            );
+            if (added) scheduled++;
+            else skipped++;
           }
         }
       }
-
       // B. Metering Triggers (TRIG_METER_WINDOW_OPEN & TRIG_METER_OVERDUE_READ)
       if (this.isGroupEnabled('metering') && (vnDay === 25 || vnDay === 28)) {
         const triggerCode = vnDay === 25 ? 'TRIG_METER_WINDOW_OPEN' : 'TRIG_METER_OVERDUE_READ';

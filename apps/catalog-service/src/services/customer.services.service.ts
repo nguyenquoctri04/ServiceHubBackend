@@ -1717,6 +1717,10 @@ export class CustomerServicesService {
                         category: true,
                         billingRule: true,
                         images: { orderBy: { displayOrder: "asc" } },
+                        requirements: {
+                            where: { status: "ACTIVE" },
+                            select: { additionalServiceId: true },
+                        },
                     },
                 },
             },
@@ -1748,6 +1752,9 @@ export class CustomerServicesService {
                 billingRuleId: p.service.billingRuleId,
                 serviceType: p.service.serviceType,
                 roomTypeId: p.service.roomTypeId,
+                requirements: p.service.requirements.map((requirement) => ({
+                    additionalServiceId: requirement.additionalServiceId,
+                })),
                 category: {
                     id: p.service.category.id,
                     name: p.service.category.name,

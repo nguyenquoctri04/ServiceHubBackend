@@ -19,7 +19,7 @@ export class ContractActivationWorker {
     private readonly outboxService: OutboxService,
   ) {}
 
-  @Cron('0 12 2 * * *', {
+  @Cron('0 26 3 * * *', {
     name: 'activate-waiting-contracts',
     timeZone: 'Asia/Ho_Chi_Minh',
   })

@@ -28,6 +28,7 @@ export class CustomerInvoicesController {
             contractId: string;
             customerId: string;
             providerId: string;
+            billingPeriodId?: string | null;
             items: Array<{
                 servicePriceId: string;
                 quantity: number;
@@ -54,8 +55,8 @@ export class CustomerInvoicesController {
     }
 
     @MessagePattern({ cmd: CustomerPatterns.CHECK_CONTRACT_REQUIRED_PAYMENTS })
-    checkContractRequiredPayments(@Payload() payload: { contractId: string }) {
-        return this.service.checkContractRequiredPayments(payload.contractId);
+    checkContractRequiredPayments(@Payload() payload: { contractId: string; deadlineAt?: string }) {
+        return this.service.checkContractRequiredPayments(payload.contractId, payload.deadlineAt);
     }
 
     @MessagePattern({

@@ -207,6 +207,26 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
               if (paidRequiredInvoiceCount < (requiredInvoices._max.requiredPaymentCount ?? 1)) {
                 continue;
               }
+              const paidRequiredInvoices = await this.prisma.invoice.findMany({
+                where: {
+                  contractId: invoice.contractId,
+                  purpose: { in: ['CONTRACT_PREPAYMENT', 'CONTRACT_DEPOSIT'] },
+                  status: 'PAID',
+                },
+                select: {
+                  payments: {
+                    where: { status: 'SUCCESS' },
+                    select: { paidAt: true },
+                  },
+                },
+              });
+              const requiredPaidAt = paidRequiredInvoices
+                .flatMap((requiredInvoice) => requiredInvoice.payments.map((payment) => payment.paidAt))
+                .filter((value): value is Date => value instanceof Date)
+                .sort((a, b) => b.getTime() - a.getTime());
+              const latestRequiredPaidAt = requiredPaidAt.length >= (requiredInvoices._max.requiredPaymentCount ?? 1)
+                ? requiredPaidAt[0]
+                : null;
 
               this.logger.warn(
                 `[Reconciliation] Hóa đơn ${invoice.invoiceNumber} (${invoice.id}) đã PAID nhưng hợp đồng ${contract.contractNumber} vẫn ở trạng thái ${contract.status}. Tiến hành tự phục hồi qua Outbox...`,
@@ -232,7 +252,7 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
                     providerId: invoice.providerId,
                     amount: Number(invoice.total),
                     requiredPaymentsComplete: true,
-                    paidAt: invoice.updatedAt.toISOString(),
+                    paidAt: latestRequiredPaidAt?.toISOString() ?? null,
                     reconciled: true,
                   },
                 });

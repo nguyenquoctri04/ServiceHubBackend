@@ -636,7 +636,9 @@ export class PayoutsService {
                     );
                     const adjustment = await tx.settlementAdjustment.create({
                         data: {
-                            settlementPlanId: invoice.settlementPlan.id,
+                            settlementPlan: {
+                                connect: { id: invoice.settlementPlan.id },
+                            },
                             invoiceId: invoice.id,
                             providerId: invoice.providerId,
                             type: "CUSTOMER_REFUND",
@@ -742,7 +744,7 @@ export class PayoutsService {
                 customerId: string | null;
                 status: LedgerStatus;
                 idempotencyKey: string | null;
-                invoice: { customerId: string | null } | null;
+                invoice: { customerId: string | null; contractId: string | null; purpose: string } | null;
             }> = [];
             let cursorId: string | undefined;
             while (true) {
@@ -765,7 +767,7 @@ export class PayoutsService {
                         customerId: true,
                         status: true,
                         idempotencyKey: true,
-                        invoice: { select: { customerId: true } },
+                        invoice: { select: { customerId: true, contractId: true, purpose: true } },
                     },
                 });
                 refunds.push(...page);
@@ -808,6 +810,23 @@ export class PayoutsService {
                     continue;
                 }
                 if (refund.status === "PENDING") {
+                    if (
+                        refund.invoice?.purpose === "CONTRACT_DEPOSIT" &&
+                        refund.invoice.contractId
+                    ) {
+                        const unpaidInvoiceCount = await this.prisma.invoice.count({
+                            where: {
+                                contractId: refund.invoice.contractId,
+                                status: { notIn: ["PAID", "CANCELLED"] },
+                            },
+                        });
+                        if (unpaidInvoiceCount > 0) {
+                            this.logger.debug(
+                                `Deposit refund ${refund.id} deferred; contract ${refund.invoice.contractId} still has ${unpaidInvoiceCount} unpaid invoice(s).`,
+                            );
+                            continue;
+                        }
+                    }
                     const customerRefunds =
                         pendingRefundsByCustomer.get(customerId) ?? [];
                     customerRefunds.push(refund.id);

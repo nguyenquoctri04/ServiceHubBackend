@@ -867,7 +867,7 @@ export class InvoicesService {
           if (!existingAdjustment) {
             await tx.settlementAdjustment.create({
               data: {
-                settlementPlanId: settlementPlan.id,
+                settlementPlan: { connect: { id: settlementPlan.id } },
                 invoiceId: updatedInvoice.id,
                 providerId: updatedInvoice.providerId,
                 type: 'CUSTOMER_REFUND',

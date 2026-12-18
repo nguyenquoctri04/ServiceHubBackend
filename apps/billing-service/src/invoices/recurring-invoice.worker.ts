@@ -51,7 +51,7 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
 
     // Quét thường xuyên để phát hành sát ngày bắt đầu kỳ của từng hợp đồng;
     // kỳ thanh toán được tính từ ngày hiệu lực hợp đồng, không theo giờ cron.
-    @Cron("0 * * * * *", { name: "recurring-invoice-issuance", timeZone: "Asia/Ho_Chi_Minh" })
+    @Cron("0 33 3 * * *", { name: "recurring-invoice-issuance", timeZone: "Asia/Ho_Chi_Minh" })
     async runScheduled() {
         if (process.env.RECURRING_INVOICE_CRON_ENABLED === "false") return;
         try {

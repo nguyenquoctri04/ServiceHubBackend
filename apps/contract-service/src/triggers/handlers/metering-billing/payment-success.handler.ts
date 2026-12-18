@@ -28,16 +28,31 @@ export class PaymentSuccessHandler implements ITriggerHandler {
 
     // Nếu hợp đồng đang chờ thanh toán trả trước (PENDING_PAYMENT) -> Chuyển sang ACTIVE
     if (contract.status === ContractStatus.PENDING_PAYMENT) {
-      await tx.contract.update({
-        where: { id: contract.id },
-        data: {
-          status: nextStatus,
-          updatedAt: now,
-          revision: { increment: 1 },
-        },
-      });
-      contractStatusChanged = true;
-      contractActivated = nextStatus === ContractStatus.ACTIVE;
+      const paymentDeadlineAt = contract.signedAt
+        ? new Date(contract.signedAt.getTime() + 2 * 60 * 60 * 1000)
+        : null;
+      const latestRequiredPaidAt = inputSnapshot?.paidAt
+        ? new Date(inputSnapshot.paidAt)
+        : null;
+      const paidBeforeDeadline = Boolean(
+        paymentDeadlineAt &&
+        latestRequiredPaidAt &&
+        Number.isFinite(latestRequiredPaidAt.getTime()) &&
+        latestRequiredPaidAt <= paymentDeadlineAt,
+      );
+
+      if (paidBeforeDeadline) {
+        await tx.contract.update({
+          where: { id: contract.id },
+          data: {
+            status: nextStatus,
+            updatedAt: now,
+            revision: { increment: 1 },
+          },
+        });
+        contractStatusChanged = true;
+        contractActivated = nextStatus === ContractStatus.ACTIVE;
+      }
 
       if (contractActivated) await outboxService.publishLocal(tx, {
         aggregateType: 'Contract',

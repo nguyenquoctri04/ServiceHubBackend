@@ -56,7 +56,7 @@ export class TriggerEventsService {
    * Fact tức thời: Hóa đơn đã thanh toán thành công (billing.invoice_paid.v1)
    * Kích hoạt TRIG_PAYMENT_SUCCESS: Gạch nợ, chuyển PENDING_PAYMENT sang ACTIVE nếu đủ điều kiện
    */
-  async handleInvoicePaid(envelope: EventEnvelope<{ contractId: string; invoiceId: string; amount?: number; isPrepayment?: boolean }>) {
+  async handleInvoicePaid(envelope: EventEnvelope<{ contractId: string; invoiceId: string; amount?: number; isPrepayment?: boolean; paidAt?: string | null }>) {
     const consumerName = 'trigger-invoice-paid-consumer';
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
@@ -71,7 +71,7 @@ export class TriggerEventsService {
       return;
     }
 
-    const { contractId, invoiceId, amount, isPrepayment } = envelope.payload || {};
+    const { contractId, invoiceId, amount, isPrepayment, paidAt } = envelope.payload || {};
     if (!contractId) {
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
       return;
@@ -111,6 +111,7 @@ export class TriggerEventsService {
             invoiceId,
             amount,
             isPrepayment,
+            paidAt: paidAt ?? null,
             receivedAt: new Date().toISOString(),
           },
         });

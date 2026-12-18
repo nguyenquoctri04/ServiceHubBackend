@@ -23,6 +23,11 @@ export class CreateMeterReadingDto {
   @Max(999999999, { message: 'Chỉ số đồng hồ không được vượt quá 999.999.999' })
   value: number;
 
+  /** Ngày cuối của tháng/kỳ mà chỉ số đại diện; khác với thời điểm hệ thống nhận dữ liệu. */
+  @IsOptional()
+  @IsString()
+  readingDate?: string;
+
   @IsOptional()
   @IsString()
   imgUrl?: string;

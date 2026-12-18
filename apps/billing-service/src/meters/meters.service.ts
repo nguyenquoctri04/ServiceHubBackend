@@ -5,6 +5,7 @@ import { OcrService } from '../ocr/ocr.service';
 import { Prisma, Meter } from '@prisma/client-billing';
 import { CatalogPatterns, MeteringEventPatterns, OutboxService, ProviderContractPatterns, SecureRpcService } from '@app/common';
 import { ExcelRowDto } from './dto/meter.dto';
+import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 
 export interface MeterContext {
   meter: Meter;
@@ -36,7 +37,7 @@ export class MetersService {
     return { data, total, page, limit };
   }
 
-  async findGroupedMeters(providerId: string, roomIds: string[], month: number, year: number) {
+  async findGroupedMeters(providerId: string, roomIds: string[], month: number, year: number, contractIdsByRoom: Record<string, string> = {}) {
     if (roomIds.length === 0) return {};
     const startOfMonth = new Date(year, month - 1, 1);
     const startOfNextMonth = new Date(year, month, 1);
@@ -60,6 +61,45 @@ export class MetersService {
     const previousByKey = new Map<string, typeof previousReadings[number]>(
       previousReadings.map((reading) => [`${reading.roomId}:${reading.meterId}`, reading] as const),
     );
+
+    // Prefer the period-linked snapshot so a reading entered late still appears
+    // under the month/contract period it represents, not its upload timestamp.
+    const readingDate = new Date(Date.UTC(year, month, 0));
+    const periodLookups = await Promise.all([...new Set(Object.values(contractIdsByRoom).filter(Boolean))].map(async (contractId) => {
+      try {
+        const window = await this.secureRpc.send<any>(
+          this.contractClient,
+          { cmd: CustomerPatterns.GET_RECURRING_BILLING_PERIOD_FOR_DATE },
+          { contractId, readingDate: readingDate.toISOString() },
+          10_000,
+        );
+        return [contractId, {
+          currentId: window?.billingPeriod?.id as string | undefined,
+          previousId: window?.previousBillingPeriod?.id as string | undefined,
+        }] as const;
+      } catch {
+        return [contractId, null] as const;
+      }
+    }));
+    const periodsByContractId = new Map(periodLookups);
+    const periodIds = [...new Set([...periodsByContractId.values()].flatMap((periods) => [periods.currentId, periods.previousId]).filter((id): id is string => Boolean(id)))];
+    const contractByBillingPeriodId = new Map<string, { kind: 'current' | 'previous'; contractId: string }>();
+    for (const [contractId, periods] of periodsByContractId) {
+      if (periods.currentId) contractByBillingPeriodId.set(periods.currentId, { kind: 'current', contractId });
+      if (periods.previousId) contractByBillingPeriodId.set(periods.previousId, { kind: 'previous', contractId });
+    }
+    if (periodIds.length > 0) {
+      const usageRows = await this.prisma.serviceUsage.findMany({
+        where: { billingPeriodId: { in: periodIds } },
+        include: { startReading: true, endReading: true },
+      });
+      for (const usage of usageRows) {
+        const period = usage.billingPeriodId ? contractByBillingPeriodId.get(usage.billingPeriodId) : null;
+        if (period?.kind === 'current' && usage.endReading.status === 'VALID') currentByKey.set(`${usage.endReading.roomId}:${usage.endReading.meterId}`, usage.endReading);
+        if (period?.kind === 'previous' && usage.endReading.status === 'VALID') previousByKey.set(`${usage.endReading.roomId}:${usage.endReading.meterId}`, usage.endReading);
+        if (period?.kind === 'current' && usage.startReading.status === 'VALID') previousByKey.set(`${usage.startReading.roomId}:${usage.startReading.meterId}`, usage.startReading);
+      }
+    }
 
     // Rooms typically have 2 meters: electricity and water.
     // Deduplicate active meters by serviceId and unit to prevent repeating meters per room.
@@ -99,7 +139,8 @@ export class MetersService {
       } catch (err) {
         throw new RpcException('Catalog Service failed');
       }
-    } else if (data.contractId) {
+    }
+    if (data.contractId) {
       try {
         const contractsMap = await this.secureRpc.send<any>(this.contractClient, { cmd: ProviderContractPatterns.FIND_BY_IDS }, { providerId, contractIds: [data.contractId] });
         contract = contractsMap?.[data.contractId];
@@ -124,46 +165,100 @@ export class MetersService {
       throw new RpcException(new BadRequestException('Chỉ số công tơ không hợp lệ'));
     }
 
-    let previousValue: number | null = null;
-    if (this.prisma.meterReading?.findFirst) {
-      const previousReading = await this.prisma.meterReading.findFirst({
-        where: {
-          meterId: meter.id,
-          status: 'VALID',
-          ...(data.roomId
-            ? { roomId: data.roomId }
-            : data.contractId
-              ? { contractId: data.contractId }
-              : {}),
-        },
-        orderBy: { createdAt: 'desc' },
-        select: { value: true },
-      });
-      if (previousReading && numericValue <= Number(previousReading.value)) {
-        throw new RpcException(
-          new BadRequestException(
-            `Chỉ số mới (${numericValue}) phải lớn hơn chỉ số kỳ trước (${Number(previousReading.value)})`,
-          ),
-        );
-      }
-      if (previousReading) {
-        previousValue = Number(previousReading.value);
-      }
+    const readingDate = data.readingDate ? new Date(data.readingDate) : new Date();
+    if (Number.isNaN(readingDate.getTime())) {
+      throw new RpcException(new BadRequestException('Ngày/kỳ ghi chỉ số không hợp lệ'));
+    }
+    const normalizedReadingDate = new Date(Date.UTC(readingDate.getUTCFullYear(), readingDate.getUTCMonth(), readingDate.getUTCDate()));
+    let billingWindow: any = null;
+    if (data.contractId) {
+      billingWindow = await this.secureRpc.send<any>(
+        this.contractClient,
+        { cmd: CustomerPatterns.GET_RECURRING_BILLING_PERIOD_FOR_DATE },
+        { contractId: data.contractId, readingDate: normalizedReadingDate.toISOString() },
+        10_000,
+      );
     }
 
-    const reading = await this.prisma.meterReading.create({
-      data: {
-        meterId: meter.id,
-        roomId: data.roomId ?? null,
-        contractId: data.contractId ?? null,
-        value: numericValue,
-        source,
-        imgUrl: data.imgUrl,
-        recordedBy,
-        status: 'VALID',
-        createdAt: new Date(),
-        updatedAt: new Date(),
+    const scope = {
+      meterId: meter.id,
+      status: 'VALID' as const,
+      ...(data.roomId ? { roomId: data.roomId } : {}),
+      ...(data.contractId ? { contractId: data.contractId } : {}),
+    };
+    let previousReading: any = null;
+    if (billingWindow?.previousBillingPeriod?.id) {
+      const priorUsage = await this.prisma.serviceUsage.findMany({
+        where: { billingPeriodId: billingWindow.previousBillingPeriod.id },
+        include: { endReading: true },
+      });
+      previousReading = priorUsage
+        .map((usage) => usage.endReading)
+        .filter((reading) => reading.meterId === meter.id && reading.status === 'VALID' &&
+          (!data.roomId || reading.roomId === data.roomId) &&
+          (!data.contractId || reading.contractId === data.contractId))
+        .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime())[0] ?? null;
+    }
+    if (!previousReading && billingWindow?.billingPeriod?.periodStart) {
+      previousReading = await this.prisma.meterReading.findFirst({
+        where: { ...scope, createdAt: { lt: new Date(billingWindow.billingPeriod.periodStart) } },
+        orderBy: { createdAt: 'desc' },
+      });
+    }
+    if (!previousReading && !billingWindow) {
+      previousReading = await this.prisma.meterReading.findFirst({
+        where: scope,
+        orderBy: { createdAt: 'desc' },
+      });
+    }
+
+    const existingPeriodUsage = billingWindow?.billingPeriod?.id
+      ? await this.prisma.serviceUsage.findMany({
+          where: { billingPeriodId: billingWindow.billingPeriod.id },
+          include: { endReading: true },
+        })
+      : [];
+    const duplicatePeriodReading = existingPeriodUsage.some((usage) =>
+      usage.endReading.meterId === meter.id && usage.endReading.status === 'VALID' &&
+      (!data.roomId || usage.endReading.roomId === data.roomId) &&
+      (!data.contractId || usage.endReading.contractId === data.contractId),
+    );
+    if (duplicatePeriodReading) {
+      throw new RpcException(new BadRequestException('Kỳ này đã có chỉ số được gắn với hóa đơn; hãy hủy chỉ số cũ trước khi nhập lại.'));
+    }
+    if (previousReading && numericValue <= Number(previousReading.value)) {
+      throw new RpcException(new BadRequestException(
+        `Chỉ số mới (${numericValue}) phải lớn hơn chỉ số kỳ trước (${Number(previousReading.value)})`,
+      ));
+    }
+    const previousValue = previousReading ? Number(previousReading.value) : null;
+    const now = new Date();
+    const reading = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.meterReading.create({
+        data: {
+          meterId: meter.id,
+          roomId: data.roomId ?? null,
+          contractId: data.contractId ?? null,
+          value: numericValue,
+          source,
+          imgUrl: data.imgUrl,
+          recordedBy,
+          status: 'VALID',
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      if (billingWindow?.billingPeriod?.id && previousReading) {
+        await tx.serviceUsage.create({
+          data: {
+            billingPeriodId: billingWindow.billingPeriod.id,
+            startReadingId: previousReading.id,
+            endReadingId: created.id,
+            createdAt: now,
+          },
+        });
       }
+      return created;
     });
 
     // Phát hiện đột biến tiêu thụ (>= 200% trung bình 3 kỳ gần nhất) -> ghi Outbox kích hoạt TRIG_METER_SPIKE_ALERT

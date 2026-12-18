@@ -5,6 +5,7 @@ import { randomInt } from "crypto";
 import { Prisma, RecurringInvoiceRunStatus, RecurringInvoiceRunTrigger } from "@prisma/client-billing";
 import { RedisService, SecureRpcService, releaseRedisLock, tryAcquireRedisLock } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
+import { NotificationPatterns } from "@app/common/constants/notification.patterns";
 import { PrismaService } from "../prisma/prisma.service";
 
 function calculateTieredAmount(quantity: number, tiers: Array<{ fromValue: number | null; toValue: number | null; price: number }>, basePrice: number) {
@@ -24,11 +25,13 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
     private readonly logger = new Logger(RecurringInvoiceWorker.name);
     private isRunning = false;
     private startupTimer?: NodeJS.Timeout;
+    private readonly localMissingReminderKeys = new Set<string>();
 
     constructor(
         private readonly prisma: PrismaService,
         @Inject("CONTRACT_SERVICE") private readonly contractClient: ClientProxy,
         @Inject("CATALOG_SERVICE") private readonly catalogClient: ClientProxy,
+        @Inject("NOTIFICATION_SERVICE") private readonly notificationClient: ClientProxy,
         private readonly secureRpc: SecureRpcService,
         @Optional() private readonly redisService?: RedisService,
     ) {}
@@ -81,6 +84,7 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
         this.isRunning = true;
         const result = { scanned: 0, created: 0, skipped: 0, failed: 0 };
         let firstErrorMessage: string | null = null;
+        const missingReadingSummaries: string[] = [];
 
         try {
             const duePeriods = await this.secureRpc.send<any[]>(
@@ -106,14 +110,20 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
 
             for (const candidate of candidates) {
                 try {
-                    const existing = await this.prisma.invoice.findFirst({
-                        where: { billingPeriodId: candidate.billingPeriod?.id },
-                        select: { id: true },
-                    });
-                    if (existing) {
+                    const periodId = candidate.billingPeriod?.id;
+                    if (!periodId) {
                         result.skipped++;
                         continue;
                     }
+                    const existingInvoices = await this.prisma.invoice.findMany({
+                        where: { billingPeriodId: periodId, status: { not: "CANCELLED" } },
+                        select: { items: { select: { servicePriceId: true } } },
+                    });
+                    const alreadyBilledServiceIds = new Set(
+                        existingInvoices.flatMap((invoice) => invoice.items
+                            .map((item) => item.servicePriceId)
+                            .filter((id): id is string => Boolean(id))),
+                    );
 
                     // The initial rent may have been paid at contract registration
                     // without a billingPeriodId. Exclude those already-paid service lines
@@ -140,32 +150,67 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
 
                     // Fixed recurring charges belong to the new contract period;
                     // metered services are billed from usage in the immediately prior period.
-                    const usagePeriodId = candidate.previousBillingPeriod?.id ?? null;
-                    const usageRows = usagePeriodId ? await this.prisma.serviceUsage.findMany({
-                        where: { billingPeriodId: usagePeriodId },
-                        include: {
-                            startReading: { include: { meter: true } },
-                            endReading: { include: { meter: true } },
-                        },
-                    }) : [];
+                    const usagePeriod = candidate.previousBillingPeriod;
+                    const usagePeriodId = usagePeriod?.id ?? null;
+                    const usageByServiceId = new Map<string, any[]>();
+                    const missingMeteredServiceIds = new Set<string>();
+                    const missingMeteredServices: Array<{ servicePriceId: string; serviceName: string }> = [];
+                    if (usagePeriodId && usagePeriod?.periodStart && usagePeriod?.periodEnd) {
+                        for (const service of candidateServices) {
+                            const detail = detailById.get(service.servicePriceId);
+                            const billingRule = detail?.service?.billingRule;
+                            if (!detail || !(billingRule?.calculationMethod === "METERED" || billingRule?.usageSource === true)) continue;
+                            const usage = await this.getOrCreatePeriodUsage(
+                                candidate,
+                                detail.service.id,
+                                usagePeriodId,
+                                new Date(usagePeriod.periodStart),
+                                new Date(usagePeriod.periodEnd),
+                            );
+                            usageByServiceId.set(detail.service.id, usage.rows);
+                            if (usage.missing) {
+                                missingMeteredServiceIds.add(service.servicePriceId);
+                                missingMeteredServices.push({ servicePriceId: service.servicePriceId, serviceName: detail.service.name || service.servicePriceId });
+                            } else {
+                                await this.clearMissingReadingReminder(candidate, usagePeriodId, service.servicePriceId);
+                            }
+                        }
+                    }
+
+                    // Give providers a brief window to submit readings. Once it
+                    // expires, issue known charges and let the service line be
+                    // added later as a supplemental invoice when its usage arrives.
+                    const graceDays = Math.max(0, Number(process.env.METER_READING_GRACE_DAYS ?? 3) || 0);
+                    const graceEndsAt = new Date(candidate.billingPeriod.periodStart);
+                    graceEndsAt.setUTCDate(graceEndsAt.getUTCDate() + graceDays + 1);
+                    if (missingMeteredServiceIds.size > 0) {
+                        const summary = `${candidate.contractNumber || candidate.contractId} / ${usagePeriodId || "chưa có kỳ trước"}: ${missingMeteredServices.map((service) => service.serviceName).join(", ")}`;
+                        missingReadingSummaries.push(summary);
+                        await this.notifyMissingReadings(candidate, usagePeriodId, missingMeteredServices);
+                    }
+                    if (missingMeteredServiceIds.size > 0 && new Date() < graceEndsAt) {
+                        result.skipped++;
+                        continue;
+                    }
                     const items: Array<{ servicePriceId: string; quantity: number; unit: string; unitPrice: number; amount: number }> = [];
                     for (const service of candidate.services ?? []) {
                         if (paidInitialServiceIds.has(service.servicePriceId)) continue;
+                        if (alreadyBilledServiceIds.has(service.servicePriceId)) continue;
                         const detail = detailById.get(service.servicePriceId);
                         if (!detail || detail.service?.billingRule?.billingFrequency !== "RECURRING") continue;
                         const method = detail.service.billingRule.calculationMethod;
-                        const quantity = method === "METERED"
+                        const isMetered = method === "METERED" || detail.service.billingRule.usageSource === true;
+                        const usageRows = usageByServiceId.get(detail.service.id) ?? [];
+                        const quantity = isMetered
                             ? usageRows
-                                .filter((usage) => usage.startReading.meter.serviceId === detail.service.id && usage.endReading.meter.serviceId === detail.service.id)
                                 .reduce((sum, usage) => sum + Math.max(0, Number(usage.endReading.value) - Number(usage.startReading.value)), 0)
                             : method === "FIXED" ? 1 : Math.max(0, Number(service.quantity) || 1);
                         const unitPrice = Number(detail.price);
                         if (!Number.isFinite(unitPrice) || unitPrice < 0) continue;
-                        // A service with no recorded consumption contributes no metered line;
-                        // it must not prevent the room-rent line from being issued.
-                        if (method === "METERED" && quantity <= 0) continue;
+                    // A service with no recorded consumption contributes no metered line.
+                        if (isMetered && quantity <= 0) continue;
                         const tiers = Array.isArray(detail.tiers) ? detail.tiers : [];
-                        const amount = method === "METERED"
+                        const amount = isMetered
                             ? calculateTieredAmount(quantity, tiers, unitPrice)
                             : quantity * unitPrice;
                         items.push({
@@ -190,11 +235,17 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                         const invoiceNumber = `HDDV-${month}-${String(randomInt(1, 100000)).padStart(5, "0")}`;
                         try {
                             wasCreated = await this.prisma.$transaction(async (tx) => {
-                                const duplicate = await tx.invoice.findFirst({
-                                    where: { billingPeriodId: candidate.billingPeriod.id },
-                                    select: { id: true },
+                                const duplicateLines = await tx.invoiceItem.findMany({
+                                    where: {
+                                        servicePriceId: { in: items.map((item) => item.servicePriceId) },
+                                        invoice: { is: { billingPeriodId: candidate.billingPeriod.id, status: { not: "CANCELLED" } } },
+                                    },
+                                    select: { servicePriceId: true },
                                 });
-                                if (duplicate) return false;
+                                const duplicateIds = new Set(duplicateLines.map((item) => item.servicePriceId).filter(Boolean));
+                                const freshItems = items.filter((item) => !duplicateIds.has(item.servicePriceId));
+                                if (freshItems.length === 0) return false;
+                                const freshTotal = freshItems.reduce((sum, item) => sum + item.amount, 0);
                                 await tx.invoice.create({
                                     data: {
                                         invoiceNumber,
@@ -202,13 +253,13 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                                         contractId: candidate.contractId,
                                         billingPeriodId: candidate.billingPeriod.id,
                                         providerId: candidate.providerId,
-                                        total,
+                                        total: freshTotal,
                                         status: "UNPAID",
                                         purpose: "SERVICE",
                                         revision: 1,
                                         createdAt: now,
                                         updatedAt: now,
-                                        items: { create: items.map((item) => ({
+                                        items: { create: freshItems.map((item) => ({
                                             servicePriceId: item.servicePriceId,
                                             quantity: item.quantity,
                                             unit: item.unit,
@@ -223,7 +274,11 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                             break;
                         } catch (error) {
                             const duplicate = await this.prisma.invoice.findFirst({
-                                where: { billingPeriodId: candidate.billingPeriod.id },
+                                where: {
+                                    billingPeriodId: candidate.billingPeriod.id,
+                                    status: { not: "CANCELLED" },
+                                    items: { some: { servicePriceId: { in: items.map((item) => item.servicePriceId) } } },
+                                },
                                 select: { id: true },
                             });
                             if (duplicate) {
@@ -249,13 +304,16 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                 : result.created > 0 || result.skipped > 0
                     ? RecurringInvoiceRunStatus.PARTIAL_FAILURE
                     : RecurringInvoiceRunStatus.FAILED;
+            const missingReadingError = missingReadingSummaries.length > 0
+                ? `Thiếu chỉ số chờ Provider bổ sung: ${missingReadingSummaries.join(" | ")}`
+                : null;
             await this.finishRunRecord(runRecord.id, {
                 status,
                 scanned: result.scanned,
                 created: result.created,
                 skipped: result.skipped,
                 failed: result.failed,
-                errorMessage: firstErrorMessage,
+                errorMessage: firstErrorMessage ?? missingReadingError,
                 finishedAt: new Date(),
             });
             this.logger.log(`Recurring invoice run: ${JSON.stringify(result)}`);
@@ -287,5 +345,140 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
         } catch (error: any) {
             this.logger.error(`Không thể lưu kết quả giám sát cron ${id}: ${error?.message || error}`);
         }
+    }
+
+    private async notifyMissingReadings(
+        candidate: any,
+        usagePeriodId: string | null,
+        missingServices: Array<{ servicePriceId: string; serviceName: string }>,
+    ) {
+        if (!candidate.providerId || !usagePeriodId) return;
+        for (const service of missingServices) {
+            const key = `sh:billing:missing-reading:${candidate.contractId}:${usagePeriodId}:${service.servicePriceId}`;
+            let shouldSend = !this.localMissingReminderKeys.has(key);
+            const redis = this.redisService?.getClient();
+            if (redis?.status === "ready") {
+                try {
+                    shouldSend = (await redis.set(key, "1", "EX", 60 * 60 * 24 * 30, "NX")) === "OK";
+                    if (shouldSend) this.localMissingReminderKeys.add(key);
+                } catch {
+                    // Fall back to process-local deduplication if Redis is temporarily unavailable.
+                }
+            }
+            if (!shouldSend) continue;
+            try {
+                await this.secureRpc.send(
+                    this.notificationClient,
+                    { cmd: NotificationPatterns.CREATE_IN_APP },
+                    {
+                        userId: candidate.providerId,
+                        title: "Cần bổ sung chỉ số dịch vụ",
+                        content: `Hợp đồng ${candidate.contractNumber || candidate.contractId}, kỳ ${new Date(candidate.previousBillingPeriod.periodStart).toLocaleDateString("vi-VN")} – ${new Date(candidate.previousBillingPeriod.periodEnd).toLocaleDateString("vi-VN")}: chưa có đủ chỉ số cho ${service.serviceName}. Vui lòng bổ sung để hệ thống tính hóa đơn chính xác.`,
+                        type: "WARNING",
+                    },
+                    5_000,
+                );
+            } catch (error: any) {
+                this.localMissingReminderKeys.delete(key);
+                if (redis?.status === "ready") await redis.del(key).catch(() => undefined);
+                this.logger.warn(`Không thể nhắc Provider nhập chỉ số ${service.serviceName}: ${error?.message || error}`);
+            }
+        }
+    }
+
+    private async clearMissingReadingReminder(candidate: any, periodId: string, servicePriceId: string) {
+        const key = `sh:billing:missing-reading:${candidate.contractId}:${periodId}:${servicePriceId}`;
+        this.localMissingReminderKeys.delete(key);
+        try {
+            if (this.redisService?.getClient().status === "ready") await this.redisService.getClient().del(key);
+        } catch {
+            // Reminder expiration is bounded by its TTL when Redis cannot clear it.
+        }
+    }
+
+    /**
+     * Build period-scoped usage snapshots from raw readings when no valid
+     * ServiceUsage exists. The start reading is the latest valid reading before
+     * the period; the end reading must have been recorded inside that period.
+     */
+    private async getOrCreatePeriodUsage(
+        candidate: any,
+        serviceId: string,
+        periodId: string,
+        periodStart: Date,
+        periodEnd: Date,
+    ) {
+        const existing = await this.prisma.serviceUsage.findMany({
+            where: { billingPeriodId: periodId },
+            include: {
+                startReading: { include: { meter: true } },
+                endReading: { include: { meter: true } },
+            },
+        });
+        const validExisting = existing.filter((usage) =>
+            usage.startReading.status === "VALID" &&
+            usage.endReading.status === "VALID" &&
+            usage.startReading.meter.serviceId === serviceId &&
+            usage.endReading.meter.serviceId === serviceId &&
+            usage.startReading.meterId === usage.endReading.meterId &&
+            (!candidate.contractId || usage.startReading.contractId === candidate.contractId) &&
+            (!candidate.contractId || usage.endReading.contractId === candidate.contractId) &&
+            (!candidate.roomId || usage.startReading.roomId === candidate.roomId) &&
+            (!candidate.roomId || usage.endReading.roomId === candidate.roomId) &&
+            Number(usage.endReading.value) >= Number(usage.startReading.value),
+        );
+        if (validExisting.length > 0) return { rows: validExisting, missing: false };
+
+        const meters = await this.prisma.meter.findMany({
+            where: { providerId: candidate.providerId, serviceId, status: "ACTIVE" },
+            select: { id: true },
+        });
+        const rows: any[] = [];
+        let foundMeter = false;
+        const endExclusive = new Date(periodEnd);
+        endExclusive.setUTCDate(endExclusive.getUTCDate() + 1);
+
+        for (const meter of meters) {
+            const readingScope = {
+                meterId: meter.id,
+                status: "VALID" as const,
+                ...(candidate.contractId ? { contractId: candidate.contractId } : {}),
+                ...(candidate.roomId ? { roomId: candidate.roomId } : {}),
+            };
+            const endReading = await this.prisma.meterReading.findFirst({
+                where: {
+                    ...readingScope,
+                    createdAt: { gte: periodStart, lt: endExclusive },
+                },
+                orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+                include: { meter: true },
+            });
+            if (!endReading) continue;
+            foundMeter = true;
+            const startReading = await this.prisma.meterReading.findFirst({
+                where: { ...readingScope, createdAt: { lt: periodStart } },
+                orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+                include: { meter: true },
+            });
+            if (!startReading || Number(endReading.value) < Number(startReading.value)) {
+                continue;
+            }
+
+            const usage = await this.prisma.serviceUsage.create({
+                data: {
+                    billingPeriodId: periodId,
+                    startReadingId: startReading.id,
+                    endReadingId: endReading.id,
+                    createdAt: new Date(),
+                },
+                include: {
+                    startReading: { include: { meter: true } },
+                    endReading: { include: { meter: true } },
+                },
+            });
+            rows.push(usage);
+        }
+
+        return { rows, missing: !foundMeter || rows.length === 0 };
     }
 }

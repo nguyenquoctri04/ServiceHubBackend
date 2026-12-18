@@ -18,8 +18,8 @@ export class MetersController {
   }
 
   @MessagePattern({ cmd: ProviderBillingPatterns.METERS_GROUPED })
-  async findGroupedMeters(@Payload() payload: { providerId: string; roomIds: string[]; month: number; year: number }) {
-    return this.service.findGroupedMeters(payload.providerId, payload.roomIds, payload.month, payload.year);
+  async findGroupedMeters(@Payload() payload: { providerId: string; roomIds: string[]; month: number; year: number; contractIdsByRoom?: Record<string, string> }) {
+    return this.service.findGroupedMeters(payload.providerId, payload.roomIds, payload.month, payload.year, payload.contractIdsByRoom);
   }
 
   @MessagePattern({ cmd: ProviderBillingPatterns.METERS_READING_CREATE })

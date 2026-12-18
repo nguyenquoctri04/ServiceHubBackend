@@ -211,24 +211,25 @@ export class ProviderBillingBffService {
       return [];
     });
     const roomIds = (rooms || []).map((room: any) => room.id);
-    const [contracts, metersByRoom] = await Promise.all([
-      roomIds.length > 0 ? this.proxy.send(
+    const contracts = roomIds.length > 0 ? await this.proxy.send(
         this.contractClient,
         { cmd: ProviderContractPatterns.FIND_ACTIVE_BY_ROOM_IDS },
         { providerId, roomIds },
       ).catch((err) => {
         this.logger.warn(`[getGroupedMeters] Contract Service offline: ${err?.message || err}`);
         return [];
-      }) : Promise.resolve([]),
-      roomIds.length > 0 ? this.proxy.send(
+      }) : [];
+    const contractIdsByRoom = Object.fromEntries((contracts || [])
+      .filter((contract: any) => contract.roomId && contract.id)
+      .map((contract: any) => [contract.roomId, contract.id]));
+    const metersByRoom = roomIds.length > 0 ? await this.proxy.send(
         this.billingClient,
         { cmd: ProviderBillingPatterns.METERS_GROUPED },
-        { providerId, roomIds, month, year },
+        { providerId, roomIds, month, year, contractIdsByRoom },
       ).catch((err) => {
         this.logger.warn(`[getGroupedMeters] Billing Meters offline: ${err?.message || err}`);
         return {};
-      }) : Promise.resolve({}),
-    ]);
+      }) : {};
     const servicePriceIds = [...new Set((contracts || []).flatMap((c: any) => (c.services || []).map((s: any) => s.servicePriceId)))];
     
     const servicePrices = servicePriceIds.length > 0 ? await this.proxy.send(

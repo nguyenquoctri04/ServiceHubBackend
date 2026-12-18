@@ -1,5 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { BillingEventPatterns, EventEnvelope, InboxService, OutboxService } from '@app/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { ClientProxy } from '@nestjs/microservices';
+import { randomInt } from 'crypto';
+import { BillingEventPatterns, EventEnvelope, InboxService, OutboxService, SecureRpcService } from '@app/common';
+import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
@@ -10,7 +13,155 @@ export class BillingDomainEventsConsumer {
     private readonly prisma: PrismaService,
     private readonly inboxService: InboxService,
     private readonly outboxService: OutboxService,
+    @Optional() @Inject('CONTRACT_SERVICE') private readonly contractClient?: ClientProxy,
+    @Optional() private readonly secureRpc?: SecureRpcService,
   ) {}
+
+  /** Create one idempotent final-settlement invoice from the contract-owned API snapshot. */
+  async handleContractExpiredForSettlement(envelope: EventEnvelope<{ contractId: string }>): Promise<void> {
+    const consumerName = 'billing-contract-expired-settlement-consumer';
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId: envelope.id,
+      eventType: envelope.eventType,
+      producer: envelope.source || 'servicehub.contract',
+      orderingKey: envelope.orderingKey,
+    });
+    if (!claimed) return;
+
+    try {
+      const contractId = envelope.payload?.contractId;
+      if (!contractId || !this.contractClient || !this.secureRpc) {
+        throw new Error('Thiếu contractId hoặc cấu hình RPC để lấy dữ liệu tất toán hợp đồng.');
+      }
+
+      const context = await this.secureRpc.send<any>(
+        this.contractClient,
+        { cmd: CustomerPatterns.GET_CONTRACT_SETTLEMENT_CONTEXT },
+        { contractId },
+        15_000,
+      );
+      if (!context?.providerId || !context?.customerId) {
+        throw new Error(`Hợp đồng ${contractId} thiếu thông tin khách hàng/nhà cung cấp để tất toán.`);
+      }
+
+      const existingSettlement = await this.prisma.invoice.findFirst({
+        where: { contractId, purpose: 'CONTRACT_SETTLEMENT' },
+        select: { id: true },
+      });
+      if (existingSettlement) {
+        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+        return;
+      }
+
+      const periodId = context.finalBillingPeriod?.id as string | undefined;
+      const usageRows = periodId ? await this.prisma.serviceUsage.findMany({
+        where: { billingPeriodId: periodId },
+        include: { startReading: { include: { meter: true } }, endReading: { include: { meter: true } } },
+      }) : [];
+      const invoicedLines = periodId ? await this.prisma.invoiceItem.findMany({
+        where: { invoice: { is: { contractId, billingPeriodId: periodId } } },
+        select: { servicePriceId: true },
+      }) : [];
+      const alreadyInvoiced = new Set(invoicedLines.map((line) => line.servicePriceId).filter(Boolean));
+      const finalCharges: Array<{ servicePriceId: string; amount: number }> = [];
+
+      for (const service of context.services ?? []) {
+        const price = service.price;
+        const rule = price?.service?.billingRule;
+        if (!price || rule?.billingFrequency !== 'RECURRING' || alreadyInvoiced.has(service.servicePriceId)) continue;
+        const isMetered = rule.calculationMethod === 'METERED';
+        // A room's rent is collected at the start of the next period. Its final settlement
+        // contains only metered utilities used in the last period, never another rent charge.
+        if (context.roomId && !isMetered) continue;
+
+        const quantity = isMetered
+          ? usageRows
+              .filter((usage) => usage.startReading.meter.serviceId === price.service.id && usage.endReading.meter.serviceId === price.service.id)
+              .reduce((sum, usage) => sum + Math.max(0, Number(usage.endReading.value) - Number(usage.startReading.value)), 0)
+          : rule.calculationMethod === 'FIXED' ? 1 : Math.max(0, Number(service.quantity) || 1);
+        if (quantity <= 0) continue;
+        const unitPrice = Number(price.price);
+        if (!Number.isFinite(unitPrice) || unitPrice < 0) continue;
+        const tiers = Array.isArray(price.tiers) ? price.tiers : [];
+        let charge = quantity * unitPrice;
+        if (isMetered && tiers.length > 0) {
+          charge = tiers.reduce((sum: number, tier: any) => {
+            const from = Math.max(0, Number(tier.fromValue) || 0);
+            const to = tier.toValue == null ? quantity : Number(tier.toValue);
+            return sum + Math.max(0, Math.min(quantity, to) - from) * Number(tier.price);
+          }, 0);
+        }
+        if (Number.isFinite(charge) && charge > 0) {
+          finalCharges.push({ servicePriceId: service.servicePriceId, amount: Math.round(charge) });
+        }
+      }
+
+      const grossAmount = finalCharges.reduce((sum, charge) => sum + charge.amount, 0);
+      const paidDeposit = await this.prisma.ledger.aggregate({
+        where: {
+          type: 'DEPOSIT',
+          status: 'SUCCEEDED',
+          providerId: context.providerId,
+          customerId: context.customerId,
+          invoice: { is: { contractId, purpose: 'CONTRACT_DEPOSIT' } },
+        },
+        _sum: { amount: true },
+      });
+      const depositAmount = Math.max(0, Number(paidDeposit._sum.amount ?? 0));
+      const amountDue = Math.max(0, grossAmount - depositAmount);
+
+      if (depositAmount > grossAmount) {
+        // ====== Hoàn tiền cọc ở đây ======
+      } else if (amountDue > 0) {
+        const now = new Date();
+        const month = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
+        let created = false;
+        for (let attempt = 0; attempt < 5 && !created; attempt += 1) {
+          const invoiceNumber = `HDTT-${month}-${String(randomInt(1, 100000)).padStart(5, '0')}`;
+          try {
+            created = await this.prisma.$transaction(async (tx) => {
+              const duplicate = await tx.invoice.findFirst({ where: { contractId, purpose: 'CONTRACT_SETTLEMENT' }, select: { id: true } });
+              if (duplicate) return true;
+              await tx.invoice.create({
+                data: {
+                  invoiceNumber,
+                  providerId: context.providerId,
+                  customerId: context.customerId,
+                  contractId,
+                  total: amountDue,
+                  status: 'UNPAID',
+                  purpose: 'CONTRACT_SETTLEMENT',
+                  revision: 1,
+                  createdAt: now,
+                  updatedAt: now,
+                  items: { create: [{
+                    quantity: 1,
+                    unit: `Tất toán sau đối trừ cọc (${grossAmount} - ${Math.min(grossAmount, depositAmount)})`,
+                    unitPrice: amountDue,
+                    amount: amountDue,
+                    createdAt: now,
+                  }] },
+                },
+              });
+              return true;
+            });
+          } catch (error: any) {
+            const duplicate = await this.prisma.invoice.findFirst({ where: { contractId, purpose: 'CONTRACT_SETTLEMENT' }, select: { id: true } });
+            if (duplicate) { created = true; break; }
+            if (error?.code === 'P2002' && attempt < 4) continue;
+            throw error;
+          }
+        }
+      }
+
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+    } catch (error: any) {
+      this.logger.error(`[handleContractExpiredForSettlement] Failed ${envelope.id}: ${error?.message || error}`);
+      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id).catch(() => undefined);
+      throw error;
+    }
+  }
 
   /**
    * Tiếp nhận billing.penalty_imposed.v1 (hủy lịch sát giờ / phạt hợp đồng B2B <= 8%).

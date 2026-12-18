@@ -124,6 +124,11 @@ export class CustomerContractsController {
         return this.service.getDueRecurringBillingPeriods();
     }
 
+    @MessagePattern({ cmd: CustomerPatterns.GET_CONTRACT_SETTLEMENT_CONTEXT })
+    async getContractSettlementContext(@Payload() payload: { contractId: string }) {
+        return this.service.getContractSettlementContext(payload.contractId);
+    }
+
     @MessagePattern({ cmd: CustomerPatterns.GET_CONTRACT_STATUSES_BY_IDS })
     async getContractStatusesByIds(
         @Payload() payload: { contractIds: string[] },

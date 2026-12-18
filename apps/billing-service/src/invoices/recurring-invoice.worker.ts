@@ -35,7 +35,7 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
 
     onModuleInit() {
         if (process.env.RECURRING_INVOICE_CRON_ENABLED === "false") return;
-        // Bù các kỳ hiện tại sau khi service khởi động; cron chính chạy 02:15 giờ VN.
+        // Bù hóa đơn của kỳ hợp đồng hiện tại sau khi Billing khởi động.
         this.startupTimer = setTimeout(() => {
             void this.run(RecurringInvoiceRunTrigger.STARTUP).catch((error: any) => {
                 // Không để lỗi RPC của job nền gây unhandled rejection và làm dừng Billing Service.
@@ -49,7 +49,9 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
         if (this.startupTimer) clearTimeout(this.startupTimer);
     }
 
-    @Cron("0 15 2 * * *", { name: "recurring-invoice-issuance", timeZone: "Asia/Ho_Chi_Minh" })
+    // Quét thường xuyên để phát hành sát ngày bắt đầu kỳ của từng hợp đồng;
+    // kỳ thanh toán được tính từ ngày hiệu lực hợp đồng, không theo giờ cron.
+    @Cron("0 * * * * *", { name: "recurring-invoice-issuance", timeZone: "Asia/Ho_Chi_Minh" })
     async runScheduled() {
         if (process.env.RECURRING_INVOICE_CRON_ENABLED === "false") return;
         try {
@@ -113,15 +115,42 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                         continue;
                     }
 
-                    const usageRows = await this.prisma.serviceUsage.findMany({
-                        where: { billingPeriodId: candidate.billingPeriod.id },
+                    // The initial rent may have been paid at contract registration
+                    // without a billingPeriodId. Exclude those already-paid service lines
+                    // from the first recurring invoice, while still invoicing other lines.
+                    const candidateServices = candidate.services ?? [];
+                    const paidInitialServiceIds = new Set<string>();
+                    if (candidate.roomId && candidate.isInitialPeriod && candidateServices.length > 0) {
+                        const paidInitialInvoices = await this.prisma.invoice.findMany({
+                            where: {
+                                contractId: candidate.contractId,
+                                billingPeriodId: null,
+                                status: "PAID",
+                                purpose: { in: ["SERVICE", "CONTRACT_PREPAYMENT"] },
+                                items: { some: { servicePriceId: { in: candidateServices.map((service: any) => service.servicePriceId) } } },
+                            },
+                            select: { items: { select: { servicePriceId: true } } },
+                        });
+                        for (const invoice of paidInitialInvoices) {
+                            for (const item of invoice.items) {
+                                if (item.servicePriceId) paidInitialServiceIds.add(item.servicePriceId);
+                            }
+                        }
+                    }
+
+                    // Fixed recurring charges belong to the new contract period;
+                    // metered services are billed from usage in the immediately prior period.
+                    const usagePeriodId = candidate.previousBillingPeriod?.id ?? null;
+                    const usageRows = usagePeriodId ? await this.prisma.serviceUsage.findMany({
+                        where: { billingPeriodId: usagePeriodId },
                         include: {
                             startReading: { include: { meter: true } },
                             endReading: { include: { meter: true } },
                         },
-                    });
+                    }) : [];
                     const items: Array<{ servicePriceId: string; quantity: number; unit: string; unitPrice: number; amount: number }> = [];
                     for (const service of candidate.services ?? []) {
+                        if (paidInitialServiceIds.has(service.servicePriceId)) continue;
                         const detail = detailById.get(service.servicePriceId);
                         if (!detail || detail.service?.billingRule?.billingFrequency !== "RECURRING") continue;
                         const method = detail.service.billingRule.calculationMethod;
@@ -132,6 +161,8 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                             : method === "FIXED" ? 1 : Math.max(0, Number(service.quantity) || 1);
                         const unitPrice = Number(detail.price);
                         if (!Number.isFinite(unitPrice) || unitPrice < 0) continue;
+                        // A service with no recorded consumption contributes no metered line;
+                        // it must not prevent the room-rent line from being issued.
                         if (method === "METERED" && quantity <= 0) continue;
                         const tiers = Array.isArray(detail.tiers) ? detail.tiers : [];
                         const amount = method === "METERED"

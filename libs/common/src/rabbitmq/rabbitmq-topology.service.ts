@@ -42,6 +42,7 @@ export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
   // billing_queue chỉ nhận các event từ contract/violation (tránh bind billing.# tự ăn event của chính mình)
   [SERVICE_QUEUES.BILLING]: [
     ContractEventPatterns.CANCELLED,
+    ContractEventPatterns.EXPIRED,
     ContractEventPatterns.ACTIVATION_FAILED,
     ContractEventPatterns.SERVICE_AUTO_ACCEPTED,
     ContractEventPatterns.WARRANTY_EXPIRED,

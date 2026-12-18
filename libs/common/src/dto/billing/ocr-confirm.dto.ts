@@ -16,6 +16,10 @@ export class OcrConfirmDto {
   value: number;
 
   @IsOptional()
+  @IsString()
+  readingDate?: string;
+
+  @IsOptional()
   @IsUrl()
   @IsString()
   imgUrl?: string;

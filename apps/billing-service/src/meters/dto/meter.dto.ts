@@ -4,4 +4,5 @@ export interface ExcelRowDto {
   contractId?: string;
   value?: number;
   imgUrl?: string;
+  readingDate?: string;
 }

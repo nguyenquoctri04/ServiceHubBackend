@@ -94,10 +94,36 @@ export class AiDisputeEventPatterns {
   public static readonly REQUESTED = 'ai.dispute.requested.v1';
 }
 
-const CONTRACT_SOURCES = ['contract-service', 'servicehub.contract', 'servicehub.internal'];
-const BILLING_SOURCES = ['billing-service', 'servicehub.billing', 'servicehub.internal'];
-const CATALOG_SOURCES = ['catalog-service', 'servicehub.catalog', 'servicehub.internal'];
-const IDENTITY_SOURCES = ['identity-service', 'servicehub.identity', 'servicehub.internal'];
+export const CONTRACT_SOURCES = [
+  'urn:servicehub:contract-service',
+  'contract-service',
+  'servicehub.contract',
+  'servicehub.internal',
+];
+export const BILLING_SOURCES = [
+  'urn:servicehub:billing-service',
+  'billing-service',
+  'servicehub.billing',
+  'servicehub.internal',
+];
+export const CATALOG_SOURCES = [
+  'urn:servicehub:catalog-service',
+  'catalog-service',
+  'servicehub.catalog',
+  'servicehub.internal',
+];
+export const IDENTITY_SOURCES = [
+  'urn:servicehub:identity-service',
+  'identity-service',
+  'servicehub.identity',
+  'servicehub.internal',
+];
+export const SIGNATURE_SOURCES = [
+  'urn:servicehub:signature-service',
+  'signature-service',
+  'servicehub.signature',
+  'servicehub.internal',
+];
 
 /**
  * Allowlist nguồn phát đáng tin cậy cho từng Domain Event, chống giả mạo event (spoofing).
@@ -181,7 +207,7 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
 export function isAllowedEventSource(eventType: string, source?: string): boolean {
   const allowed = ALLOWED_EVENT_SOURCES[eventType];
   if (!allowed) {
-    return true;
+    return false;
   }
   return Boolean(source && allowed.includes(source));
 }

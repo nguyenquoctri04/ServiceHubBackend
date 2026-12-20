@@ -1,124 +1,224 @@
-import { CanActivate, ExecutionContext, Injectable, Logger } from '@nestjs/common';
+import { CanActivate, ExecutionContext, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Reflector } from '@nestjs/core';
 import { RpcException } from '@nestjs/microservices';
 import { HmacService } from '../security/hmac.service';
 import { ReplayProtectionService } from '../security/replay-protection.service';
-import { SecureRpcRequest } from '../security/hmac.type';
 import { isAllowedEventSource } from '../constants/event.patterns';
 import { resolveEventHmacSecret, verifyCloudEventSignature } from '../reliability/outbox.service';
+import { ServiceHubErrorCode } from '../contracts/error-taxonomy.types';
+import { RpcReplayPolicyMode } from '../contracts/envelope.types';
+import { RPC_REPLAY_POLICY_KEY } from '../security/decorators/rpc-replay-policy.decorator';
+import { COMMAND_REGISTRY } from '../contracts/registries/command.registry';
 
 interface ServiceCredentialEnv {
-    nameEnv: string;
-    secretEnv: string;
+  nameEnv: string;
+  secretEnv: string;
+  canonicalName: string;
 }
 
-// Danh sách cặp biến ENV (không phải giá trị) — khớp với các cặp
-// serviceName/secretEnv mà từng service truyền vào CommonModule.forRoot().
 const SERVICE_CREDENTIAL_ENVS: ServiceCredentialEnv[] = [
-    { nameEnv: 'API_GATEWAY_NAME', secretEnv: 'API_GATEWAY_SECRET' },
-    { nameEnv: 'IDENTITY_SERVICE_NAME', secretEnv: 'IDENTITY_SERVICE_SECRET' },
-    { nameEnv: 'CATALOG_SERVICE_NAME', secretEnv: 'CATALOG_SERVICE_SECRET' },
-    { nameEnv: 'CONTRACT_SERVICE_NAME', secretEnv: 'CONTRACT_SERVICE_SECRET' },
-    { nameEnv: 'SIGNATURE_SERVICE_NAME', secretEnv: 'SIGNATURE_SERVICE_SECRET' },
-    { nameEnv: 'BILLING_SERVICE_NAME', secretEnv: 'BILLING_SERVICE_SECRET' },
-    { nameEnv: 'NOTIFICATION_SERVICE_NAME', secretEnv: 'NOTIFICATION_SERVICE_SECRET' },
-    { nameEnv: 'AUDIT_SERVICE_NAME', secretEnv: 'AUDIT_SERVICE_SECRET' },
+  { nameEnv: 'API_GATEWAY_NAME', secretEnv: 'API_GATEWAY_SECRET', canonicalName: 'api-gateway' },
+  { nameEnv: 'IDENTITY_SERVICE_NAME', secretEnv: 'IDENTITY_SERVICE_SECRET', canonicalName: 'identity-service' },
+  { nameEnv: 'CATALOG_SERVICE_NAME', secretEnv: 'CATALOG_SERVICE_SECRET', canonicalName: 'catalog-service' },
+  { nameEnv: 'CONTRACT_SERVICE_NAME', secretEnv: 'CONTRACT_SERVICE_SECRET', canonicalName: 'contract-service' },
+  { nameEnv: 'SIGNATURE_SERVICE_NAME', secretEnv: 'SIGNATURE_SERVICE_SECRET', canonicalName: 'signature-service' },
+  { nameEnv: 'BILLING_SERVICE_NAME', secretEnv: 'BILLING_SERVICE_SECRET', canonicalName: 'billing-service' },
+  { nameEnv: 'NOTIFICATION_SERVICE_NAME', secretEnv: 'NOTIFICATION_SERVICE_SECRET', canonicalName: 'notification-service' },
+  { nameEnv: 'AUDIT_SERVICE_NAME', secretEnv: 'AUDIT_SERVICE_SECRET', canonicalName: 'audit-service' },
 ];
 
+/**
+ * HmacGuard — Pure authentication/integrity verifier (C2/ADR-006).
+ * QUY TẮC BẮT BUỘC: KHÔNG BAO GIỜ tự gọi channel.ack() hay channel.nack().
+ * Mọi settle ACK/NACK được thực hiện tập trung tại RmqConsumerReliabilityModule.
+ */
 @Injectable()
 export class HmacGuard implements CanActivate {
-    private readonly logger = new Logger(HmacGuard.name);
+  private readonly logger = new Logger(HmacGuard.name);
 
-    constructor(
-        private readonly hmacService: HmacService,
-        private readonly replayProtection: ReplayProtectionService,
-        private readonly config: ConfigService,
-    ) {}
+  constructor(
+    private readonly hmacService: HmacService,
+    private readonly replayProtection: ReplayProtectionService,
+    private readonly config: ConfigService,
+    @Optional() private readonly reflector?: Reflector,
+  ) {}
 
-    async canActivate(context: ExecutionContext): Promise<boolean> {
-        if (context.getType() !== 'rpc') {
-            return true;
-        }
-
-        try {
-            const request = context.switchToRpc().getData() as any;
-
-            // CloudEvents Domain Event từ Saga / Transactional Outbox:
-            // Bắt buộc xác thực nguồn gửi (ALLOWED_EVENT_SOURCES) và chữ ký HMAC của EventEnvelope.
-            if (request?.specVersion && request?.eventType) {
-                if (!isAllowedEventSource(request.eventType, request.source)) {
-                    this.logger.warn(
-                        `HmacGuard: Untrusted CloudEvent source="${request.source}" for eventType="${request.eventType}"`,
-                    );
-                    throw new RpcException({ message: 'Untrusted event source', statusCode: 401 });
-                }
-
-                const eventSecret = resolveEventHmacSecret(this.config);
-                if (!verifyCloudEventSignature(request, eventSecret)) {
-                    this.logger.warn(
-                        `HmacGuard: Invalid or missing CloudEvent HMAC signature for eventType="${request.eventType}" id="${request.id}"`,
-                    );
-                    throw new RpcException({ message: 'Invalid CloudEvent HMAC signature', statusCode: 401 });
-                }
-
-                return true;
-            }
-
-            if (!request?.meta || request?.data === undefined) {
-                this.logger.warn('HmacGuard: Invalid RPC envelope — missing meta or data');
-                throw new RpcException({ message: 'Invalid RPC request', statusCode: 400 });
-            }
-
-            const { service, requestId, pattern } = request.meta;
-            this.logger.debug(
-                `HmacGuard: verifying [${pattern}] from service="${service}" requestId=${requestId}`,
-            );
-
-            const secret = this.getSecret(service);
-
-            if (!secret) {
-                this.logger.warn(`HmacGuard: Unknown service="${service}"`);
-                throw new RpcException({ message: 'Unknown service', statusCode: 401 });
-            }
-
-            const valid = this.hmacService.verifyRequest(request, secret);
-
-            if (!valid) {
-                this.logger.warn(`HmacGuard: Invalid HMAC signature for service="${service}"`);
-                throw new RpcException({ message: 'Invalid HMAC signature', statusCode: 401 });
-            }
-
-            // Kiểm tra replay — có timeout tự động, fail-open nếu Redis cache không phản hồi
-            await this.replayProtection.check(requestId);
-
-            // Guard chạy trước khi @Payload() được resolve, nên có thể ghi đè
-            // arg[0] để handler nhận thẳng request.data thay vì cả envelope
-            // { meta, data } — giữ nguyên shape DTO cho các controller cũ.
-            const args = context.getArgs();
-            args[0] = request.data;
-
-            this.logger.debug(`HmacGuard: ✅ passed [${pattern}] from service="${service}"`);
-            return true;
-        } catch (err: any) {
-            // Nếu đã là RpcException, re-throw thẳng để tránh double-wrap
-            if (err instanceof RpcException) {
-                throw err;
-            }
-            // Bọc lỗi bất ngờ vào RpcException để đảm bảo luôn có response về Gateway
-            this.logger.error('HmacGuard: unexpected error', err?.stack ?? err);
-            throw new RpcException({ message: err?.message ?? 'Guard error', statusCode: 500 });
-        }
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    if (context.getType() !== 'rpc') {
+      return true;
     }
 
-    private getSecret(serviceName: string): string | undefined {
-        const credential = SERVICE_CREDENTIAL_ENVS.find(
-            (item) => this.config.get<string>(item.nameEnv) === serviceName,
-        );
+    try {
+      const request = context.switchToRpc().getData() as any;
 
-        if (!credential) {
-            return undefined;
+      // 1. Durable Domain Event: Dual-read CloudEvents 1.0 lowercase (C2+) AND legacy camelCase
+      const eventType = request?.type || request?.eventType;
+      const specVersion = request?.specversion || request?.specVersion;
+      if (specVersion && eventType) {
+        if (!isAllowedEventSource(eventType, request.source)) {
+          this.logger.warn(
+            `HmacGuard: Untrusted CloudEvent source="${request.source}" for eventType="${eventType}"`,
+          );
+          throw new RpcException({
+            statusCode: 401,
+            errorCode: ServiceHubErrorCode.UNAUTHORIZED_EVENT_SOURCE,
+            message: 'Untrusted event source',
+            failureClass: 'SECURITY',
+          });
         }
 
-        return this.config.get<string>(credential.secretEnv);
+        // Lowercase C2 DurableEventEnvelope
+        if (request?.eventsignature && request?.specversion) {
+          const validV2 =
+            typeof this.hmacService.verifyDurableEventSignature === 'function' &&
+            this.hmacService.verifyDurableEventSignature(request);
+          if (!validV2) {
+            // Fallback check using shared event secret if keyId is absent/legacy
+            const sharedSecret = resolveEventHmacSecret(this.config);
+            if (
+              typeof this.hmacService.verifyDurableEventSignature !== 'function' ||
+              !this.hmacService.verifyDurableEventSignature(request, sharedSecret)
+            ) {
+              throw new RpcException({
+                statusCode: 401,
+                errorCode: ServiceHubErrorCode.INVALID_SIGNATURE,
+                message: 'Invalid CloudEvent HMAC signature',
+                failureClass: 'SECURITY',
+              });
+            }
+          }
+          return true;
+        }
+
+        // Legacy camelCase EventEnvelope fallback during rollout
+        const eventSecret = resolveEventHmacSecret(this.config);
+        if (!verifyCloudEventSignature(request, eventSecret)) {
+          this.logger.warn(
+            `HmacGuard: Invalid or missing CloudEvent HMAC signature for eventType="${eventType}" id="${request.id}"`,
+          );
+          throw new RpcException({
+            statusCode: 401,
+            errorCode: ServiceHubErrorCode.INVALID_SIGNATURE,
+            message: 'Invalid CloudEvent HMAC signature',
+            failureClass: 'SECURITY',
+          });
+        }
+        return true;
+      }
+
+      // 2. Durable Command Envelope (servicehub.commands)
+      if (request?.commandId && request?.commandType && request?.targetService) {
+        const contract = COMMAND_REGISTRY[request.commandType];
+        if (!contract || contract.targetService !== request.targetService) {
+          throw new RpcException({
+            statusCode: 401,
+            errorCode: ServiceHubErrorCode.UNAUTHORIZED_EVENT_SOURCE,
+            message: 'Unknown or mismatched command contract',
+            failureClass: 'SECURITY',
+          });
+        }
+        const validCmd =
+          typeof this.hmacService.verifyDurableCommandSignature === 'function' &&
+          (this.hmacService.verifyDurableCommandSignature(request) ||
+            this.hmacService.verifyDurableCommandSignature(request, resolveEventHmacSecret(this.config)));
+        if (!validCmd) {
+          throw new RpcException({
+            statusCode: 401,
+            errorCode: ServiceHubErrorCode.INVALID_SIGNATURE,
+            message: 'Invalid Durable Command HMAC signature',
+            failureClass: 'SECURITY',
+          });
+        }
+        return true;
+      }
+
+      // 3. Synchronous RPC Request ({ meta, data })
+      if (!request?.meta || request?.data === undefined) {
+        this.logger.warn('HmacGuard: Invalid RPC envelope — missing meta or data');
+        throw new RpcException({
+          statusCode: 400,
+          errorCode: ServiceHubErrorCode.VALIDATION_FAILED,
+          message: 'Invalid RPC request',
+          failureClass: 'PERMANENT',
+        });
+      }
+
+      const { service, requestId, pattern, deadlineEpochMs } = request.meta;
+      const secret = this.getSecret(service);
+
+      if (!secret) {
+        this.logger.warn(`HmacGuard: Unknown service="${service}"`);
+        throw new RpcException({
+          statusCode: 401,
+          errorCode: ServiceHubErrorCode.INVALID_SIGNATURE,
+          message: 'Unknown service',
+          failureClass: 'SECURITY',
+        });
+      }
+
+      const valid = this.hmacService.verifyRequest(request, secret);
+      if (!valid) {
+        this.logger.warn(`HmacGuard: Invalid HMAC signature for service="${service}"`);
+        throw new RpcException({
+          statusCode: 401,
+          errorCode: ServiceHubErrorCode.INVALID_SIGNATURE,
+          message: 'Invalid HMAC signature',
+          failureClass: 'SECURITY',
+        });
+      }
+
+      // 3-point deadline check (Point 2: immediately on RPC arrival before handler)
+      if (typeof deadlineEpochMs === 'number' && Number.isFinite(deadlineEpochMs) && Date.now() > deadlineEpochMs) {
+        throw new RpcException({
+          statusCode: 504,
+          errorCode: ServiceHubErrorCode.DEADLINE_EXCEEDED,
+          message: 'Request deadline exceeded before execution',
+          outcome: 'NOT_EXECUTED',
+          failureClass: 'PERMANENT',
+        });
+      }
+
+      // D-07: Global default FAIL_CLOSED; read-only RPCs opt into FAIL_OPEN via @RpcReplayPolicy('FAIL_OPEN')
+      const replayPolicy: RpcReplayPolicyMode =
+        this.reflector?.getAllAndOverride<RpcReplayPolicyMode>(RPC_REPLAY_POLICY_KEY, [
+          context.getHandler(),
+          context.getClass(),
+        ]) || 'FAIL_CLOSED';
+
+      await this.replayProtection.check(requestId, replayPolicy);
+
+      const args = context.getArgs();
+      args[0] = request.data;
+
+      return true;
+    } catch (err: any) {
+      if (err instanceof RpcException) {
+        throw err;
+      }
+      this.logger.error('HmacGuard: unexpected error', err?.stack ?? err);
+      throw new RpcException({
+        statusCode: 500,
+        errorCode: ServiceHubErrorCode.INTERNAL_ERROR,
+        message: err?.message ?? 'Guard error',
+        failureClass: 'UNKNOWN',
+      });
     }
+  }
+
+  private getSecret(serviceName: string): string | undefined {
+    const normalized = String(serviceName || '').replace(/^urn:servicehub:/i, '');
+    const credential = SERVICE_CREDENTIAL_ENVS.find(
+      (item) =>
+        this.config.get<string>(item.nameEnv) === serviceName ||
+        this.config.get<string>(item.nameEnv) === normalized ||
+        item.canonicalName === normalized,
+    );
+
+    if (!credential) {
+      return undefined;
+    }
+
+    return this.config.get<string>(credential.secretEnv);
+  }
 }

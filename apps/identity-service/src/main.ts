@@ -1,23 +1,23 @@
 import 'dotenv/config';
-import { NestFactory } from '@nestjs/core';
-import { Transport, MicroserviceOptions } from '@nestjs/microservices';
-import { ValidationPipe } from '@nestjs/common';
-import { GlobalExceptionFilter, ResponseInterceptor, getRabbitMqOptions, SERVICE_QUEUES, HmacGuard } from '@app/common';
+import {
+  bootstrapServiceHubMicroservice,
+  SERVICE_COMMAND_QUEUES,
+  SERVICE_EVENT_QUEUES,
+  SERVICE_QUEUES,
+  SERVICE_RPC_QUEUES,
+} from '@app/common';
 import { IdentityServiceModule } from './identity-service.module';
 
 async function bootstrap() {
-  const app = await NestFactory.createMicroservice<MicroserviceOptions>(
-    IdentityServiceModule,
-    getRabbitMqOptions(SERVICE_QUEUES.IDENTITY),
-  );
-
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
-  app.useGlobalFilters(new GlobalExceptionFilter());
-  app.useGlobalInterceptors(new ResponseInterceptor());
-  app.useGlobalGuards(app.get(HmacGuard));
-  app.enableShutdownHooks();
-
-  await app.listen();
-  console.log('✅ Identity Service is running and connected to RabbitMQ (Ready)');
+  await bootstrapServiceHubMicroservice(IdentityServiceModule, {
+    serviceName: 'identity-service',
+    rpcQueue: SERVICE_RPC_QUEUES.IDENTITY,
+    legacyQueue: SERVICE_QUEUES.IDENTITY,
+    durableQueues: [
+      SERVICE_COMMAND_QUEUES.IDENTITY,
+      SERVICE_EVENT_QUEUES.IDENTITY,
+    ],
+  });
+  console.log('✅ Identity Service is running with Split RMQ Servers (Ready)');
 }
 bootstrap();

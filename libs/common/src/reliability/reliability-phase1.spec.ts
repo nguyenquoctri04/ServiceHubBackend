@@ -2,8 +2,24 @@ import { OutboxService, computeCloudEventSignature, verifyCloudEventSignature } 
 import { InboxService } from './inbox.service';
 
 describe('Phase 1 Reliability Enhancements (Subject Dedupe & FAILED Inbox Reclaim)', () => {
+  it('OutboxService throws if no HMAC secret is configured (W0-03 no hardcoded fallback)', () => {
+    const prevOutbox = process.env.OUTBOX_HMAC_SECRET;
+    const prevHmac = process.env.HMAC_SECRET;
+    const prevGw = process.env.API_GATEWAY_SECRET;
+    delete process.env.OUTBOX_HMAC_SECRET;
+    delete process.env.HMAC_SECRET;
+    delete process.env.API_GATEWAY_SECRET;
+    try {
+      expect(() => new OutboxService({ get: () => undefined } as any)).toThrow(/OUTBOX_HMAC_SECRET/);
+    } finally {
+      if (prevOutbox !== undefined) process.env.OUTBOX_HMAC_SECRET = prevOutbox;
+      if (prevHmac !== undefined) process.env.HMAC_SECRET = prevHmac;
+      if (prevGw !== undefined) process.env.API_GATEWAY_SECRET = prevGw;
+    }
+  });
+
   it('OutboxService.publishLocal uses payload.executionId as subject fallback for recurring triggers', async () => {
-    const outbox = new OutboxService({ get: () => undefined } as any);
+    const outbox = new OutboxService({ get: () => 'unit-test-secret' } as any);
     const mockTx: any = {
       outboxMessage: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -24,7 +40,8 @@ describe('Phase 1 Reliability Enhancements (Subject Dedupe & FAILED Inbox Reclai
     expect(mockTx.outboxMessage.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          eventType: 'billing.payment_remind.v1',
+          messageKind: 'EVENT',
+          messageType: 'billing.payment_remind.v1',
           aggregateId: 'c-1',
           aggregateRevision: 2,
           subject: 'exec-month-11',

@@ -8,6 +8,7 @@ describe('IdentityComplianceService (Human Gate & PII Purge Safety)', () => {
   let mockPrisma: any;
   let mockInbox: any;
   let mockContractClient: any;
+  let mockSecureRpc: any;
 
   const makeEnvelope = (id: string, eventType: string, payload: any) => ({
     id,
@@ -49,8 +50,14 @@ describe('IdentityComplianceService (Human Gate & PII Purge Safety)', () => {
     mockContractClient = {
       send: jest.fn(),
     };
+    mockSecureRpc = {
+      send: jest.fn((_client, pattern, data) => {
+        const obs = mockContractClient.send(pattern, data);
+        return require('rxjs').firstValueFrom(obs);
+      }),
+    };
 
-    service = new IdentityComplianceService(mockPrisma, mockInbox, mockContractClient);
+    service = new IdentityComplianceService(mockPrisma, mockInbox, mockContractClient, mockSecureRpc);
   });
 
   describe('Human Gate Invariant on PROVIDER_LOCKED', () => {
@@ -152,6 +159,12 @@ describe('IdentityComplianceService (Human Gate & PII Purge Safety)', () => {
         }),
       );
 
+      expect(mockSecureRpc.send).toHaveBeenCalledWith(
+        mockContractClient,
+        { cmd: 'triggers.compliance.checkPiiSafety' },
+        { contractId: 'c-1', customerId: 'cust-1' },
+        5000,
+      );
       expect(res).toEqual({ purged: true, identityId: 'cust-1', redactedVerifications: 2 });
       expect(mockPrisma.identityDocument.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({

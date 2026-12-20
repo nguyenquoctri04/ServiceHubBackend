@@ -507,4 +507,38 @@ describe('InvoicesService', () => {
       });
     });
   });
+
+  describe('W0-01: handleContractCancelledEvent soft-cancels invoices instead of hard-delete', () => {
+    it('marks UNPAID/OVERDUE invoices as CANCELLED and preserves Payment/InvoiceItem rows', async () => {
+      const tx = {
+        invoice: {
+          findMany: jest.fn().mockResolvedValueOnce([{ id: 'inv-unpaid-1' }]).mockResolvedValueOnce([]),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          deleteMany: jest.fn(),
+        },
+        payment: { deleteMany: jest.fn() },
+        invoiceItem: { deleteMany: jest.fn() },
+      };
+      const prisma = { $transaction: jest.fn((cb: any) => cb(tx)) };
+      const { service } = makeService(prisma);
+
+      await service.handleContractCancelledEvent({
+        id: 'evt-cancel-1',
+        eventType: 'contract.cancelled.v1',
+        source: 'contract-service',
+        orderingKey: 'ctr-1',
+        payload: { contractId: 'ctr-1' },
+      } as any);
+
+      expect(tx.payment.deleteMany).not.toHaveBeenCalled();
+      expect(tx.invoiceItem.deleteMany).not.toHaveBeenCalled();
+      expect(tx.invoice.deleteMany).not.toHaveBeenCalled();
+      expect(tx.invoice.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: { in: ['inv-unpaid-1'] }, status: { in: ['UNPAID', 'OVERDUE'] } },
+          data: expect.objectContaining({ status: 'CANCELLED', revision: { increment: 1 } }),
+        }),
+      );
+    });
+  });
 });

@@ -1,60 +1,41 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createHash, createHmac, timingSafeEqual } from 'crypto';
-import { PublishOutboxOptions, OutboxMessageRow } from './reliability.types';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'crypto';
+import {
+  canonicalJson,
+  deriveOrderingKey,
+  EnqueueCommandInput,
+  EnqueueEventInput,
+  IOutboxService,
+  PrismaTxLike,
+} from '../contracts/envelope.types';
+import { resolveCommandContract } from '../contracts/registries/command.registry';
+import { getActiveTraceContext } from '../observability/otel-context.util';
+import { ServiceIdentity } from '../security/hmac.type';
+import { SERVICE_IDENTITY } from '../security/secure-rpc.service';
+import { OutboxMessageRow, PublishOutboxOptions } from './reliability.types';
 
-/**
- * Chuẩn hóa JSON đệ quy sắp xếp key theo alphabet (Canonical JSON).
- * Ngăn chặn lỗi lệch mã hash do PostgreSQL JSONB tự động hoán đổi thứ tự các thuộc tính.
- */
 export function canonicalizeJson(obj: any): string {
-  // JSON.stringify bỏ qua thuộc tính undefined trong object và chuyển
-  // undefined trong array thành null. Chuẩn hóa giống vậy để chữ ký khớp
-  // với JSONB sau khi lưu và đọc lại từ PostgreSQL.
-  if (obj === undefined) {
-    return 'null';
-  }
-  // JSON.stringify chuyển Date thành chuỗi ISO thông qua toJSON(). Nếu coi
-  // Date như object thường, Object.keys(Date) rỗng và chữ ký trước/sau JSONB
-  // sẽ khác nhau ({} so với chuỗi ISO).
-  if (obj instanceof Date) {
-    return JSON.stringify(obj.toJSON());
-  }
-  if (obj === null || typeof obj !== 'object') {
-    return JSON.stringify(obj);
-  }
-  // Giữ cùng hành vi với JSON.stringify cho các kiểu dữ liệu có toJSON(),
-  // ví dụ Decimal/Buffer khi chúng xuất hiện trong payload.
-  if (typeof obj.toJSON === 'function') {
-    const jsonValue = obj.toJSON();
-    if (jsonValue !== obj) {
-      return canonicalizeJson(jsonValue);
-    }
-  }
-  if (Array.isArray(obj)) {
-    return '[' + obj.map(canonicalizeJson).join(',') + ']';
-  }
-  const keys = Object.keys(obj)
-    .filter((key) => obj[key] !== undefined)
-    .sort();
-  return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalizeJson(obj[k])).join(',') + '}';
+  return canonicalJson(obj);
 }
 
-/**
- * Lấy khóa HMAC dùng chung cho Outbox & CloudEvents verification.
- */
 export function resolveEventHmacSecret(configService?: ConfigService): string {
-  return (
+  const secret =
     configService?.get<string>('OUTBOX_HMAC_SECRET') ||
     configService?.get<string>('HMAC_SECRET') ||
     configService?.get<string>('API_GATEWAY_SECRET') ||
-    'servicehub-outbox-internal-key-change-in-prod'
-  );
+    process.env.OUTBOX_HMAC_SECRET ||
+    process.env.HMAC_SECRET ||
+    process.env.API_GATEWAY_SECRET;
+
+  if (!secret || secret.trim().length === 0) {
+    throw new Error(
+      'OUTBOX_HMAC_SECRET (or HMAC_SECRET) must be configured; hardcoded fallback secrets are prohibited.',
+    );
+  }
+  return secret;
 }
 
-/**
- * Tạo chữ ký HMAC-SHA256 cho EventEnvelope truyền qua RabbitMQ (chống CloudEvents spoofing).
- */
 export function computeCloudEventSignature(
   envelope: {
     id?: string;
@@ -69,7 +50,10 @@ export function computeCloudEventSignature(
   },
   secret: string,
 ): string {
-  const payloadJson = typeof envelope.payload === 'string' ? envelope.payload : canonicalizeJson(envelope.payload ?? {});
+  const payloadJson =
+    typeof envelope.payload === 'string'
+      ? envelope.payload
+      : canonicalizeJson(envelope.payload ?? {});
   const payloadHash = createHash('sha256').update(payloadJson).digest('hex');
   const ts = envelope.occurredAt || envelope.timestamp || '';
   const raw = [
@@ -85,10 +69,7 @@ export function computeCloudEventSignature(
   return createHmac('sha256', secret).update(raw).digest('hex');
 }
 
-export function verifyCloudEventSignature(
-  envelope: any,
-  secret: string,
-): boolean {
+export function verifyCloudEventSignature(envelope: any, secret: string): boolean {
   if (!envelope?.eventSignature || typeof envelope.eventSignature !== 'string') {
     return false;
   }
@@ -100,12 +81,23 @@ export function verifyCloudEventSignature(
   }
 }
 
+export function formatCanonicalServiceSource(identityName?: string): string {
+  const raw = (identityName || '').trim();
+  if (!raw) {
+    throw new Error('SERVICE_IDENTITY is required for OutboxService (cannot default to servicehub.internal).');
+  }
+  return raw.startsWith('urn:servicehub:') ? raw : `urn:servicehub:${raw}`;
+}
+
 @Injectable()
-export class OutboxService {
+export class OutboxService implements IOutboxService {
   private readonly logger = new Logger(OutboxService.name);
   private readonly hmacSecret: string;
 
-  constructor(private readonly configService: ConfigService) {
+  constructor(
+    private readonly configService: ConfigService,
+    @Optional() @Inject(SERVICE_IDENTITY) private readonly identity?: ServiceIdentity,
+  ) {
     this.hmacSecret = resolveEventHmacSecret(this.configService);
   }
 
@@ -113,32 +105,47 @@ export class OutboxService {
     return this.hmacSecret;
   }
 
-  /**
-   * Tính toán chữ ký HMAC cho bản ghi Outbox nhằm chống can thiệp trực tiếp từ SQL Console.
-   */
-  computeSignature(
-    eventType: string,
-    aggregateId: string,
-    aggregateRevision: number,
-    payloadHash: string,
-    occurredAt: Date | string,
-  ): string {
-    const occurredAtIso = typeof occurredAt === 'string' ? new Date(occurredAt).toISOString() : occurredAt.toISOString();
-    const raw = `${eventType}:${aggregateId}:${aggregateRevision}:${payloadHash}:${occurredAtIso}`;
-    return createHmac('sha256', this.hmacSecret).update(raw).digest('hex');
+  getServiceSource(): string {
+    if (this.identity?.name) {
+      return formatCanonicalServiceSource(this.identity.name);
+    }
+    const envSource =
+      this.configService?.get<string>('SERVICE_NAME') ||
+      process.env.SERVICE_NAME;
+    if (envSource) {
+      return formatCanonicalServiceSource(envSource);
+    }
+    throw new Error('SERVICE_IDENTITY must be injected into OutboxService.');
   }
 
   /**
-   * Xác thực tính toàn vẹn của một dòng Outbox.
+   * Computes row integrity HMAC to guard against out-of-band DB tampering.
    */
+  computeSignature(
+    messageType: string,
+    aggregateId: string,
+    aggregateRevision: number | null | undefined,
+    payloadHash: string,
+    occurredAt: Date | string,
+  ): string {
+    const occurredAtIso =
+      typeof occurredAt === 'string'
+        ? new Date(occurredAt).toISOString()
+        : occurredAt.toISOString();
+    const raw = `${messageType}:${aggregateId}:${aggregateRevision ?? 0}:${payloadHash}:${occurredAtIso}`;
+    return createHmac('sha256', this.hmacSecret).update(raw).digest('hex');
+  }
+
   verifySignature(row: OutboxMessageRow): boolean {
     if (!row.rowSignature) return false;
-    const payloadJson = typeof row.payload === 'string' ? row.payload : canonicalizeJson(row.payload);
+    const messageType = row.messageType || row.eventType || '';
+    const payloadJson =
+      typeof row.payload === 'string' ? row.payload : canonicalizeJson(row.payload);
     const payloadHash = createHash('sha256').update(payloadJson).digest('hex');
     const expected = this.computeSignature(
-      row.eventType,
+      messageType,
       row.aggregateId,
-      row.aggregateRevision,
+      row.aggregateRevision ?? 0,
       payloadHash,
       new Date(row.occurredAt),
     );
@@ -149,8 +156,227 @@ export class OutboxService {
     }
   }
 
+  private async allocateStreamSequence(
+    tx: PrismaTxLike,
+    aggregateType: string,
+    aggregateId: string,
+    streamName?: string | null,
+  ): Promise<bigint | null> {
+    if (!streamName) {
+      return null;
+    }
+    if (typeof tx.$queryRaw === 'function') {
+      const rows = await tx.$queryRaw<Array<{ last_sequence: bigint | string | number }>>`
+        INSERT INTO aggregate_stream_sequence (aggregate_type, aggregate_id, stream_name, last_sequence, updated_at)
+        VALUES (${aggregateType}, ${aggregateId}::uuid, ${streamName}, 1, NOW())
+        ON CONFLICT (aggregate_type, aggregate_id, stream_name)
+        DO UPDATE SET
+          last_sequence = aggregate_stream_sequence.last_sequence + 1,
+          updated_at = NOW()
+        RETURNING last_sequence;
+      `;
+      const seqVal = rows?.[0]?.last_sequence;
+      if (seqVal !== undefined && seqVal !== null) {
+        return BigInt(seqVal);
+      }
+    }
+    if (tx.aggregateStreamSequence?.upsert) {
+      const upserted = await tx.aggregateStreamSequence.upsert({
+        where: {
+          aggregateType_aggregateId_streamName: {
+            aggregateType,
+            aggregateId,
+            streamName,
+          },
+        },
+        create: {
+          aggregateType,
+          aggregateId,
+          streamName,
+          lastSequence: 1n,
+        },
+        update: {
+          lastSequence: { increment: 1n },
+        },
+      });
+      return BigInt(upserted.lastSequence);
+    }
+    throw new Error('Cannot allocate streamSequence: transaction does not support $queryRaw or aggregateStreamSequence.');
+  }
+
   /**
-   * Ghi sự kiện vào bảng outbox_message trong cùng Local Transaction của Prisma.
+   * Canonical C2 API: Enqueue a Durable Domain Event inside local TX.
+   */
+  async enqueueEvent<T>(
+    tx: PrismaTxLike,
+    params: EnqueueEventInput<T>,
+  ): Promise<{ id: string; streamSequence: bigint | null }> {
+    const now = new Date();
+    const id = randomUUID();
+    const source = this.getServiceSource();
+    const orderingKey = deriveOrderingKey(params.aggregateType, params.aggregateId);
+    const streamName = params.streamName || null;
+    const streamSequence = await this.allocateStreamSequence(
+      tx,
+      params.aggregateType,
+      params.aggregateId,
+      streamName,
+    );
+    const traceCtx = getActiveTraceContext();
+    const payloadJson = canonicalizeJson(params.payload ?? {});
+    const payloadHash = createHash('sha256').update(payloadJson).digest('hex');
+    const rowSignature = this.computeSignature(
+      params.eventType,
+      params.aggregateId,
+      params.aggregateRevision,
+      payloadHash,
+      now,
+    );
+
+    const created = await tx.outboxMessage.create({
+      data: {
+        id,
+        messageKind: 'EVENT',
+        messageType: params.eventType,
+        targetService: null,
+        source,
+        subject: params.subject ?? null,
+        orderingKey,
+        aggregateType: params.aggregateType,
+        aggregateId: params.aggregateId,
+        aggregateRevision: params.aggregateRevision,
+        streamName,
+        streamSequence,
+        idempotencyKey: params.idempotencyKey ?? null,
+        payload: params.payload as any,
+        rowSignature,
+        correlationId: params.correlationId,
+        causationId: params.causationId ?? null,
+        traceparent: traceCtx.traceparent,
+        sagaId: params.sagaId ?? null,
+        providerId: params.providerId ?? null,
+        status: 'PENDING',
+        claimGeneration: 0n,
+        publishAttemptCount: 0,
+        nextAttemptAt: now,
+        occurredAt: now,
+      },
+    });
+
+    return {
+      id: created.id || id,
+      streamSequence,
+    };
+  }
+
+  /**
+   * Canonical C2 API: Enqueue a Durable Integration Command inside local TX.
+   * Validates contract profile (STANDARD vs SAGA_REPLY), strictOrder, and D-13 idempotencyKey length.
+   */
+  async enqueueCommand<T>(
+    tx: PrismaTxLike,
+    params: EnqueueCommandInput<T>,
+  ): Promise<{ id: string; streamSequence: bigint | null }> {
+    const contract = resolveCommandContract(params.commandType);
+    if (contract.targetService !== params.targetService) {
+      throw new Error(
+        `COMMAND_TARGET_MISMATCH: "${params.commandType}" belongs to "${contract.targetService}", got "${params.targetService}".`,
+      );
+    }
+    if (!params.idempotencyKey || params.idempotencyKey.length > 128) {
+      throw new Error(
+        `INVALID_COMMAND_IDEMPOTENCY_KEY: non-null key <= 128 chars required for "${params.commandType}".`,
+      );
+    }
+    if (contract.strictOrder && !params.streamName) {
+      throw new Error(
+        `STRICT_ORDER_STREAM_REQUIRED: command "${params.commandType}" requires non-null streamName.`,
+      );
+    }
+    if (contract.requiresExpiresAt && !params.expiresAt) {
+      throw new Error(
+        `COMMAND_EXPIRES_AT_REQUIRED: command "${params.commandType}" requires expiresAt.`,
+      );
+    }
+    if (contract.profile === 'SAGA_REPLY') {
+      if (!params.sagaId || !params.causationId || !params.replyCorrelationId || !params.expiresAt) {
+        throw new Error(
+          `SAGA_REPLY_FIELDS_MISSING: "${params.commandType}" requires sagaId, causationId, replyCorrelationId, and expiresAt.`,
+        );
+      }
+    }
+
+    const payloadObj = (params.payload || {}) as Record<string, unknown>;
+    for (const requiredField of contract.requiredFields) {
+      if (payloadObj[requiredField] === undefined || payloadObj[requiredField] === null) {
+        throw new Error(
+          `COMMAND_PAYLOAD_FIELD_MISSING: "${params.commandType}" requires payload.${requiredField}.`,
+        );
+      }
+    }
+
+    const now = new Date();
+    const source = this.getServiceSource();
+    const orderingKey = deriveOrderingKey(params.aggregateType, params.aggregateId);
+    const streamName = params.streamName || null;
+    const streamSequence = await this.allocateStreamSequence(
+      tx,
+      params.aggregateType,
+      params.aggregateId,
+      streamName,
+    );
+    const traceCtx = getActiveTraceContext();
+    const payloadJson = canonicalizeJson(params.payload ?? {});
+    const payloadHash = createHash('sha256').update(payloadJson).digest('hex');
+    const rowSignature = this.computeSignature(
+      params.commandType,
+      params.aggregateId,
+      params.aggregateRevision ?? null,
+      payloadHash,
+      now,
+    );
+
+    const created = await tx.outboxMessage.create({
+      data: {
+        id: params.commandId,
+        messageKind: 'COMMAND',
+        messageType: params.commandType,
+        targetService: params.targetService,
+        source,
+        subject: params.subject ?? null,
+        orderingKey,
+        aggregateType: params.aggregateType,
+        aggregateId: params.aggregateId,
+        aggregateRevision: params.aggregateRevision ?? null,
+        streamName,
+        streamSequence,
+        idempotencyKey: params.idempotencyKey,
+        payload: params.payload as any,
+        rowSignature,
+        correlationId: params.correlationId,
+        causationId: params.causationId ?? null,
+        traceparent: traceCtx.traceparent,
+        sagaId: params.sagaId ?? null,
+        requestJobId: params.requestJobId ?? null,
+        replyCorrelationId: params.replyCorrelationId ?? null,
+        expiresAt: params.expiresAt ?? null,
+        status: 'PENDING',
+        claimGeneration: 0n,
+        publishAttemptCount: 0,
+        nextAttemptAt: now,
+        occurredAt: now,
+      },
+    });
+
+    return {
+      id: created.id || params.commandId,
+      streamSequence,
+    };
+  }
+
+  /**
+   * Transitional helper for existing callers during C2 -> Wave 3 rollout.
+   * Uses canonical C2 columns (`messageKind`, `messageType`, etc.) and SERVICE_IDENTITY when injected.
    */
   async publishLocal(
     tx: any,
@@ -158,17 +384,15 @@ export class OutboxService {
   ): Promise<OutboxMessageRow> {
     const now = new Date();
     const revision = options.aggregateRevision ?? 1;
-
     const subject =
       options.subject ||
       (typeof options.payload?.executionId === 'string' && options.payload.executionId) ||
       options.aggregateId;
 
-    // Idempotent: khóa theo eventType + aggregateId + aggregateRevision + subject
-    // (nhắc nhở/trigger lặp lại tự tách theo subject=executionId mà không đụng bản ghi revision cũ).
     const existing = await tx.outboxMessage.findFirst({
       where: {
-        eventType: options.eventType,
+        messageKind: 'EVENT',
+        messageType: options.eventType,
         aggregateId: options.aggregateId,
         aggregateRevision: revision,
         ...(options.subject || options.payload?.executionId ? { subject } : {}),
@@ -178,7 +402,22 @@ export class OutboxService {
       return existing;
     }
 
-    const payloadJson = typeof options.payload === 'string' ? options.payload : canonicalizeJson(options.payload);
+    const resolvedSource = this.identity?.name
+      ? formatCanonicalServiceSource(this.identity.name)
+      : options.source || 'urn:servicehub:unknown-service';
+
+    const streamName = options.streamName || null;
+    const streamSequence = await this.allocateStreamSequence(
+      tx,
+      options.aggregateType,
+      options.aggregateId,
+      streamName,
+    );
+    const traceCtx = getActiveTraceContext();
+    const payloadJson =
+      typeof options.payload === 'string'
+        ? options.payload
+        : canonicalizeJson(options.payload);
     const payloadHash = createHash('sha256').update(payloadJson).digest('hex');
     const rowSignature = this.computeSignature(
       options.eventType,
@@ -189,21 +428,28 @@ export class OutboxService {
     );
 
     const data = {
-      specVersion: '1.0',
-      eventType: options.eventType,
-      source: options.source || 'servicehub.internal',
+      id: randomUUID(),
+      messageKind: 'EVENT',
+      messageType: options.eventType,
+      source: resolvedSource,
       subject,
       orderingKey: options.orderingKey ? String(options.orderingKey) : options.aggregateId,
       aggregateType: options.aggregateType,
       aggregateId: options.aggregateId,
       aggregateRevision: revision,
+      streamName,
+      streamSequence,
+      idempotencyKey: options.idempotencyKey ?? null,
       payload: options.payload,
       rowSignature,
       status: 'PENDING',
-      attemptCount: 0,
-      maxAttempts: 5,
+      publishAttemptCount: 0,
       nextAttemptAt: now,
-      correlationId: options.correlationId || null,
+      correlationId: options.correlationId || randomUUID(),
+      causationId: options.causationId ?? null,
+      traceparent: traceCtx.traceparent,
+      sagaId: options.sagaId ?? null,
+      providerId: options.providerId ?? null,
       occurredAt: now,
     };
 

@@ -2,14 +2,16 @@ import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
-import { GlobalExceptionFilter, ResponseInterceptor } from '@app/common';
+import { HttpExceptionFilter, ResponseInterceptor, HTTP_HEADERS } from '@app/common';
 import { TraceIdInterceptor } from '@app/common/observability/trace-id.interceptor';
+import { initServiceHubOtelSdk, shutdownServiceHubOtelSdk } from '@app/common/observability/otel-context.util';
 import * as express from 'express';
 // import { createProxyMiddleware } from 'http-proxy-middleware';
 import { NotificationWsProxy } from './proxy/notification-ws.proxy';
 import cookieParser from 'cookie-parser';
 
 async function bootstrap() {
+  await initServiceHubOtelSdk('api-gateway');
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   const wsProxy = new NotificationWsProxy();
 
@@ -19,6 +21,21 @@ async function bootstrap() {
   app.enableCors({
     origin: process.env.FRONTEND_URL || 'http://localhost:5173',
     credentials: true,
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      HTTP_HEADERS.IDEMPOTENCY_KEY,
+      HTTP_HEADERS.LEGACY_IDEMPOTENCY_KEY,
+      HTTP_HEADERS.TRACEPARENT,
+      HTTP_HEADERS.TRACESTATE,
+      'x-trace-id',
+    ],
+    exposedHeaders: [
+      HTTP_HEADERS.TRACE_ID_RESPONSE,
+      HTTP_HEADERS.DEGRADED_RESPONSE,
+      HTTP_HEADERS.RETRY_AFTER,
+      HTTP_HEADERS.LOCATION,
+    ],
   });
 
   // Forward Socket.IO polling before express.json/urlencoded consume the request stream
@@ -44,9 +61,11 @@ async function bootstrap() {
   );
 
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
-  app.useGlobalFilters(new GlobalExceptionFilter());
+  app.useGlobalFilters(new HttpExceptionFilter());
   app.useGlobalInterceptors(new ResponseInterceptor(), new TraceIdInterceptor());
   app.enableShutdownHooks();
+  process.once('SIGTERM', () => void shutdownServiceHubOtelSdk());
+  process.once('SIGINT', () => void shutdownServiceHubOtelSdk());
 
   const httpServer = app.getHttpServer();
   httpServer.on('upgrade', wsProxy.handleUpgrade);

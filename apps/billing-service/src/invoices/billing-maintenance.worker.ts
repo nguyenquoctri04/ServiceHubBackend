@@ -448,7 +448,7 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
       const invoiceIds = recentInvoices.map((inv: any) => inv.id);
       const alreadyEmitted = await this.prisma.outboxMessage.findMany({
         where: {
-          eventType: BillingEventPatterns.INVOICE_ISSUED,
+          messageType: BillingEventPatterns.INVOICE_ISSUED,
           aggregateId: { in: invoiceIds },
         },
         select: { aggregateId: true },

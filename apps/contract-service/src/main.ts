@@ -1,23 +1,23 @@
 import 'dotenv/config';
-import { NestFactory } from '@nestjs/core';
-import { Transport, MicroserviceOptions } from '@nestjs/microservices';
-import { ValidationPipe } from '@nestjs/common';
-import { GlobalExceptionFilter, ResponseInterceptor, getRabbitMqOptions, SERVICE_QUEUES, HmacGuard } from '@app/common';
+import {
+  bootstrapServiceHubMicroservice,
+  SERVICE_COMMAND_QUEUES,
+  SERVICE_EVENT_QUEUES,
+  SERVICE_QUEUES,
+  SERVICE_RPC_QUEUES,
+} from '@app/common';
 import { ContractServiceModule } from './contract-service.module';
 
 async function bootstrap() {
-  const app = await NestFactory.createMicroservice<MicroserviceOptions>(
-    ContractServiceModule,
-    getRabbitMqOptions(SERVICE_QUEUES.CONTRACT),
-  );
-
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
-  app.useGlobalFilters(new GlobalExceptionFilter());
-  app.useGlobalInterceptors(new ResponseInterceptor());
-  app.useGlobalGuards(app.get(HmacGuard));
-  app.enableShutdownHooks();
-
-  await app.listen();
-  console.log('✅ Contract Service is running and connected to RabbitMQ (Ready)');
+  await bootstrapServiceHubMicroservice(ContractServiceModule, {
+    serviceName: 'contract-service',
+    rpcQueue: SERVICE_RPC_QUEUES.CONTRACT,
+    legacyQueue: SERVICE_QUEUES.CONTRACT,
+    durableQueues: [
+      SERVICE_COMMAND_QUEUES.CONTRACT,
+      SERVICE_EVENT_QUEUES.CONTRACT,
+    ],
+  });
+  console.log('✅ Contract Service is running with Split RMQ Servers (Ready)');
 }
 bootstrap();

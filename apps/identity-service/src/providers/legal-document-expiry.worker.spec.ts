@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { ConfigService } from '@nestjs/config';
 import { LegalDocumentExpiryWorker } from './legal-document-expiry.worker';
 import { PrismaService } from '../prisma/prisma.service';
 import { ComplianceEventPatterns } from '@app/common';
@@ -24,6 +25,7 @@ describe('LegalDocumentExpiryWorker', () => {
         LegalDocumentExpiryWorker,
         { provide: PrismaService, useValue: mockPrisma },
         { provide: 'CONTRACT_SERVICE', useValue: mockContractClient },
+        { provide: ConfigService, useValue: { get: () => 'unit-test-hmac-secret' } },
       ],
     }).compile();
 

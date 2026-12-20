@@ -1,23 +1,23 @@
 import 'dotenv/config';
-import { NestFactory } from '@nestjs/core';
-import { Transport, MicroserviceOptions } from '@nestjs/microservices';
-import { ValidationPipe } from '@nestjs/common';
-import { GlobalExceptionFilter, ResponseInterceptor, getRabbitMqOptions, SERVICE_QUEUES, HmacGuard } from '@app/common';
+import {
+  bootstrapServiceHubMicroservice,
+  SERVICE_COMMAND_QUEUES,
+  SERVICE_EVENT_QUEUES,
+  SERVICE_QUEUES,
+  SERVICE_RPC_QUEUES,
+} from '@app/common';
 import { CatalogServiceModule } from './catalog-service.module';
 
 async function bootstrap() {
-  const app = await NestFactory.createMicroservice<MicroserviceOptions>(
-    CatalogServiceModule,
-    getRabbitMqOptions(SERVICE_QUEUES.CATALOG),
-  );
-
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
-  app.useGlobalFilters(new GlobalExceptionFilter());
-  app.useGlobalInterceptors(new ResponseInterceptor());
-  app.useGlobalGuards(app.get(HmacGuard));
-  app.enableShutdownHooks();
-
-  await app.listen();
-  console.log('✅ Catalog Service is running and connected to RabbitMQ (Ready)');
+  await bootstrapServiceHubMicroservice(CatalogServiceModule, {
+    serviceName: 'catalog-service',
+    rpcQueue: SERVICE_RPC_QUEUES.CATALOG,
+    legacyQueue: SERVICE_QUEUES.CATALOG,
+    durableQueues: [
+      SERVICE_COMMAND_QUEUES.CATALOG,
+      SERVICE_EVENT_QUEUES.CATALOG,
+    ],
+  });
+  console.log('✅ Catalog Service is running with Split RMQ Servers (Ready)');
 }
 bootstrap();

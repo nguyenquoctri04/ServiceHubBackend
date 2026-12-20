@@ -1,6 +1,6 @@
 services:
   rabbitmq:
-    image: rabbitmq:3.13-management-alpine
+    image: rabbitmq:4.4.2-management
     container_name: servicehub-rabbitmq
     restart: unless-stopped
     mem_limit: 512m

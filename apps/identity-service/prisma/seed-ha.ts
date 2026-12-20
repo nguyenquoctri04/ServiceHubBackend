@@ -2148,10 +2148,13 @@ async function main() {
     await prisma.inboxMessage.create({
         data: {
             consumerName: "identity-pii-purge-consumer",
-            eventId: "90000000-0000-4000-8000-000000000101",
-            eventType: "compliance.pii_purged.v1",
-            producer: "contract-service",
-            orderingKey: "70000000-0000-4000-8000-000000000179",
+            source: "urn:servicehub:contract-service",
+            messageId: "90000000-0000-4000-8000-000000000101",
+            messageKind: "EVENT",
+            messageType: "compliance.pii_purged.v1",
+            aggregateType: "Contract",
+            aggregateId: "70000000-0000-4000-8000-000000000179",
+            payloadHash: "0000000000000000000000000000000000000000000000000000000000000101",
             status: "PROCESSED",
             receivedAt: new Date(now.getTime() - 3600000),
             processedAt: now,

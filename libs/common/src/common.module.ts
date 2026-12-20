@@ -9,6 +9,8 @@ import { HmacGuard } from "./guards/hmac.guard";
 import { RabbitMqTopologyService } from "./rabbitmq/rabbitmq-topology.service";
 import { RabbitMqEventBusService } from "./rabbitmq/rabbitmq-event-bus.service";
 import { GeminiSharedClientService } from "./ai/gemini-shared-client.service";
+import { RmqConsumerReliabilityModule } from "./reliability/rmq-consumer-reliability.module";
+import { ResilienceModule } from "./resilience/resilience.module";
 
 import {
     SecureRpcService,
@@ -28,7 +30,7 @@ export class CommonModule {
 
             global: true,
 
-            imports: [ConfigModule],
+            imports: [ConfigModule, RmqConsumerReliabilityModule, ResilienceModule],
 
             providers: [
                 HmacService,

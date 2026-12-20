@@ -4,6 +4,7 @@ import {
   Get,
   Inject,
   Param,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -17,6 +18,8 @@ import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
 import { IdempotencyGuard } from '@app/common/guards/idempotency.guard';
 import { InvoiceQueryDto } from '@app/common/dto/billing/invoice-query.dto';
 import { PayInvoiceDto } from '@app/common/dto/billing/pay-invoice.dto';
+import { CreateMeterDto } from '@app/common/dto/billing/create-meter.dto';
+import { UpdateMeterDto } from '@app/common/dto/billing/update-meter.dto';
 import { CreateMeterReadingDto } from '@app/common/dto/billing/create-meter-reading.dto';
 import { OcrMeterDto } from '@app/common/dto/billing/ocr-meter.dto';
 import { OcrConfirmDto } from '@app/common/dto/billing/ocr-confirm.dto';
@@ -114,6 +117,51 @@ export class ProviderBillingController {
   async getMeters(@CurrentUser() user: CurrentUserPayload, @Query() query: MeterQueryDto) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
     return this.proxy.send(this.billingClient, { cmd: ProviderBillingPatterns.METERS_FIND }, { providerId, ...query });
+  }
+
+  @Post('meters')
+  async createMeter(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() dto: CreateMeterDto,
+  ) {
+    const providerId = await this.providerCache.resolveActiveProvider(user);
+    const result = await this.proxy.send<any>(
+      this.billingClient,
+      { cmd: ProviderBillingPatterns.METERS_CREATE },
+      { providerId, createdBy: user.id, dto },
+    );
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: 'billing-service',
+      action: 'CREATE',
+      entityType: 'Meter',
+      entityId: result?.id || dto.roomId,
+      description: `Thêm đồng hồ ${result?.name || dto.serviceId} cho phòng ${dto.roomId}`,
+    });
+    return result;
+  }
+
+  @Patch('meters/:id')
+  async updateMeter(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('id', new ParseUUIDPipe({ errorHttpStatusCode: HttpStatus.BAD_REQUEST })) meterId: string,
+    @Body() dto: UpdateMeterDto,
+  ) {
+    const providerId = await this.providerCache.resolveActiveProvider(user);
+    const result = await this.proxy.send<any>(
+      this.billingClient,
+      { cmd: ProviderBillingPatterns.METERS_UPDATE },
+      { providerId, meterId, dto },
+    );
+    this.auditEmitter.emit({
+      userId: user.id,
+      serviceName: 'billing-service',
+      action: 'UPDATE',
+      entityType: 'Meter',
+      entityId: meterId,
+      description: `Cập nhật đồng hồ ${result?.name || meterId}`,
+    });
+    return result;
   }
 
   @Get('meters/grouped')

@@ -4,6 +4,8 @@ import { ClientProxy, RpcException } from '@nestjs/microservices';
 import { OcrService } from '../ocr/ocr.service';
 import { Prisma, Meter } from '@prisma/client-billing';
 import { CatalogPatterns, MeteringEventPatterns, OutboxService, ProviderContractPatterns, SecureRpcService } from '@app/common';
+import { CreateMeterDto } from '@app/common/dto/billing/create-meter.dto';
+import { UpdateMeterDto } from '@app/common/dto/billing/update-meter.dto';
 import { ExcelRowDto } from './dto/meter.dto';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 
@@ -24,17 +26,188 @@ export class MetersService {
     @Optional() private readonly outboxService?: OutboxService,
   ) {}
 
-  async findMeters(payload: { providerId: string; page?: string; limit?: string }) {
+  async findMeters(payload: { providerId: string; page?: string; limit?: string; roomId?: string; status?: 'ACTIVE' | 'INACTIVE' }) {
     const { providerId } = payload;
     const page = payload.page ? Number(payload.page) : 1;
     const limit = payload.limit ? Number(payload.limit) : 10;
     const skip = (page - 1) * limit;
 
+    const where: Prisma.MeterWhereInput = {
+      providerId,
+      ...(payload.roomId ? { roomId: payload.roomId } : {}),
+      ...(payload.status ? { status: payload.status } : {}),
+    };
+
     const [total, data] = await Promise.all([
-      this.prisma.meter.count({ where: { providerId } }),
-      this.prisma.meter.findMany({ where: { providerId }, skip, take: limit })
+      this.prisma.meter.count({ where }),
+      this.prisma.meter.findMany({ where, orderBy: { createdAt: 'desc' }, skip, take: limit })
     ]);
     return { data, total, page, limit };
+  }
+
+  private async assertRoomOwnedByProvider(providerId: string, roomId: string) {
+    let rooms: any[] = [];
+    try {
+      rooms = await this.secureRpc.send<any[]>(
+        this.catalogClient,
+        { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER },
+        { providerId, roomIds: [roomId] },
+      );
+    } catch {
+      throw new RpcException(new BadRequestException('Không thể xác thực thông tin phòng từ Catalog Service'));
+    }
+
+    if (!Array.isArray(rooms) || rooms.length === 0) {
+      throw new RpcException(new NotFoundException('Phòng không tồn tại hoặc không thuộc quyền quản lý'));
+    }
+
+    return rooms[0];
+  }
+
+  private async assertMeteredServiceOwnedByProvider(providerId: string, serviceId: string) {
+    let service: any = null;
+    try {
+      service = await this.secureRpc.send<any>(
+        this.catalogClient,
+        { cmd: CatalogPatterns.SERVICES_FIND_ONE },
+        { providerId, serviceId },
+      );
+    } catch {
+      throw new RpcException(new NotFoundException('Dịch vụ không tồn tại hoặc không thuộc quyền quản lý'));
+    }
+
+    if (!service || service.status === 'INACTIVE' || service.status === 'REJECT') {
+      throw new RpcException(new BadRequestException('Dịch vụ không khả dụng để gán đồng hồ'));
+    }
+
+    const billingRule = service.billingRule;
+    const isMetered = billingRule?.calculationMethod === 'METERED' || billingRule?.usageSource === true;
+    if (!isMetered) {
+      throw new RpcException(new BadRequestException('Chỉ dịch vụ tính theo chỉ số công tơ (METERED) mới có thể tạo đồng hồ'));
+    }
+
+    return service;
+  }
+
+  async createMeter(providerId: string, createdBy: string, dto: CreateMeterDto) {
+    const [room, service] = await Promise.all([
+      this.assertRoomOwnedByProvider(providerId, dto.roomId),
+      this.assertMeteredServiceOwnedByProvider(providerId, dto.serviceId),
+    ]);
+
+    const existingActive = await this.prisma.meter.findFirst({
+      where: {
+        providerId,
+        roomId: dto.roomId,
+        serviceId: dto.serviceId,
+        status: 'ACTIVE',
+      },
+      select: { id: true },
+    });
+    if (existingActive) {
+      throw new RpcException(new BadRequestException('Phòng này đã có đồng hồ đang hoạt động cho dịch vụ đã chọn'));
+    }
+
+    const resolvedUnit = dto.unit?.trim() || service?.prices?.[0]?.unit?.trim() || '';
+    if (!resolvedUnit) {
+      throw new RpcException(new BadRequestException('Vui lòng nhập đơn vị đo của đồng hồ (VD: kWh, m³)'));
+    }
+
+    const resolvedName =
+      dto.name?.trim() ||
+      `Đồng hồ ${service.name}${room?.roomNumber ? ` - ${room.roomNumber}` : ''}`;
+
+    const hasInitialValue = dto.initialValue !== undefined && dto.initialValue !== null;
+    const initialValue = hasInitialValue ? Number(dto.initialValue) : null;
+    if (hasInitialValue && (!Number.isFinite(initialValue) || (initialValue as number) < 0 || (initialValue as number) > 999999999)) {
+      throw new RpcException(new BadRequestException('Chỉ số ban đầu không hợp lệ'));
+    }
+
+    const now = new Date();
+    return this.prisma.$transaction(async (tx) => {
+      const meter = await tx.meter.create({
+        data: {
+          providerId,
+          serviceId: dto.serviceId,
+          roomId: dto.roomId,
+          name: resolvedName,
+          unit: resolvedUnit,
+          status: 'ACTIVE',
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+
+      if (initialValue !== null) {
+        await tx.meterReading.create({
+          data: {
+            meterId: meter.id,
+            roomId: dto.roomId,
+            contractId: null,
+            recordedBy: createdBy,
+            value: initialValue,
+            source: 'MANUAL',
+            status: 'VALID',
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+      }
+
+      return meter;
+    });
+  }
+
+  async updateMeter(providerId: string, meterId: string, dto: UpdateMeterDto) {
+    const existing = await this.prisma.meter.findFirst({
+      where: { id: meterId, providerId },
+    });
+    if (!existing) {
+      throw new RpcException(new NotFoundException('Không tìm thấy đồng hồ'));
+    }
+
+    const targetRoomId = dto.roomId !== undefined ? dto.roomId : existing.roomId;
+    const targetStatus = dto.status ?? existing.status;
+
+    if (dto.roomId !== undefined && dto.roomId !== existing.roomId) {
+      await this.assertRoomOwnedByProvider(providerId, dto.roomId);
+    }
+
+    if (targetStatus === 'ACTIVE' && targetRoomId) {
+      const duplicate = await this.prisma.meter.findFirst({
+        where: {
+          id: { not: meterId },
+          providerId,
+          roomId: targetRoomId,
+          serviceId: existing.serviceId,
+          status: 'ACTIVE',
+        },
+        select: { id: true },
+      });
+      if (duplicate) {
+        throw new RpcException(new BadRequestException('Phòng đích đã có đồng hồ đang hoạt động cho dịch vụ này'));
+      }
+    }
+
+    const trimmedName = dto.name !== undefined ? dto.name.trim() : undefined;
+    const trimmedUnit = dto.unit !== undefined ? dto.unit.trim() : undefined;
+    if (trimmedName !== undefined && !trimmedName) {
+      throw new RpcException(new BadRequestException('Tên đồng hồ không được để trống'));
+    }
+    if (trimmedUnit !== undefined && !trimmedUnit) {
+      throw new RpcException(new BadRequestException('Đơn vị đo không được để trống'));
+    }
+
+    return this.prisma.meter.update({
+      where: { id: meterId },
+      data: {
+        ...(dto.roomId !== undefined && { roomId: dto.roomId }),
+        ...(trimmedName !== undefined && { name: trimmedName }),
+        ...(trimmedUnit !== undefined && { unit: trimmedUnit }),
+        ...(dto.status !== undefined && { status: dto.status }),
+        updatedAt: new Date(),
+      },
+    });
   }
 
   async findGroupedMeters(providerId: string, roomIds: string[], month: number, year: number, contractIdsByRoom: Record<string, string> = {}) {
@@ -43,7 +216,7 @@ export class MetersService {
     const startOfNextMonth = new Date(year, month, 1);
     const readingScope = { roomId: { in: roomIds }, status: 'VALID' as const, meter: { providerId } };
     const [meters, currentReadings, previousReadings] = await Promise.all([
-      this.prisma.meter.findMany({ where: { providerId, status: 'ACTIVE' }, select: { id: true, serviceId: true, name: true, unit: true } }),
+      this.prisma.meter.findMany({ where: { providerId, status: 'ACTIVE' }, select: { id: true, serviceId: true, roomId: true, name: true, unit: true } }),
       this.prisma.meterReading.findMany({
         where: { ...readingScope, createdAt: { gte: startOfMonth, lt: startOfNextMonth } },
         distinct: ['roomId', 'meterId'],
@@ -101,25 +274,48 @@ export class MetersService {
       }
     }
 
-    // Rooms typically have 2 meters: electricity and water.
-    // Deduplicate active meters by serviceId and unit to prevent repeating meters per room.
-    const distinctMetersMap = new Map<string, typeof meters[number]>();
+    // Prefer meters explicitly assigned to each room (`meter.roomId === roomId`),
+    // while keeping backward-compatible fallback to legacy shared meters (`roomId === null`)
+    // for serviceIds that do not have a dedicated meter on that room.
+    const roomMetersMap = new Map<string, typeof meters>();
+    const legacySharedMap = new Map<string, typeof meters[number]>();
     for (const meter of meters) {
-      const key = meter.serviceId || meter.unit;
-      if (!distinctMetersMap.has(key)) {
-        distinctMetersMap.set(key, meter);
+      if (meter.roomId) {
+        const list = roomMetersMap.get(meter.roomId) || [];
+        list.push(meter);
+        roomMetersMap.set(meter.roomId, list);
+      } else {
+        const key = meter.serviceId || meter.unit;
+        if (!legacySharedMap.has(key)) {
+          legacySharedMap.set(key, meter);
+        }
       }
     }
-    const distinctMeters = Array.from(distinctMetersMap.values());
+    const legacySharedMeters = Array.from(legacySharedMap.values());
 
-    return Object.fromEntries(roomIds.map((roomId) => [roomId, distinctMeters.map((meter) => {
-      const key = `${roomId}:${meter.id}`;
-      return {
-        meter: { id: meter.id, serviceId: meter.serviceId, serviceName: meter.name, unit: meter.unit },
-        currentReading: currentByKey.get(key) ?? null,
-        previousReading: previousByKey.get(key) ?? null,
-      };
-    })]));
+    return Object.fromEntries(roomIds.map((roomId) => {
+      const assigned = roomMetersMap.get(roomId) || [];
+      const assignedServiceKeys = new Set(assigned.map((m) => m.serviceId || m.unit));
+      const effectiveMeters = [
+        ...assigned,
+        ...legacySharedMeters.filter((m) => !assignedServiceKeys.has(m.serviceId || m.unit)),
+      ];
+
+      return [roomId, effectiveMeters.map((meter) => {
+        const key = `${roomId}:${meter.id}`;
+        return {
+          meter: {
+            id: meter.id,
+            serviceId: meter.serviceId,
+            serviceName: meter.name,
+            unit: meter.unit,
+            ...(meter.roomId ? { roomId: meter.roomId } : {}),
+          },
+          currentReading: currentByKey.get(key) ?? null,
+          previousReading: previousByKey.get(key) ?? null,
+        };
+      })];
+    }));
   }
 
   async processOcr(imgUrl: string) {
@@ -137,6 +333,7 @@ export class MetersService {
         if (!rooms || rooms.length === 0) throw new RpcException(new NotFoundException('Room not found or unauthorized'));
         room = rooms[0];
       } catch (err) {
+        if (err instanceof RpcException) throw err;
         throw new RpcException('Catalog Service failed');
       }
     }
@@ -146,12 +343,22 @@ export class MetersService {
         contract = contractsMap?.[data.contractId];
         if (!contract || contract.providerId !== providerId) throw new RpcException(new NotFoundException('Contract not found or unauthorized'));
       } catch (err) {
+        if (err instanceof RpcException) throw err;
         throw new RpcException('Contract Service failed');
       }
     }
 
     const meter = await this.prisma.meter.findFirst({ where: { id: data.meterId, providerId, status: 'ACTIVE' } });
     if (!meter) throw new RpcException(new NotFoundException('Meter not found'));
+
+    if (meter.roomId) {
+      if (data.roomId && meter.roomId !== data.roomId) {
+        throw new RpcException(new BadRequestException('Đồng hồ này được gắn cho phòng khác, không thể ghi chỉ số cho phòng đã chọn'));
+      }
+      if (contract?.roomId && contract.roomId !== meter.roomId) {
+        throw new RpcException(new BadRequestException('Đồng hồ này không thuộc phòng của hợp đồng'));
+      }
+    }
 
     return { room, contract, meter };
   }
@@ -258,19 +465,16 @@ export class MetersService {
           },
         });
       }
-      return created;
-    });
 
-    // Phát hiện đột biến tiêu thụ (>= 200% trung bình 3 kỳ gần nhất) -> ghi Outbox kích hoạt TRIG_METER_SPIKE_ALERT
-    if (
-      previousValue !== null &&
-      data.contractId &&
-      this.outboxService &&
-      this.prisma.outboxMessage &&
-      typeof this.prisma.meterReading?.findMany === 'function'
-    ) {
-      try {
-        const recentReadings = await this.prisma.meterReading.findMany({
+      // W0-04a: Phát hiện đột biến tiêu thụ (>= 200% trung bình 3 kỳ gần nhất) -> ghi Outbox TRONG CÙNG local tx
+      if (
+        previousValue !== null &&
+        data.contractId &&
+        this.outboxService &&
+        (tx as any).outboxMessage &&
+        typeof (tx as any).meterReading?.findMany === 'function'
+      ) {
+        const recentReadings = await (tx as any).meterReading.findMany({
           where: {
             meterId: meter.id,
             status: 'VALID',
@@ -281,7 +485,7 @@ export class MetersService {
           select: { id: true, value: true },
         });
         const baselineValues = (recentReadings || [])
-          .filter((r: any) => r.id !== reading.id)
+          .filter((r: any) => r.id !== created.id)
           .map((r: any) => Number(r.value));
         const deltas: number[] = [];
         for (let i = 0; i < baselineValues.length - 1 && deltas.length < 3; i++) {
@@ -293,20 +497,20 @@ export class MetersService {
           deltas.length > 0 ? deltas.reduce((sum, v) => sum + v, 0) / deltas.length : 0;
 
         if (avgConsumption > 0 && currentConsumption >= avgConsumption * 2) {
-          await this.outboxService.publishLocal(this.prisma, {
+          await this.outboxService.publishLocal(tx, {
             aggregateType: 'MeterReading',
-            aggregateId: reading.id,
+            aggregateId: created.id,
             aggregateRevision: 1,
-            subject: reading.id,
+            subject: created.id,
             orderingKey: data.contractId,
-            source: 'servicehub.billing',
+            source: 'urn:servicehub:billing-service',
             eventType: MeteringEventPatterns.SPIKE_DETECTED,
             payload: {
               contractId: data.contractId,
               providerId,
               meterId: meter.id,
               roomId: data.roomId || null,
-              readingId: reading.id,
+              readingId: created.id,
               currentReading: numericValue,
               previousReading: previousValue,
               currentConsumption,
@@ -315,10 +519,10 @@ export class MetersService {
             },
           });
         }
-      } catch {
-        // Không làm rớt thao tác ghi chỉ số nếu outbox phụ bị lỗi
       }
-    }
+
+      return created;
+    });
 
     return reading;
   }
@@ -339,6 +543,14 @@ export class MetersService {
     const roomsMap = Object.fromEntries((rooms || []).map((r: any) => [r.id, r]));
 
     const meterIds = [...new Set(rows.map(r => r.meterId).filter(Boolean))];
+    const meters =
+      meterIds.length > 0 && this.prisma.meter?.findMany
+        ? await this.prisma.meter.findMany({
+            where: { id: { in: meterIds }, providerId, status: 'ACTIVE' },
+            select: { id: true, roomId: true },
+          })
+        : [];
+    const metersMap = Object.fromEntries(meters.map((m) => [m.id, m]));
     const previousReadings =
       meterIds.length > 0 && this.prisma.meterReading?.findMany
         ? await this.prisma.meterReading.findMany({
@@ -370,6 +582,16 @@ export class MetersService {
       if (!row.meterId) { isValid = false; errors.push('Missing meterId'); }
       if (!row.roomId && !row.contractId) { isValid = false; errors.push('Missing roomId or contractId'); }
       if (row.roomId && !roomsMap[row.roomId]) { isValid = false; errors.push('Invalid roomId or unauthorized'); }
+      if (row.meterId && this.prisma.meter?.findMany) {
+        const meter = metersMap[row.meterId];
+        if (!meter) {
+          isValid = false;
+          errors.push('Meter not found or inactive');
+        } else if (meter.roomId && row.roomId && meter.roomId !== row.roomId) {
+          isValid = false;
+          errors.push('Meter is assigned to a different room');
+        }
+      }
       if (row.contractId) {
         const contract = contractsMap?.[row.contractId];
         if (!contract || contract.providerId !== providerId) { isValid = false; errors.push('Invalid contractId or unauthorized'); }
@@ -418,14 +640,21 @@ export class MetersService {
     for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
       const chunk = rows.slice(i, i + CHUNK_SIZE);
       const chunkPromises = chunk.map(async (row) => {
-        if (!metersMap[row.meterId]) throw new Error(`Meter ${row.meterId} not found`);
+        const meter = metersMap[row.meterId];
+        if (!meter) throw new Error(`Meter ${row.meterId} not found`);
         if (row.roomId && !roomsMap[row.roomId]) throw new Error(`Room ${row.roomId} not found or unauthorized`);
+        if (meter.roomId && row.roomId && meter.roomId !== row.roomId) {
+          throw new Error(`Meter ${row.meterId} is assigned to a different room`);
+        }
         if (row.contractId && (!contractsMap?.[row.contractId] || contractsMap[row.contractId].providerId !== providerId)) {
           throw new Error(`Contract ${row.contractId} not found or unauthorized`);
         }
+        if (meter.roomId && row.contractId && contractsMap?.[row.contractId]?.roomId && contractsMap[row.contractId].roomId !== meter.roomId) {
+          throw new Error(`Meter ${row.meterId} does not belong to contract room`);
+        }
 
         const context = {
-          meter: metersMap[row.meterId],
+          meter,
           room: row.roomId ? roomsMap[row.roomId] : null,
           contract: row.contractId ? contractsMap[row.contractId] : null,
         };
@@ -488,37 +717,43 @@ export class MetersService {
   async getMeterDashboardStats(providerId: string) {
     const activeMeters = await this.prisma.meter.findMany({
       where: { providerId, status: 'ACTIVE' },
-      select: { id: true, serviceId: true, unit: true },
+      select: { id: true, serviceId: true, roomId: true, unit: true },
     });
 
-    const distinctMetersMap = new Map<string, typeof activeMeters[number]>();
-    for (const m of activeMeters) {
-      const key = m.serviceId || m.unit;
-      if (!distinctMetersMap.has(key)) {
-        distinctMetersMap.set(key, m);
+    const roomSpecificMeters = activeMeters.filter((m) => Boolean(m.roomId));
+    const sharedMeters = activeMeters.filter((m) => !m.roomId);
+
+    let totalMeters = roomSpecificMeters.length;
+    if (sharedMeters.length > 0) {
+      const distinctMetersMap = new Map<string, typeof activeMeters[number]>();
+      for (const m of sharedMeters) {
+        const key = m.serviceId || m.unit;
+        if (!distinctMetersMap.has(key)) {
+          distinctMetersMap.set(key, m);
+        }
       }
-    }
-    const metersPerRoom = distinctMetersMap.size || (activeMeters.length > 0 ? activeMeters.length : 2);
+      const metersPerRoom = distinctMetersMap.size || sharedMeters.length;
 
-    let activeRoomsCount = 0;
-    try {
-      const contractStats = await this.secureRpc.send<{ activeContracts?: number }>(
-        this.contractClient,
-        { cmd: ProviderContractPatterns.DASHBOARD_STATS },
-        { providerId },
-        5000,
-      );
-      activeRoomsCount = contractStats?.activeContracts || 0;
-    } catch {
-      const previousRooms = await this.prisma.meterReading.findMany({
-        where: { meter: { providerId }, status: 'VALID' },
-        distinct: ['roomId'],
-        select: { roomId: true },
-      });
-      activeRoomsCount = previousRooms.filter((r) => Boolean(r.roomId)).length;
-    }
+      let activeRoomsCount = 0;
+      try {
+        const contractStats = await this.secureRpc.send<{ activeContracts?: number }>(
+          this.contractClient,
+          { cmd: ProviderContractPatterns.DASHBOARD_STATS },
+          { providerId },
+          5000,
+        );
+        activeRoomsCount = contractStats?.activeContracts || 0;
+      } catch {
+        const previousRooms = await this.prisma.meterReading.findMany({
+          where: { meter: { providerId }, status: 'VALID' },
+          distinct: ['roomId'],
+          select: { roomId: true },
+        });
+        activeRoomsCount = previousRooms.filter((r) => Boolean(r.roomId)).length;
+      }
 
-    const totalMeters = activeRoomsCount > 0 ? activeRoomsCount * metersPerRoom : activeMeters.length;
+      totalMeters = activeRoomsCount > 0 ? activeRoomsCount * metersPerRoom : activeMeters.length;
+    }
 
     const now = new Date();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);

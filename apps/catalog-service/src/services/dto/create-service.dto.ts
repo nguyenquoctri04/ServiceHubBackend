@@ -42,6 +42,10 @@ export class ServiceBillingRuleDto {
   @IsEnum(BillingIntervalUnit)
   @IsNotEmpty()
   billingIntervalUnit: BillingIntervalUnit;
+
+  @IsBoolean()
+  @IsOptional()
+  usageSource?: boolean;
 }
 
 export class ServicePriceTierDto {

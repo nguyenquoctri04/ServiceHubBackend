@@ -292,6 +292,45 @@ export class ServicesService {
     return location;
   }
 
+  private resolveNormalizedBillingRule(
+    billingRule: CreateServiceDto['billingRule'],
+    prices?: CreateServiceDto['prices'],
+  ) {
+    const calculationMethod = billingRule.calculationMethod;
+    const isMetered = calculationMethod === 'METERED';
+    const usageSource = isMetered ? true : Boolean(billingRule.usageSource);
+
+    if (calculationMethod === 'FIXED' && usageSource) {
+      throw new RpcException({
+        status: 400,
+        message: 'Dịch vụ tính giá cố định (FIXED) không thể bật ghi chỉ số đồng hồ.',
+      });
+    }
+
+    if ((isMetered || usageSource) && billingRule.billingFrequency !== 'RECURRING') {
+      throw new RpcException({
+        status: 400,
+        message: 'Dịch vụ ghi chỉ số đồng hồ bắt buộc sử dụng chu kỳ thu định kỳ (RECURRING).',
+      });
+    }
+
+    const hasTiers = Boolean(prices?.some((p) => Array.isArray(p.tiers) && p.tiers.length > 0));
+    if (hasTiers && calculationMethod === 'FIXED' && !usageSource) {
+      throw new RpcException({
+        status: 400,
+        message: 'Bảng giá bậc thang không áp dụng cho dịch vụ giá cố định (FIXED).',
+      });
+    }
+
+    return {
+      calculationMethod,
+      billingFrequency: billingRule.billingFrequency,
+      billingIntervalValue: billingRule.billingIntervalValue ?? 1,
+      billingIntervalUnit: billingRule.billingIntervalUnit,
+      usageSource,
+    };
+  }
+
   private async executeCreateServiceTransaction(
     providerId: string, 
     dto: CreateServiceDto, 
@@ -300,15 +339,18 @@ export class ServicesService {
     finalLng: number,
     status: ServiceStatus,
   ) {
+    const normalizedRule = this.resolveNormalizedBillingRule(dto.billingRule, dto.prices);
+
     return this.prisma.$transaction(async (tx) => {
       await this.validateServiceReferences(tx, providerId, dto.categoryId, dto.roomTypeId, dto.requiredServiceIds);
       // Create Billing Rule from DTO
       const rule = await tx.serviceBillingRule.create({
         data: {
-          calculationMethod: dto.billingRule.calculationMethod,
-          billingFrequency: dto.billingRule.billingFrequency,
-          billingIntervalValue: dto.billingRule.billingIntervalValue,
-          billingIntervalUnit: dto.billingRule.billingIntervalUnit,
+          calculationMethod: normalizedRule.calculationMethod,
+          billingFrequency: normalizedRule.billingFrequency,
+          billingIntervalValue: normalizedRule.billingIntervalValue,
+          billingIntervalUnit: normalizedRule.billingIntervalUnit,
+          usageSource: normalizedRule.usageSource,
           createdAt: new Date(),
           updatedAt: new Date(),
         }
@@ -416,6 +458,7 @@ export class ServicesService {
               billingFrequency: true,
               billingIntervalValue: true,
               billingIntervalUnit: true,
+              usageSource: true,
             },
           },
           requirements: { select: { additionalServiceId: true } },
@@ -489,6 +532,15 @@ export class ServicesService {
         description: true,
         serviceType: true,
         status: true,
+        billingRule: {
+          select: {
+            calculationMethod: true,
+            billingFrequency: true,
+            billingIntervalValue: true,
+            billingIntervalUnit: true,
+            usageSource: true,
+          },
+        },
       },
     });
     if (!existing) {
@@ -544,15 +596,33 @@ export class ServicesService {
       }
     }
 
+    const normalizedRule = dto.billingRule
+      ? this.resolveNormalizedBillingRule(dto.billingRule, dto.prices)
+      : existing.billingRule
+        ? this.resolveNormalizedBillingRule(
+            {
+              calculationMethod: existing.billingRule.calculationMethod as any,
+              billingFrequency: existing.billingRule.billingFrequency as any,
+              billingIntervalValue: existing.billingRule.billingIntervalValue,
+              billingIntervalUnit: existing.billingRule.billingIntervalUnit as any,
+              usageSource: existing.billingRule.usageSource,
+            },
+            dto.prices,
+          )
+        : undefined;
+
     await this.prisma.$transaction(async (tx) => {
       await this.validateServiceReferences(tx, providerId, dto.categoryId, dto.roomTypeId, dto.requiredServiceIds, serviceId);
 
-      if (dto.billingRule) {
+      if (dto.billingRule && normalizedRule) {
         await tx.serviceBillingRule.update({
           where: { id: existing.billingRuleId },
           data: {
-            ...dto.billingRule,
-            billingIntervalValue: dto.billingRule.billingIntervalValue ?? 1,
+            calculationMethod: normalizedRule.calculationMethod,
+            billingFrequency: normalizedRule.billingFrequency,
+            billingIntervalValue: normalizedRule.billingIntervalValue,
+            billingIntervalUnit: normalizedRule.billingIntervalUnit,
+            usageSource: normalizedRule.usageSource,
             updatedAt: new Date(),
           },
         });

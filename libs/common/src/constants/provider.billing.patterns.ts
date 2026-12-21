@@ -7,6 +7,8 @@ export class ProviderBillingPatterns {
 
   // Meters
   public static readonly METERS_FIND = 'billing.meters.find';
+  public static readonly METERS_CREATE = 'billing.meters.create';
+  public static readonly METERS_UPDATE = 'billing.meters.update';
   public static readonly METERS_GROUPED = 'billing.meters.grouped';
   public static readonly METERS_READING_CREATE = 'billing.meters.reading.create';
   public static readonly METERS_READING_CANCEL = 'billing.meters.reading.cancel';

@@ -30,18 +30,21 @@ model AuditLog {
 }
 
 model InboxMessage {
-  consumerName String    @map("consumer_name") @db.VarChar(100)
-  eventId      String    @map("event_id") @db.VarChar(128)
-  eventType    String    @map("event_type") @db.VarChar(100)
-  producer     String    @db.VarChar(100)
-  orderingKey  String?   @map("ordering_key") @db.VarChar(100)
-  payloadHash  String?   @map("payload_hash") @db.VarChar(64)
-  status       String    @default("PROCESSED") @db.VarChar(20)
-  receivedAt   DateTime  @default(now()) @map("received_at")
-  processedAt  DateTime? @map("processed_at")
+  consumerName   String    @map("consumer_name") @db.VarChar(100)
+  source         String    @db.VarChar(128)
+  messageId      String    @map("message_id") @db.VarChar(128)
+  messageKind    String    @default("EVENT") @map("message_kind") @db.VarChar(16)
+  messageType    String    @map("message_type") @db.VarChar(120)
+  aggregateType  String    @map("aggregate_type") @db.VarChar(64)
+  aggregateId    String    @map("aggregate_id") @db.Uuid
+  streamName     String?   @map("stream_name") @db.VarChar(80)
+  streamSequence BigInt?   @map("stream_sequence")
+  payloadHash    String    @map("payload_hash") @db.VarChar(64)
+  status         String    @default("PROCESSED") @db.VarChar(24)
+  receivedAt     DateTime  @default(now()) @map("received_at") @db.Timestamptz(6)
+  processedAt    DateTime? @map("processed_at") @db.Timestamptz(6)
 
-  @@id([consumerName, eventId])
-  @@index([orderingKey])
+  @@id([consumerName, source, messageId])
   @@map("inbox_message")
 }
 

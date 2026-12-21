@@ -460,10 +460,19 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
         );
         if (validExisting.length > 0) return { rows: validExisting, missing: false };
 
-        const meters = await this.prisma.meter.findMany({
-            where: { providerId: candidate.providerId, serviceId, status: "ACTIVE" },
-            select: { id: true },
+        const candidateMeters = await this.prisma.meter.findMany({
+            where: {
+                providerId: candidate.providerId,
+                serviceId,
+                status: "ACTIVE",
+                ...(candidate.roomId ? { OR: [{ roomId: candidate.roomId }, { roomId: null }] } : {}),
+            },
+            select: { id: true, roomId: true },
         });
+        const roomSpecificMeters = candidate.roomId
+            ? candidateMeters.filter((m) => m.roomId === candidate.roomId)
+            : [];
+        const meters = roomSpecificMeters.length > 0 ? roomSpecificMeters : candidateMeters;
         const rows: any[] = [];
         let foundMeter = false;
         for (const meter of meters) {

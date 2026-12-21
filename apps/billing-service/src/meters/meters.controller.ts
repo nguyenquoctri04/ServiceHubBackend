@@ -2,6 +2,8 @@ import { Controller } from '@nestjs/common';
 import { MessagePattern, Payload } from '@nestjs/microservices';
 import { MetersService } from './meters.service';
 import { ProviderBillingPatterns } from '@app/common/constants/provider.billing.patterns';
+import { CreateMeterDto } from '@app/common/dto/billing/create-meter.dto';
+import { UpdateMeterDto } from '@app/common/dto/billing/update-meter.dto';
 import { CreateMeterReadingDto } from '@app/common/dto/billing/create-meter-reading.dto';
 import { OcrMeterDto } from '@app/common/dto/billing/ocr-meter.dto';
 import { OcrConfirmDto } from '@app/common/dto/billing/ocr-confirm.dto';
@@ -13,8 +15,24 @@ export class MetersController {
   constructor(private readonly service: MetersService) {}
 
   @MessagePattern({ cmd: ProviderBillingPatterns.METERS_FIND })
-  async findMeters(@Payload() payload: { providerId: string; page?: string; limit?: string }) {
+  async findMeters(
+    @Payload() payload: { providerId: string; page?: string; limit?: string; roomId?: string; status?: 'ACTIVE' | 'INACTIVE' },
+  ) {
     return this.service.findMeters(payload);
+  }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.METERS_CREATE })
+  async createMeter(
+    @Payload() payload: { providerId: string; createdBy: string; dto: CreateMeterDto },
+  ) {
+    return this.service.createMeter(payload.providerId, payload.createdBy, payload.dto);
+  }
+
+  @MessagePattern({ cmd: ProviderBillingPatterns.METERS_UPDATE })
+  async updateMeter(
+    @Payload() payload: { providerId: string; meterId: string; dto: UpdateMeterDto },
+  ) {
+    return this.service.updateMeter(payload.providerId, payload.meterId, payload.dto);
   }
 
   @MessagePattern({ cmd: ProviderBillingPatterns.METERS_GROUPED })

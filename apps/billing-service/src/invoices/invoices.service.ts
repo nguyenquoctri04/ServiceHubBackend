@@ -673,15 +673,21 @@ export class InvoicesService {
       const contractId = envelope.payload?.contractId || envelope.aggregateId;
       if (contractId) {
         await this.prisma.$transaction(async (tx) => {
+          // W0-01: Không hard-delete Invoice/Payment/InvoiceItem để bảo toàn paymentLinkId cho webhook PayOS đến trễ.
           const invoices = await tx.invoice.findMany({
-            where: { contractId, status: { not: 'PAID' } },
+            where: { contractId, status: { in: ['UNPAID', 'OVERDUE'] } },
             select: { id: true },
           });
           const ids = invoices.map((invoice) => invoice.id);
           if (ids.length > 0) {
-            await tx.payment.deleteMany({ where: { invoiceId: { in: ids } } });
-            await tx.invoiceItem.deleteMany({ where: { invoiceId: { in: ids } } });
-            await tx.invoice.deleteMany({ where: { id: { in: ids } } });
+            await tx.invoice.updateMany({
+              where: { id: { in: ids }, status: { in: ['UNPAID', 'OVERDUE'] } },
+              data: {
+                status: 'CANCELLED',
+                revision: { increment: 1 },
+                updatedAt: new Date(),
+              },
+            });
           }
 
           if (envelope.payload?.cancellationInitiator !== 'CUSTOMER') return;

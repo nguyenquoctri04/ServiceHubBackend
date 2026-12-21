@@ -186,7 +186,8 @@ describe('Saga & Transactional Outbox Reliability Infrastructure', () => {
 
       const pendingRow = {
         id: 'out-valid-1',
-        eventType: 'test.event.v1',
+        messageKind: 'EVENT',
+        messageType: 'test.event.v1',
         source: 'billing-service',
         subject: 'agg-1',
         orderingKey: 'agg-1',
@@ -196,7 +197,7 @@ describe('Saga & Transactional Outbox Reliability Infrastructure', () => {
         payload,
         rowSignature: signature,
         occurredAt: now,
-        attemptCount: 0,
+        publishAttemptCount: 0,
       };
 
       const mockPrisma = {
@@ -228,10 +229,11 @@ describe('Saga & Transactional Outbox Reliability Infrastructure', () => {
       );
     });
 
-    it('khi bản ghi có chữ ký sai (bị can thiệp), KHÔNG được phát tán và phải gán nhãn TAMPERED', async () => {
+    it('khi bản ghi có chữ ký sai (bị can thiệp), KHÔNG được phát tán và phải gán nhãn QUARANTINED (TAMPERED)', async () => {
       const tamperedRow = {
         id: 'out-tampered-1',
-        eventType: 'test.event.v1',
+        messageKind: 'EVENT',
+        messageType: 'test.event.v1',
         source: 'billing-service',
         subject: 'agg-1',
         orderingKey: 'agg-1',
@@ -241,7 +243,7 @@ describe('Saga & Transactional Outbox Reliability Infrastructure', () => {
         payload: { fakeMoney: 999999999 },
         rowSignature: 'invalid-fake-signature',
         occurredAt: new Date(),
-        attemptCount: 0,
+        publishAttemptCount: 0,
       };
 
       const mockPrisma = {
@@ -256,16 +258,16 @@ describe('Saga & Transactional Outbox Reliability Infrastructure', () => {
       // Tuyệt đối không được emit ra broker
       expect(mockBrokerClient.emit).not.toHaveBeenCalled();
 
-      // Đánh dấu TAMPERED
+      // Đánh dấu QUARANTINED với quarantineReason = 'TAMPERED'
       expect(mockPrisma.outboxMessage.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: 'out-tampered-1' },
-          data: expect.objectContaining({ status: 'TAMPERED' }),
+          data: expect.objectContaining({ status: 'QUARANTINED', quarantineReason: 'TAMPERED' }),
         })
       );
     });
 
-    it('khi clientProxy.emit trả về Promise rejected, phải bắt lỗi, tăng attemptCount và KHÔNG đánh dấu PUBLISHED', async () => {
+    it('khi clientProxy.emit trả về Promise rejected, phải bắt lỗi, tăng publishAttemptCount và chuyển RETRY_WAIT', async () => {
       const now = new Date();
       const payload = { test: 'async-fail' };
       const payloadHash = require('crypto').createHash('sha256').update(JSON.stringify(payload)).digest('hex');
@@ -273,7 +275,8 @@ describe('Saga & Transactional Outbox Reliability Infrastructure', () => {
 
       const pendingRow = {
         id: 'out-fail-1',
-        eventType: 'test.event.v1',
+        messageKind: 'EVENT',
+        messageType: 'test.event.v1',
         source: 'billing-service',
         subject: 'agg-2',
         orderingKey: 'agg-2',
@@ -283,8 +286,7 @@ describe('Saga & Transactional Outbox Reliability Infrastructure', () => {
         payload,
         rowSignature: signature,
         occurredAt: now,
-        attemptCount: 0,
-        maxAttempts: 5,
+        publishAttemptCount: 0,
       };
 
       const asyncFailingBroker = {
@@ -306,8 +308,8 @@ describe('Saga & Transactional Outbox Reliability Infrastructure', () => {
         expect.objectContaining({
           where: { id: 'out-fail-1' },
           data: expect.objectContaining({
-            status: 'PENDING',
-            attemptCount: 1,
+            status: 'RETRY_WAIT',
+            publishAttemptCount: 1,
             lastErrorMessage: 'Broker channel closed',
           }),
         }),

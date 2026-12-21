@@ -1,23 +1,19 @@
 import 'dotenv/config';
-import { NestFactory } from '@nestjs/core';
-import { Transport, MicroserviceOptions } from '@nestjs/microservices';
-import { ValidationPipe } from '@nestjs/common';
-import { GlobalExceptionFilter, ResponseInterceptor, getRabbitMqOptions, SERVICE_QUEUES, HmacGuard } from '@app/common';
+import {
+  bootstrapServiceHubMicroservice,
+  SERVICE_EVENT_QUEUES,
+  SERVICE_QUEUES,
+  SERVICE_RPC_QUEUES,
+} from '@app/common';
 import { AuditServiceModule } from './audit-service.module';
 
 async function bootstrap() {
-  const app = await NestFactory.createMicroservice<MicroserviceOptions>(
-    AuditServiceModule,
-    getRabbitMqOptions(SERVICE_QUEUES.AUDIT),
-  );
-
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
-  app.useGlobalFilters(new GlobalExceptionFilter());
-  app.useGlobalInterceptors(new ResponseInterceptor());
-  app.useGlobalGuards(app.get(HmacGuard));
-  app.enableShutdownHooks();
-
-  await app.listen();
-  console.log('✅ Audit Service is running and connected to RabbitMQ');
+  await bootstrapServiceHubMicroservice(AuditServiceModule, {
+    serviceName: 'audit-service',
+    rpcQueue: SERVICE_RPC_QUEUES.AUDIT,
+    legacyQueue: SERVICE_QUEUES.AUDIT,
+    durableQueues: [SERVICE_EVENT_QUEUES.AUDIT],
+  });
+  console.log('✅ Audit Service is running with Split RMQ Servers (Ready)');
 }
 bootstrap();

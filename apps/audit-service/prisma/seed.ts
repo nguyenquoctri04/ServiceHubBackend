@@ -318,10 +318,13 @@ async function main() {
     await prisma.inboxMessage.create({
         data: {
             consumerName: "audit-event-consumer:security.integrity_tamper_detected.v1",
-            eventId: "90000000-0000-4000-8000-000000000401",
-            eventType: "security.integrity_tamper_detected.v1",
-            producer: "contract-service",
-            orderingKey: "70000000-0000-4000-8000-000000000181",
+            source: "urn:servicehub:contract-service",
+            messageId: "90000000-0000-4000-8000-000000000401",
+            messageKind: "EVENT",
+            messageType: "security.integrity_tamper_detected.v1",
+            aggregateType: "Contract",
+            aggregateId: "70000000-0000-4000-8000-000000000181",
+            payloadHash: "0000000000000000000000000000000000000000000000000000000000000401",
             status: "PROCESSED",
             receivedAt: new Date(now.getTime() - 7200000),
             processedAt: new Date(now.getTime() - 7190000),

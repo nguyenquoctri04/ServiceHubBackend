@@ -1,8 +1,7 @@
 import { Controller, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ClientProxy, EventPattern, Payload } from '@nestjs/microservices';
 import { Prisma, ProviderStatus } from '@prisma/client-identity';
-import { firstValueFrom, timeout } from 'rxjs';
-import { ComplianceEventPatterns, EventEnvelope, InboxService } from '@app/common';
+import { ComplianceEventPatterns, EventEnvelope, InboxService, SecureRpcService } from '@app/common';
 import { PrismaService } from '../prisma/prisma.service';
 
 export interface PiiSafetyCheckResult {
@@ -23,6 +22,7 @@ export class IdentityComplianceService {
     private readonly prisma: PrismaService,
     private readonly inboxService: InboxService,
     @Optional() @Inject('CONTRACT_SERVICE') private readonly contractClient?: ClientProxy,
+    @Optional() private readonly secureRpc?: SecureRpcService,
   ) { }
 
   /**
@@ -136,17 +136,15 @@ export class IdentityComplianceService {
     }
 
     try {
-      if (!this.contractClient) {
-        throw new Error('CONTRACT_SERVICE RPC client unavailable — fail-closed for PII purge');
+      if (!this.contractClient || !this.secureRpc) {
+        throw new Error('CONTRACT_SERVICE RPC client or SecureRpcService unavailable — fail-closed for PII purge');
       }
 
-      const safetyCheck = await firstValueFrom(
-        this.contractClient
-          .send<PiiSafetyCheckResult>(
-            { cmd: 'triggers.compliance.checkPiiSafety' },
-            { contractId: payload.contractId, customerId: payload.customerId },
-          )
-          .pipe(timeout(5000)),
+      const safetyCheck = await this.secureRpc.send<PiiSafetyCheckResult>(
+        this.contractClient,
+        { cmd: 'triggers.compliance.checkPiiSafety' },
+        { contractId: payload.contractId, customerId: payload.customerId },
+        5000,
       );
 
       if (!safetyCheck?.safeToPurge) {

@@ -21,6 +21,7 @@ model GnupgKey {
   encryptionVersion   Int                 @default(1)
   algorithm           String
   status              GnupgKeyStatus
+  revision            Int                 @default(1)
   createdAt           DateTime            @default(now()) @map("created_at")
   expiresAt           DateTime?           @map("expires_at")
   updatedAt           DateTime            @updatedAt @map("updated_at")
@@ -37,12 +38,138 @@ model ContractSignature {
   signatureFile  String   @map("signature_file")
   signatureHash  String   @map("signature_hash")
   signedAt       DateTime @map("signed_at")
+  revision       Int      @default(1)
   createdAt      DateTime @default(now()) @map("created_at")
   gnupgKey       GnupgKey @relation(fields: [gnupgKeyId], references: [id])
 
   @@index([contractFileId])
   @@index([gnupgKeyId])
   @@map("contract_signatures")
+}
+
+model OutboxMessage {
+  id                   String    @id @default(uuid()) @db.Uuid
+  messageKind          String    @default("EVENT") @map("message_kind") @db.VarChar(16)
+  messageType          String    @map("message_type") @db.VarChar(120)
+  targetService        String?   @map("target_service") @db.VarChar(64)
+  source               String    @db.VarChar(128)
+  subject              String?   @db.VarChar(150)
+  orderingKey          String    @map("ordering_key") @db.VarChar(128)
+  aggregateType        String    @map("aggregate_type") @db.VarChar(64)
+  aggregateId          String    @map("aggregate_id") @db.Uuid
+  aggregateRevision    Int?      @map("aggregate_revision")
+  streamName           String?   @map("stream_name") @db.VarChar(80)
+  streamSequence       BigInt?   @map("stream_sequence")
+  idempotencyKey       String?   @map("idempotency_key") @db.VarChar(128)
+  payload              Json
+  rowSignature         String?   @map("row_signature") @db.VarChar(128)
+  correlationId        String    @map("correlation_id") @db.Uuid
+  causationId          String?   @map("causation_id") @db.VarChar(128)
+  traceparent          String?   @db.VarChar(128)
+  sagaId               String?   @map("saga_id") @db.Uuid
+  providerId           String?   @map("provider_id") @db.Uuid
+  requestJobId         String?   @map("request_job_id") @db.Uuid
+  replyCorrelationId   String?   @map("reply_correlation_id") @db.VarChar(128)
+  expiresAt            DateTime? @map("expires_at") @db.Timestamptz(6)
+  status               String    @default("PENDING") @db.VarChar(40)
+  quarantineReason     String?   @map("quarantine_reason") @db.VarChar(64)
+  claimedBy            String?   @map("claimed_by") @db.VarChar(100)
+  claimGeneration      BigInt    @default(0) @map("claim_generation")
+  leaseUntil           DateTime? @map("lease_until") @db.Timestamptz(6)
+  publishAttemptCount  Int       @default(0) @map("publish_attempt_count")
+  nextAttemptAt        DateTime  @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  lastAttemptAt        DateTime? @map("last_attempt_at") @db.Timestamptz(6)
+  lastPublishAttemptId String?   @map("last_publish_attempt_id") @db.Uuid
+  lastErrorCode        String?   @map("last_error_code") @db.VarChar(100)
+  lastErrorMessage     String?   @map("last_error_message")
+  occurredAt           DateTime  @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  publishedAt          DateTime? @map("published_at") @db.Timestamptz(6)
+
+  @@index([aggregateType, aggregateId], map: "idx_outbox_aggregate")
+  @@map("outbox_message")
+}
+
+model AggregateStreamSequence {
+  aggregateType String   @map("aggregate_type") @db.VarChar(64)
+  aggregateId   String   @map("aggregate_id") @db.Uuid
+  streamName    String   @map("stream_name") @db.VarChar(80)
+  lastSequence  BigInt   @default(0) @map("last_sequence")
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@id([aggregateType, aggregateId, streamName])
+  @@map("aggregate_stream_sequence")
+}
+
+model InboxMessage {
+  consumerName   String    @map("consumer_name") @db.VarChar(100)
+  source         String    @db.VarChar(128)
+  messageId      String    @map("message_id") @db.VarChar(128)
+  messageKind    String    @default("EVENT") @map("message_kind") @db.VarChar(16)
+  messageType    String    @map("message_type") @db.VarChar(120)
+  aggregateType  String    @map("aggregate_type") @db.VarChar(64)
+  aggregateId    String    @map("aggregate_id") @db.Uuid
+  streamName     String?   @map("stream_name") @db.VarChar(80)
+  streamSequence BigInt?   @map("stream_sequence")
+  payloadHash    String    @map("payload_hash") @db.VarChar(64)
+  status         String    @default("PROCESSED") @db.VarChar(24)
+  receivedAt     DateTime  @default(now()) @map("received_at") @db.Timestamptz(6)
+  processedAt    DateTime? @map("processed_at") @db.Timestamptz(6)
+
+  @@id([consumerName, source, messageId])
+  @@map("inbox_message")
+}
+
+model IdempotencyRecord {
+  id                 String    @id @default(uuid()) @db.Uuid
+  scope              String    @db.VarChar(80)
+  actorId            String    @default("__ANONYMOUS__") @map("actor_id") @db.VarChar(64)
+  tenantScope        String    @default("__NONE__") @map("tenant_scope") @db.VarChar(64)
+  key                String    @db.VarChar(255)
+  requestHash        String    @map("request_hash") @db.VarChar(64)
+  status             String    @db.VarChar(24)
+  ownerToken         String?   @map("owner_token") @db.VarChar(128)
+  claimGeneration    BigInt    @default(0) @map("claim_generation")
+  leaseUntil         DateTime? @map("lease_until") @db.Timestamptz(6)
+  operationId        String?   @map("operation_id") @db.VarChar(128)
+  responseStatus     Int?      @map("response_status")
+  responseReference  String?   @map("response_reference") @db.VarChar(255)
+  responseSnapshot   Json?     @map("response_snapshot")
+  lastErrorCode      String?   @map("last_error_code") @db.VarChar(80)
+  providerRequestRef String?   @map("provider_request_ref") @db.VarChar(180)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  expiresAt          DateTime  @map("expires_at") @db.Timestamptz(6)
+
+  @@unique([scope, actorId, tenantScope, key], map: "uq_idempotency_scope_actor_tenant_key")
+  @@index([expiresAt])
+  @@index([operationId])
+  @@map("idempotency_record")
+}
+
+model RequestJob {
+  id              String    @id @default(uuid()) @db.Uuid
+  ownerDomain     String    @map("owner_domain") @db.VarChar(32)
+  actorId         String    @map("actor_id") @db.VarChar(64)
+  tenantScope     String    @default("__NONE__") @map("tenant_scope") @db.VarChar(64)
+  operation       String    @db.VarChar(80)
+  idempotencyKey  String    @map("idempotency_key") @db.VarChar(255)
+  outboxMessageId String    @map("outbox_message_id") @db.Uuid
+  sagaId          String?   @map("saga_id") @db.Uuid
+  payloadHash     String    @map("payload_hash") @db.VarChar(64)
+  status          String    @default("ACCEPTED") @db.VarChar(24)
+  lastErrorCode   String?   @map("last_error_code") @db.VarChar(80)
+  resultReference String?   @map("result_reference") @db.VarChar(255)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(6)
+  terminalAt      DateTime? @map("terminal_at") @db.Timestamptz(6)
+  purgeAfter      DateTime? @map("purge_after") @db.Timestamptz(6)
+
+  @@unique([operation, actorId, tenantScope, idempotencyKey], map: "uq_request_job_op_actor_tenant_key")
+  @@index([status, expiresAt])
+  @@index([purgeAfter])
+  @@index([sagaId])
+  @@map("request_job")
 }
 
 enum GnupgKeyStatus {

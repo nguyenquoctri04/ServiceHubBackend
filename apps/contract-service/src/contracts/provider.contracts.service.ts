@@ -3074,13 +3074,15 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
 
+    const tenantScope = '__NONE__';
+    const normalizedActorId = actorId || '__ANONYMOUS__';
     const existing = await this.prisma.idempotencyRecord.findUnique({
-      where: { scope_key: { scope, key: normalizedKey } },
+      where: { scope_actorId_tenantScope_key: { scope, actorId: normalizedActorId, tenantScope, key: normalizedKey } },
     });
 
     if (existing) {
       if (existing.expiresAt > now) {
-        if (existing.actorId && existing.actorId !== actorId) {
+        if (existing.actorId && existing.actorId !== normalizedActorId) {
           throw new RpcException({ statusCode: 409, message: 'Khóa idempotency không thuộc tài khoản hiện tại.' });
         }
         if (existing.requestHash !== requestHash) {
@@ -3089,20 +3091,20 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         if (existing.status === 'COMPLETED' && existing.responseSnapshot != null) {
           return existing.responseSnapshot as unknown as T;
         }
-        if (existing.status === 'PROCESSING') {
+        if (existing.status === 'PROCESSING' || existing.status === 'IN_PROGRESS') {
           throw new RpcException({ statusCode: 409, message: 'Yêu cầu gia hạn trước đó đang được xử lý. Vui lòng thử lại sau giây lát.' });
         }
         await this.prisma.idempotencyRecord.update({
-          where: { scope_key: { scope, key: normalizedKey } },
-          data: { status: 'PROCESSING', expiresAt },
+          where: { scope_actorId_tenantScope_key: { scope, actorId: normalizedActorId, tenantScope, key: normalizedKey } },
+          data: { status: 'IN_PROGRESS', expiresAt },
         });
       } else {
         await this.prisma.idempotencyRecord.update({
-          where: { scope_key: { scope, key: normalizedKey } },
+          where: { scope_actorId_tenantScope_key: { scope, actorId: normalizedActorId, tenantScope, key: normalizedKey } },
           data: {
-            actorId,
+            actorId: normalizedActorId,
             requestHash,
-            status: 'PROCESSING',
+            status: 'IN_PROGRESS',
             responseSnapshot: Prisma.JsonNull,
             expiresAt,
           },
@@ -3114,9 +3116,10 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           data: {
             scope,
             key: normalizedKey,
-            actorId,
+            actorId: normalizedActorId,
+            tenantScope,
             requestHash,
-            status: 'PROCESSING',
+            status: 'IN_PROGRESS',
             expiresAt,
           },
         });
@@ -3131,7 +3134,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     try {
       const result = await fn();
       await this.prisma.idempotencyRecord.update({
-        where: { scope_key: { scope, key: normalizedKey } },
+        where: { scope_actorId_tenantScope_key: { scope, actorId: normalizedActorId, tenantScope, key: normalizedKey } },
         data: {
           status: 'COMPLETED',
           responseSnapshot: JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue,
@@ -3142,8 +3145,8 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       return result;
     } catch (error) {
       await this.prisma.idempotencyRecord.update({
-        where: { scope_key: { scope, key: normalizedKey } },
-        data: { status: 'FAILED' },
+        where: { scope_actorId_tenantScope_key: { scope, actorId: normalizedActorId, tenantScope, key: normalizedKey } },
+        data: { status: 'FAILED_FINAL' },
       }).catch(() => undefined);
       throw error;
     }

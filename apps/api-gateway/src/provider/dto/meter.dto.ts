@@ -1,4 +1,4 @@
-import { IsOptional, IsString, IsNumberString, IsArray, IsInt, IsUUID, Max, Min, ValidateNested } from 'class-validator';
+import { IsOptional, IsString, IsNumberString, IsArray, IsInt, IsUUID, Max, Min, ValidateNested, IsIn } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class MeterQueryDto {
@@ -11,8 +11,12 @@ export class MeterQueryDto {
   limit?: string;
 
   @IsOptional()
-  @IsString()
-  status?: string;
+  @IsUUID('loose')
+  roomId?: string;
+
+  @IsOptional()
+  @IsIn(['ACTIVE', 'INACTIVE'])
+  status?: 'ACTIVE' | 'INACTIVE';
 }
 
 export class GroupedMeterQueryDto {

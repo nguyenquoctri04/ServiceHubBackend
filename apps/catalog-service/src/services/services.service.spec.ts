@@ -252,4 +252,97 @@ describe('ServicesService', () => {
       }),
     ).rejects.toThrow(RpcException);
   });
+
+  it('tự động bật usageSource=true khi calculationMethod là METERED và cho phép QUANTITY + usageSource=true', async () => {
+    await service.createService('provider-1', {
+      name: 'Điện sinh hoạt',
+      categoryId: 'cat-1',
+      serviceType: ServiceType.ADDITION,
+      contractTemplateId: 'tpl-1',
+      billingRule: {
+        calculationMethod: CalculationMethod.METERED,
+        billingFrequency: BillingFrequency.RECURRING,
+        billingIntervalUnit: BillingIntervalUnit.MONTH,
+      },
+      prices: [{ price: 3800, unit: 'kWh' }],
+    });
+
+    expect(prismaService.serviceBillingRule.create).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({
+        calculationMethod: CalculationMethod.METERED,
+        billingFrequency: BillingFrequency.RECURRING,
+        usageSource: true,
+      }),
+    });
+
+    await service.createService('provider-1', {
+      name: 'Nước sinh hoạt',
+      categoryId: 'cat-1',
+      serviceType: ServiceType.ADDITION,
+      contractTemplateId: 'tpl-1',
+      billingRule: {
+        calculationMethod: CalculationMethod.QUANTITY,
+        billingFrequency: BillingFrequency.RECURRING,
+        billingIntervalUnit: BillingIntervalUnit.MONTH,
+        usageSource: true,
+      },
+      prices: [{ price: 22000, unit: 'm³' }],
+    });
+
+    expect(prismaService.serviceBillingRule.create).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({
+        calculationMethod: CalculationMethod.QUANTITY,
+        billingFrequency: BillingFrequency.RECURRING,
+        usageSource: true,
+      }),
+    });
+  });
+
+  it('từ chối dịch vụ METERED/usageSource dùng chu kỳ ONE_TIME hoặc FIXED bật usageSource/bậc thang', async () => {
+    await expect(
+      service.createService('provider-1', {
+        name: 'Điện một lần',
+        categoryId: 'cat-1',
+        serviceType: ServiceType.ADDITION,
+        contractTemplateId: 'tpl-1',
+        billingRule: {
+          calculationMethod: CalculationMethod.METERED,
+          billingFrequency: BillingFrequency.ONE_TIME,
+          billingIntervalUnit: BillingIntervalUnit.MONTH,
+        },
+        prices: [{ price: 3800, unit: 'kWh' }],
+      }),
+    ).rejects.toThrow(RpcException);
+
+    await expect(
+      service.createService('provider-1', {
+        name: 'Dịch vụ sai rule',
+        categoryId: 'cat-1',
+        serviceType: ServiceType.ADDITION,
+        contractTemplateId: 'tpl-1',
+        billingRule: {
+          calculationMethod: CalculationMethod.FIXED,
+          billingFrequency: BillingFrequency.RECURRING,
+          billingIntervalUnit: BillingIntervalUnit.MONTH,
+          usageSource: true,
+        },
+        prices: [{ price: 100000, unit: 'tháng' }],
+      }),
+    ).rejects.toThrow(RpcException);
+
+    await expect(
+      service.createService('provider-1', {
+        name: 'Giá cố định có bậc thang',
+        categoryId: 'cat-1',
+        serviceType: ServiceType.ADDITION,
+        contractTemplateId: 'tpl-1',
+        billingRule: {
+          calculationMethod: CalculationMethod.FIXED,
+          billingFrequency: BillingFrequency.RECURRING,
+          billingIntervalUnit: BillingIntervalUnit.MONTH,
+        },
+        prices: [{ price: 100000, unit: 'tháng', tiers: [{ fromValue: 0, price: 100000 }] }],
+      }),
+    ).rejects.toThrow(RpcException);
+  });
 });

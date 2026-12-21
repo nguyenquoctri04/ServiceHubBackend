@@ -1,23 +1,23 @@
 import 'dotenv/config';
-import { NestFactory } from '@nestjs/core';
-import { Transport, MicroserviceOptions } from '@nestjs/microservices';
-import { ValidationPipe } from '@nestjs/common';
-import { GlobalExceptionFilter, ResponseInterceptor, getRabbitMqOptions, SERVICE_QUEUES, HmacGuard } from '@app/common';
+import {
+  bootstrapServiceHubMicroservice,
+  SERVICE_COMMAND_QUEUES,
+  SERVICE_EVENT_QUEUES,
+  SERVICE_QUEUES,
+  SERVICE_RPC_QUEUES,
+} from '@app/common';
 import { SignatureServiceModule } from './signature-service.module';
 
 async function bootstrap() {
-  const app = await NestFactory.createMicroservice<MicroserviceOptions>(
-    SignatureServiceModule,
-    getRabbitMqOptions(SERVICE_QUEUES.SIGNATURE),
-  );
-
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
-  app.useGlobalFilters(new GlobalExceptionFilter());
-  app.useGlobalInterceptors(new ResponseInterceptor());
-  app.useGlobalGuards(app.get(HmacGuard));
-  app.enableShutdownHooks();
-
-  await app.listen();
-  console.log('✅ Signature Service is running and connected to RabbitMQ');
+  await bootstrapServiceHubMicroservice(SignatureServiceModule, {
+    serviceName: 'signature-service',
+    rpcQueue: SERVICE_RPC_QUEUES.SIGNATURE,
+    legacyQueue: SERVICE_QUEUES.SIGNATURE,
+    durableQueues: [
+      SERVICE_COMMAND_QUEUES.SIGNATURE,
+      SERVICE_EVENT_QUEUES.SIGNATURE,
+    ],
+  });
+  console.log('✅ Signature Service is running with Split RMQ Servers (Ready)');
 }
 bootstrap();

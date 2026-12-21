@@ -3,23 +3,17 @@ import { ConfigService } from '@nestjs/config';
 import * as amqplib from 'amqplib';
 import { SERVICE_IDENTITY } from '../security/secure-rpc.service';
 import { ServiceIdentity } from '../security/hmac.type';
-import {
-  AiDisputeEventPatterns,
-  BillingEventPatterns,
-  ComplianceEventPatterns,
-  ContractEventPatterns,
-  DisputeEventPatterns,
-  MeteringEventPatterns,
-  SecurityEventPatterns,
-  ServicesEventPatterns,
-  TriggerEventPatterns,
-  ViolationEventPatterns,
-} from '../constants/event.patterns';
+import { DOMAIN_EVENT_REGISTRY } from '../contracts/registries/event.registry';
+import { OPERATIONAL_EVENT_REGISTRY } from '../contracts/registries/operational-event.registry';
+import { COMMAND_EXCHANGE, COMMAND_REGISTRY } from '../contracts/registries/command.registry';
+import { PROJECTION_REGISTRY } from '../contracts/registries/projection.registry';
 import { NotificationPatterns } from '../constants/notification.patterns';
 
 export const TOPIC_EXCHANGE = 'servicehub.events';
 export const DLX_EXCHANGE = 'servicehub.dlx';
 export const DLQ_QUEUE = 'servicehub_dlq';
+export const RETRY_EXCHANGE = 'servicehub.retry';
+export { COMMAND_EXCHANGE };
 
 export const SERVICE_QUEUES = {
   IDENTITY: 'identity_queue',
@@ -31,130 +25,86 @@ export const SERVICE_QUEUES = {
   AUDIT: 'audit_queue',
 } as const;
 
-export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = {
-  // catalog_queue chỉ nhận chuyển đổi trạng thái hợp đồng tác động phòng
-  [SERVICE_QUEUES.CATALOG]: [
-    ContractEventPatterns.ACTIVATED,
-    ContractEventPatterns.CANCELLED,
-    ContractEventPatterns.TERMINATED,
-  ],
+export const SERVICE_RPC_QUEUES = {
+  IDENTITY: 'identity_rpc_queue',
+  CATALOG: 'catalog_rpc_queue',
+  CONTRACT: 'contract_rpc_queue',
+  SIGNATURE: 'signature_rpc_queue',
+  BILLING: 'billing_rpc_queue',
+  NOTIFICATION: 'notification_rpc_queue',
+  AUDIT: 'audit_rpc_queue',
+} as const;
 
-  // billing_queue chỉ nhận các event từ contract/violation (tránh bind billing.# tự ăn event của chính mình)
-  [SERVICE_QUEUES.BILLING]: [
-    ContractEventPatterns.CANCELLED,
-    ContractEventPatterns.EXPIRED,
-    ContractEventPatterns.ACTIVATION_FAILED,
-    ContractEventPatterns.SERVICE_AUTO_ACCEPTED,
-    ContractEventPatterns.WARRANTY_EXPIRED,
-    ContractEventPatterns.CHANGE_ORDER_CANCELLED,
-    ViolationEventPatterns.FINE_IMPOSED,
-    ViolationEventPatterns.REFUND_REQUESTED,
-    BillingEventPatterns.PENALTY_IMPOSED,
-    BillingEventPatterns.B2C_COMPENSATION_PROPOSED,
-    BillingEventPatterns.ESCROW_RELEASE_REQUESTED,
-    BillingEventPatterns.WARRANTY_DEPOSIT_RELEASED,
-    BillingEventPatterns.DEPOSIT_REFUND_REQUESTED,
-    BillingEventPatterns.VIOLATION_REFUND_APPROVED,
-  ],
+export const SERVICE_COMMAND_QUEUES = {
+  IDENTITY: 'identity_commands_queue',
+  CATALOG: 'catalog_commands_queue',
+  CONTRACT: 'contract_commands_queue',
+  SIGNATURE: 'signature_commands_queue',
+  BILLING: 'billing_commands_queue',
+  NOTIFICATION: 'notification_commands_queue',
+} as const;
 
-  // contract_queue chỉ nhận explicit keys từ ngoài (tuyệt đối không bind contract.# hay billing.# tránh self-loop)
-  [SERVICE_QUEUES.CONTRACT]: [
-    BillingEventPatterns.INVOICE_PAID,
-    BillingEventPatterns.INVOICE_ISSUED,
-    BillingEventPatterns.INVOICE_MARKED_OVERDUE,
-    MeteringEventPatterns.SPIKE_DETECTED,
-    ComplianceEventPatterns.DOCUMENT_EXPIRING,
-    ComplianceEventPatterns.DOCUMENT_EXPIRED,
-    ServicesEventPatterns.BOOKING_COMPLETED,
-    ServicesEventPatterns.BOOKING_CANCELLED,
-    DisputeEventPatterns.OPENED,
-    DisputeEventPatterns.RESOLVED,
-    ViolationEventPatterns.CASE_CREATED,
-    ViolationEventPatterns.APPEAL_RESOLVED,
-    AiDisputeEventPatterns.REQUESTED,
-    ContractEventPatterns.SERVICE_COMPLETED,
-    ContractEventPatterns.ACTIVATED,
-  ],
+export const SERVICE_EVENT_QUEUES = {
+  IDENTITY: 'identity_events_queue',
+  CATALOG: 'catalog_events_queue',
+  CONTRACT: 'contract_events_queue',
+  SIGNATURE: 'signature_events_queue',
+  BILLING: 'billing_events_queue',
+  NOTIFICATION: 'notification_events_queue',
+  AUDIT: 'audit_events_queue',
+} as const;
 
-  // notification_queue chỉ bind tường minh các event mà NotificationEventsController / ConversationsController xử lý
-  [SERVICE_QUEUES.NOTIFICATION]: [
-    ContractEventPatterns.SERVICE_REGISTRATION_REQUESTED,
-    ContractEventPatterns.SENT_FOR_SIGNING,
-    ContractEventPatterns.SIGN_REMINDER,
-    ContractEventPatterns.ACTIVATED,
-    ContractEventPatterns.CANCELLED,
-    ContractEventPatterns.TERMINATED,
-    ContractEventPatterns.DEPOSIT_CHECK_REMINDER,
-    ContractEventPatterns.CHECKIN_CONFIRMED,
-    ContractEventPatterns.EXPIRY_NOTICE_30D,
-    ContractEventPatterns.EXPIRY_NOTICE_7D,
-    ContractEventPatterns.EXPIRED,
-    ContractEventPatterns.POST_EXPIRY_GRACE_CLOSED,
-    ContractEventPatterns.DEPOSIT_REFUND_DUE,
-    ContractEventPatterns.SERVICE_AUTO_ACCEPTED,
-    ContractEventPatterns.WARRANTY_EXPIRED,
-    ContractEventPatterns.CHANGE_ORDER_CANCELLED,
-    ContractEventPatterns.VIOLATION_CASE_CREATED,
-    ContractEventPatterns.PENALTY_ENFORCED,
-    ContractEventPatterns.RESTRICTION_LIFTED,
-    ContractEventPatterns.APPEAL_REMEDIED,
-    ContractEventPatterns.RENEWAL_APPROVED,
-    ContractEventPatterns.RENEWAL_REJECTED,
-    BillingEventPatterns.INVOICE_ISSUED,
-    BillingEventPatterns.PAYMENT_REMIND,
-    BillingEventPatterns.INVOICE_PAID,
-    BillingEventPatterns.PAYMENT_RECEIVED,
-    BillingEventPatterns.INVOICE_MARKED_OVERDUE,
-    BillingEventPatterns.CURE_PERIOD_ACTIVATED,
-    BillingEventPatterns.FINE_INVOICE_CREATED,
-    BillingEventPatterns.REFUND_REQUESTED,
-    MeteringEventPatterns.WINDOW_OPENED,
-    MeteringEventPatterns.SPIKE_ALERT,
-    MeteringEventPatterns.OVERDUE_READING,
-    ServicesEventPatterns.APPOINTMENT_REMIND,
-    TriggerEventPatterns.AWAITING_APPROVAL,
-    ComplianceEventPatterns.DOCUMENT_EXPIRING,
-    ComplianceEventPatterns.PROVIDER_LOCKED,
-    ComplianceEventPatterns.PII_PURGE_BLOCKED,
-    ComplianceEventPatterns.PII_PURGED,
-    SecurityEventPatterns.INTEGRITY_TAMPER_DETECTED,
-    ViolationEventPatterns.CASE_RESOLVED,
-    // Session security — đăng nhập từ nơi khác
-    NotificationPatterns.SESSION_DISPLACED,
-    // In-app notification trực tiếp từ các service (khóa tài khoản, mở khóa...)
-    NotificationPatterns.CREATE_IN_APP,
-  ],
+export function buildQueueTopicBindingsFromRegistries(): Record<string, string[]> {
+  const bindings: Record<string, string[]> = {
+    [SERVICE_QUEUES.CATALOG]: [],
+    [SERVICE_QUEUES.BILLING]: [],
+    [SERVICE_QUEUES.CONTRACT]: [],
+    [SERVICE_QUEUES.NOTIFICATION]: [],
+    [SERVICE_QUEUES.IDENTITY]: [],
+    [SERVICE_QUEUES.AUDIT]: ['audit.#', 'security.#', 'trigger.#', 'compliance.#'],
+  };
 
-  // identity_queue nhận khóa tuân thủ và lệnh ẩn danh/xóa PII sau retention
-  [SERVICE_QUEUES.IDENTITY]: [
-    ComplianceEventPatterns.PROVIDER_LOCKED,
-    ComplianceEventPatterns.PII_PURGED,
-  ],
+  // 1. Aggregate from 66 Domain Events (skip RESERVED events!)
+  for (const contract of Object.values(DOMAIN_EVENT_REGISTRY)) {
+    if (contract.status === 'RESERVED') {
+      continue;
+    }
+    for (const queue of contract.bindings) {
+      if (!bindings[queue]) {
+        bindings[queue] = [];
+      }
+      if (!bindings[queue].includes(contract.eventType)) {
+        bindings[queue].push(contract.eventType);
+      }
+    }
+  }
 
-  // audit_queue nhận log trực tiếp + toàn bộ sự kiện nhạy cảm cần truy vết bất biến
-  [SERVICE_QUEUES.AUDIT]: [
-    'audit.#',
-    'security.#',
-    'trigger.#',
-    'compliance.#',
-    ContractEventPatterns.ACTIVATED,
-    ContractEventPatterns.CANCELLED,
-    ContractEventPatterns.TERMINATED,
-    ContractEventPatterns.EXPIRED,
-    ContractEventPatterns.TRIGGERS_FROZEN,
-    ContractEventPatterns.TRIGGERS_RESUMED,
-    ContractEventPatterns.VIOLATION_CASE_CREATED,
-    ContractEventPatterns.PENALTY_ENFORCED,
-    ContractEventPatterns.RESTRICTION_LIFTED,
-    ContractEventPatterns.APPEAL_REMEDIED,
-    ContractEventPatterns.RENEWAL_APPROVED,
-    ContractEventPatterns.RENEWAL_REJECTED,
-    BillingEventPatterns.PENALTY_IMPOSED,
-    BillingEventPatterns.REFUND_REQUESTED,
-    BillingEventPatterns.ESCROW_RELEASE_REQUESTED,
-    BillingEventPatterns.WARRANTY_DEPOSIT_RELEASED,
-  ],
-};
+  // 2. Legacy Operational Event binding (kept only during transition until Wave 3 drain-before-unbind)
+  for (const op of Object.values(OPERATIONAL_EVENT_REGISTRY)) {
+    if (op.legacyTopicBinding) {
+      if (!bindings[op.targetQueue]) bindings[op.targetQueue] = [];
+      if (!bindings[op.targetQueue].includes(op.pattern)) {
+        bindings[op.targetQueue].push(op.pattern);
+      }
+    }
+  }
+
+  // 3. Legacy CREATE_IN_APP binding kept until Wave 3 drain-before-unbind
+  if (!bindings[SERVICE_QUEUES.NOTIFICATION].includes(NotificationPatterns.CREATE_IN_APP)) {
+    bindings[SERVICE_QUEUES.NOTIFICATION].push(NotificationPatterns.CREATE_IN_APP);
+  }
+
+  // 4. Active Projection queues
+  for (const proj of Object.values(PROJECTION_REGISTRY)) {
+    if (proj.status === 'ACTIVE') {
+      bindings[proj.consumerQueue] = [...proj.routingKeys];
+    }
+  }
+
+  return bindings;
+}
+
+export const QUEUE_TOPIC_BINDINGS: Record<string, string[]> = buildQueueTopicBindingsFromRegistries();
 
 @Injectable()
 export class RabbitMqTopologyService implements OnModuleInit {
@@ -171,37 +121,86 @@ export class RabbitMqTopologyService implements OnModuleInit {
       return;
     }
 
-    // Chỉ chạy khởi tạo Topology 1 lần duy nhất từ API Gateway để không lãng phí connection
     const gatewayName = this.config.get<string>('API_GATEWAY_NAME') || 'api-gateway';
     const isGateway = this.identity?.name === gatewayName;
     if (!isGateway) {
       return;
     }
 
+    const useQuorum = this.config.get<string>('RABBITMQ_QUORUM_QUEUES') === 'true';
+
+    let conn: amqplib.ChannelModel | undefined;
+    let ch: amqplib.Channel | undefined;
     try {
-      this.logger.log('Đang kiểm tra và khởi tạo RabbitMQ Topology (Exchanges & Queues)...');
-      const conn = await amqplib.connect(url);
-      const ch = await conn.createChannel();
+      this.logger.log('Initializing RabbitMQ Topology from 4 contracts registries...');
+      conn = await amqplib.connect(url);
+      conn.on('error', () => undefined);
+      ch = await conn.createChannel();
+      ch.on('error', () => undefined);
 
-      // 1. Tạo Exchanges
+      // 1. Exchanges
       await ch.assertExchange(TOPIC_EXCHANGE, 'topic', { durable: true });
-      await ch.assertExchange(DLX_EXCHANGE, 'direct', { durable: true });
+      await ch.assertExchange(COMMAND_EXCHANGE, 'direct', { durable: true });
+      await ch.assertExchange(RETRY_EXCHANGE, 'direct', { durable: true });
 
-      // 2. Tạo Dead Letter Queue và bind vào DLX
+      const dlxCh = await conn.createChannel();
+      dlxCh.on('error', () => undefined);
+      try {
+        await dlxCh.assertExchange(DLX_EXCHANGE, 'direct', { durable: true });
+        await dlxCh.close();
+      } catch (dlxErr: any) {
+        if (dlxErr?.code === 406) {
+          this.logger.warn(
+            `${DLX_EXCHANGE} already exists with legacy type; preserving existing exchange and continuing topology setup.`,
+          );
+        } else {
+          throw dlxErr;
+        }
+      }
+
+      // 2. DLQ
       await ch.assertQueue(DLQ_QUEUE, { durable: true });
       await ch.bindQueue(DLQ_QUEUE, DLX_EXCHANGE, 'dead_letter');
 
-      // 3. Khởi tạo 7 service queues với thuộc tính Dead Letter
-      const queueArgs = {
+      const baseQueueArgs: Record<string, unknown> = {
         'x-dead-letter-exchange': DLX_EXCHANGE,
         'x-dead-letter-routing-key': 'dead_letter',
       };
 
+      // 3. Legacy unified queues (kept for zero-downtime transition)
       for (const queue of Object.values(SERVICE_QUEUES)) {
-        await ch.assertQueue(queue, { durable: true, arguments: queueArgs });
+        await ch.assertQueue(queue, { durable: true, arguments: baseQueueArgs });
       }
 
-      // 4. Gỡ các wildcard binding cũ dễ gây self-loop hoặc nhận thừa event rồi bind tường minh từng routing key
+      // 4. Split RPC queues (noAck: true, classic non-quorum)
+      for (const rpcQueue of Object.values(SERVICE_RPC_QUEUES)) {
+        await ch.assertQueue(rpcQueue, { durable: true, arguments: baseQueueArgs });
+      }
+
+      // 5. Split Durable Command queues & bindings on servicehub.commands
+      const durableArgs: Record<string, unknown> = useQuorum
+        ? {
+            ...baseQueueArgs,
+            'x-queue-type': 'quorum',
+            'x-dead-letter-strategy': 'at-least-once',
+            'x-overflow': 'reject-publish',
+          }
+        : baseQueueArgs;
+
+      for (const cmdQueue of Object.values(SERVICE_COMMAND_QUEUES)) {
+        await ch.assertQueue(cmdQueue, { durable: true, arguments: durableArgs });
+      }
+      for (const cmd of Object.values(COMMAND_REGISTRY)) {
+        await ch.bindQueue(cmd.targetQueue, COMMAND_EXCHANGE, cmd.routingKey);
+        await ch.bindQueue(cmd.targetQueue, COMMAND_EXCHANGE, cmd.commandType);
+      }
+
+      // 6. Split Durable Event queues
+      for (const evtQueue of Object.values(SERVICE_EVENT_QUEUES)) {
+        await ch.assertQueue(evtQueue, { durable: true, arguments: durableArgs });
+      }
+
+      // 7. Unbind greedy legacy wildcards & bind explicit keys from registries
       const staleBindings: Array<[string, string]> = [
         [SERVICE_QUEUES.CATALOG, 'contract.#'],
         [SERVICE_QUEUES.BILLING, 'contract.#'],
@@ -222,23 +221,33 @@ export class RabbitMqTopologyService implements OnModuleInit {
         try {
           await ch.unbindQueue(queue, TOPIC_EXCHANGE, routingKey);
         } catch {
-          // Bỏ qua nếu binding cũ chưa tồn tại trên broker
+          // Ignore if already unbound
         }
       }
 
-      for (const [queue, routingKeys] of Object.entries(QUEUE_TOPIC_BINDINGS)) {
+      const dynamicBindings = buildQueueTopicBindingsFromRegistries();
+      for (const [queue, routingKeys] of Object.entries(dynamicBindings)) {
+        if (queue.endsWith('_projection_queue')) {
+          await ch.assertQueue(queue, { durable: true, arguments: durableArgs });
+        }
         for (const routingKey of routingKeys) {
           await ch.bindQueue(queue, TOPIC_EXCHANGE, routingKey);
+          // Mirror bindings onto split *_events_queue for C2+ consumers
+          const splitEventQueue = queue.replace(/_queue$/, '_events_queue');
+          if (splitEventQueue !== queue && Object.values(SERVICE_EVENT_QUEUES).includes(splitEventQueue as any)) {
+            await ch.bindQueue(splitEventQueue, TOPIC_EXCHANGE, routingKey);
+          }
         }
       }
 
-      // 5. ĐÓNG KẾT NỐI NGAY LẬP TỨC để trả connection về cho CloudAMQP
-      await ch.close();
-      await conn.close();
-
-      this.logger.log('✅ RabbitMQ Topology (Exchanges, Queues, Explicit Bindings) đã thiết lập thành công!');
+      this.logger.log('✅ RabbitMQ Topology initialized cleanly from 4 registries.');
     } catch (err: any) {
-      this.logger.warn(`Không thể khởi tạo RabbitMQ Topology lúc này (${err?.message || err}). Server sẽ thử lại khi kết nối.`);
+      this.logger.warn(
+        `Could not initialize RabbitMQ Topology now (${err?.message || err}). Will retry on reconnect.`,
+      );
+    } finally {
+      await ch?.close().catch(() => undefined);
+      await conn?.close().catch(() => undefined);
     }
   }
 }

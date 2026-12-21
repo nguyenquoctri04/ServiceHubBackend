@@ -252,9 +252,10 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             }
             return {
                 checked: true,
-                invoiceStatus: "PAID",
+                invoiceStatus: payment.invoice.status === "CANCELLED" ? "CANCELLED" : (updated ? "PAID" : payment.invoice.status),
                 paymentStatus: "SUCCESS",
                 payOSStatus: link.status,
+                settledAfterCancel: payment.invoice.status === "CANCELLED",
             };
         }
 
@@ -522,10 +523,101 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
             `;
         }
 
+        if (payment.invoice.status === "CANCELLED") {
+            const existingLateSettlement = await tx.ledger.findUnique({
+                where: { referenceId: `LATE_SETTLEMENT:${invoiceId}:${payment.id}` },
+                select: { id: true },
+            });
+
+            await tx.payment.update({
+                where: { id: payment.id },
+                data: {
+                    paymentMethod: "TRANSFER",
+                    status: "SUCCESS",
+                    paidAt: payment.paidAt ?? paidAt,
+                },
+            });
+
+            if (!existingLateSettlement) {
+                const recordedAt = new Date();
+                await tx.ledger.upsert({
+                    where: {
+                        referenceId: `LATE_SETTLEMENT:${invoiceId}:${payment.id}`,
+                    },
+                    create: {
+                        providerId: payment.invoice.providerId,
+                        customerId: payment.invoice.customerId,
+                        invoiceId: payment.invoice.id,
+                        type: payment.invoice.purpose === "CONTRACT_DEPOSIT" ? "DEPOSIT" : "INCOME",
+                        amount: amountPaid,
+                        currency: "VND",
+                        status: "SUCCEEDED",
+                        referenceId: `LATE_SETTLEMENT:${invoiceId}:${payment.id}`,
+                        errorMessage: "SETTLED_AFTER_CANCEL: PayOS payment received after invoice cancellation.",
+                        createdAt: recordedAt,
+                        updatedAt: recordedAt,
+                        completedAt: paidAt,
+                    },
+                    update: {
+                        amount: amountPaid,
+                        status: "SUCCEEDED",
+                        updatedAt: recordedAt,
+                        completedAt: paidAt,
+                    },
+                });
+
+                const refundRef = `LATE_SETTLEMENT_REFUND:${invoiceId}:${payment.id}`;
+                await tx.ledger.upsert({
+                    where: { referenceId: refundRef },
+                    create: {
+                        providerId: payment.invoice.providerId,
+                        customerId: payment.invoice.customerId,
+                        invoiceId: payment.invoice.id,
+                        type: "REFUND",
+                        amount: amountPaid,
+                        currency: "VND",
+                        status: "PENDING",
+                        referenceId: refundRef,
+                        idempotencyKey: `late-settlement-refund:${invoiceId}:${payment.id}`,
+                        errorMessage: "SETTLED_AFTER_CANCEL: MANUAL_INTERVENTION_REQUIRED",
+                        createdAt: recordedAt,
+                        updatedAt: recordedAt,
+                    },
+                    update: {},
+                });
+
+                await this.outboxService.publishLocal(tx, {
+                    eventType: BillingEventPatterns.REFUND_REQUESTED,
+                    aggregateType: "INVOICE",
+                    aggregateId: payment.invoice.id,
+                    aggregateRevision: (payment.invoice.revision || 1) + 1,
+                    orderingKey: payment.invoice.contractId || payment.invoice.id,
+                    payload: {
+                        invoiceId: payment.invoice.id,
+                        invoiceNumber: payment.invoice.invoiceNumber,
+                        contractId: payment.invoice.contractId,
+                        customerId: payment.invoice.customerId,
+                        providerId: payment.invoice.providerId,
+                        paymentId: payment.id,
+                        paymentLinkId,
+                        amount: amountPaid,
+                        status: "SETTLED_AFTER_CANCEL",
+                        actionRequired: "MANUAL_INTERVENTION_REQUIRED",
+                        paidAt: (payment.paidAt ?? paidAt).toISOString(),
+                    },
+                });
+            }
+
+            this.logger.warn(
+                `[W0-01] PayOS late payment SETTLED_AFTER_CANCEL recorded for cancelled invoice ${invoiceId} (paymentLinkId=${paymentLinkId}).`,
+            );
+            return false;
+        }
+
         let transitionedToPaid = false;
         if (payment.invoice.status !== "PAID") {
             const invoiceUpdate = await tx.invoice.updateMany({
-                where: { id: invoiceId, status: { not: "PAID" } },
+                where: { id: invoiceId, status: { in: ["UNPAID", "OVERDUE"] } },
                 data: { status: "PAID", revision: { increment: 1 }, updatedAt: new Date() },
             });
             transitionedToPaid = invoiceUpdate.count === 1;
@@ -804,11 +896,11 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
         paymentLinkId: string,
     ) {
         try {
-            await firstValueFrom(
-                this.notificationClient.send(
-                    { cmd: NotificationPatterns.PAYMENT_COMPLETED },
-                    { userId, invoiceId, paymentLinkId },
-                ).pipe(timeout(3_000)),
+            await this.secureRpc.send(
+                this.notificationClient,
+                { cmd: NotificationPatterns.PAYMENT_COMPLETED },
+                { userId, invoiceId, paymentLinkId },
+                3_000,
             );
         } catch (error) {
             // The DB transaction is already committed; do not make PayOS retry

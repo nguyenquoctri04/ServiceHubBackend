@@ -1,3 +1,5 @@
+import { CQRS_ALLOWED_EVENT_SOURCES } from './cqrs-event.patterns';
+
 export class ContractEventPatterns {
   public static readonly SERVICE_REGISTRATION_REQUESTED = 'contract.service_registration_requested.v1';
   public static readonly SENT_FOR_SIGNING = 'contract.sent_for_signing.v1';
@@ -205,7 +207,7 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
 };
 
 export function isAllowedEventSource(eventType: string, source?: string): boolean {
-  const allowed = ALLOWED_EVENT_SOURCES[eventType];
+  const allowed = ALLOWED_EVENT_SOURCES[eventType] ?? CQRS_ALLOWED_EVENT_SOURCES[eventType];
   if (!allowed) {
     return false;
   }

@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { PrismaModule } from './prisma/prisma.module';
 import { KeysModule } from './keys/keys.module';
 import { SignaturesModule } from './signatures/signatures.module';
+import { SignatureProjectionsModule } from './projections/signature-projections.module';
 import { CommonModule, ReliabilityModule } from '@app/common';
 
 @Module({
@@ -15,7 +16,8 @@ import { CommonModule, ReliabilityModule } from '@app/common';
     ReliabilityModule,
     PrismaModule,
     KeysModule,
-    SignaturesModule
+    SignaturesModule,
+    SignatureProjectionsModule,
   ],
   controllers: [],
   providers: [],

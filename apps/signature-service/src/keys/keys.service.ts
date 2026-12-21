@@ -1,8 +1,13 @@
-import { ForbiddenException, Inject, Injectable } from "@nestjs/common";
+import { ForbiddenException, Inject, Injectable, Optional } from "@nestjs/common";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
 import { PrismaService } from "../prisma/prisma.service";
 import { DigitalSignature } from "@app/common/dto/customer/identity";
-import { SecureRpcService } from "@app/common";
+import {
+    hasActiveProjectionRoute,
+    OutboxService,
+    SecureRpcService,
+    SignatureSyncEventPatterns,
+} from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
@@ -11,6 +16,7 @@ import {
     createCipheriv,
     createDecipheriv,
     randomBytes,
+    randomUUID,
     scrypt,
 } from "node:crypto";
 
@@ -33,6 +39,8 @@ export class KeysService {
         @Inject("IDENTITY_SERVICE")
         private readonly identityClient: ClientProxy,
         private readonly secureRpc: SecureRpcService,
+        @Optional()
+        private readonly outboxService?: OutboxService,
     ) {}
 
     async assertIdentityEkycVerified(identityId: string, action: string) {
@@ -267,7 +275,7 @@ export class KeysService {
                     });
                 }
 
-                return tx.gnupgKey.create({
+                const createdKey = await tx.gnupgKey.create({
                     data: {
                         identityId,
 
@@ -294,6 +302,28 @@ export class KeysService {
                         expiresAt: this.calculateExpiresAt(expiresIn),
                     },
                 });
+
+                if (
+                    this.outboxService &&
+                    (tx as any).outboxMessage &&
+                    hasActiveProjectionRoute(SignatureSyncEventPatterns.KEY_CHANGED)
+                ) {
+                    await this.outboxService.enqueueEvent(tx, {
+                        eventType: SignatureSyncEventPatterns.KEY_CHANGED,
+                        aggregateType: "GnupgKey",
+                        aggregateId: createdKey.id,
+                        aggregateRevision: createdKey.revision ?? 1,
+                        correlationId: randomUUID(),
+                        payload: {
+                            identityId,
+                            activeKeyId: createdKey.keyId,
+                            keyStatus: createdKey.status,
+                            fingerprint: createdKey.fingerprint,
+                        },
+                    });
+                }
+
+                return createdKey;
             });
 
             /**

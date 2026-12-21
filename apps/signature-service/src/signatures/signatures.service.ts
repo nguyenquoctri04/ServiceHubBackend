@@ -1,7 +1,12 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { ClientProxy } from "@nestjs/microservices";
 import { RpcException } from "@nestjs/microservices";
-import { SecureRpcService } from "@app/common";
+import {
+    hasActiveProjectionRoute,
+    OutboxService,
+    SecureRpcService,
+    SignatureSyncEventPatterns,
+} from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -20,6 +25,7 @@ interface ContractFileForSigning {
     providerIdentityId: string | null;
     customerId: string;
     isProviderSigning: boolean;
+    documentRevision?: number;
 }
 
 @Injectable()
@@ -32,6 +38,9 @@ export class SignaturesService {
         private readonly contractClient: ClientProxy,
 
         private readonly secureRpc: SecureRpcService,
+
+        @Optional()
+        private readonly outboxService?: OutboxService,
     ) { }
 
     async signContract(input: {
@@ -91,10 +100,10 @@ export class SignaturesService {
                 contractFileId,
                 gnupgKey: { is: { identityId } },
             },
-            select: { id: true, signatureHash: true },
+            select: { id: true, signatureHash: true, verificationStatus: true },
         });
 
-        if (existing && existing.signatureHash === hashContract) {
+        if (existing && existing.signatureHash === hashContract && existing.verificationStatus !== "FAILED") {
             throw new RpcException({
                 statusCode: 400,
                 message: "Bạn đã ký file hợp đồng này rồi.",
@@ -151,7 +160,10 @@ export class SignaturesService {
 
             const signatureFile = await readFile(sigFile, "utf8");
 
-            const signature = existing
+            const signerRole = isProviderSigning ? "PROVIDER" : "CUSTOMER";
+            const documentRevision = fileInfo.documentRevision ?? 1;
+
+            const pendingSignature = existing
                 ? await this.prisma.contractSignature.update({
                     where: { id: existing.id },
                     data: {
@@ -159,6 +171,15 @@ export class SignaturesService {
                         signatureFile,
                         signatureHash: hashContract,
                         signedAt: new Date(),
+                        verificationStatus: "PENDING",
+                        signerIdentityId: identityId,
+                        signerRole,
+                        keyFingerprint: fingerprint,
+                        signedDocumentHash: hashContract,
+                        documentRevision,
+                        verifiedAt: null,
+                        verificationPolicyVersion: "gpg-v1",
+                        revision: { increment: 1 },
                     },
                 })
                 : await this.prisma.contractSignature.create({
@@ -168,8 +189,82 @@ export class SignaturesService {
                         signatureFile,
                         signatureHash: hashContract,
                         signedAt: new Date(),
+                        verificationStatus: "PENDING",
+                        signerIdentityId: identityId,
+                        signerRole,
+                        keyFingerprint: fingerprint,
+                        signedDocumentHash: hashContract,
+                        documentRevision,
+                        verifiedAt: null,
+                        verificationPolicyVersion: "gpg-v1",
                     },
                 });
+
+            // Fail-closed cryptographic verification BEFORE transitioning to VERIFIED or emitting events.
+            const selfVerification = await this.verifySignatureRecord(
+                pendingSignature.id,
+                hashContract,
+                { allowPendingSelfCheck: true },
+            );
+            if (!selfVerification.valid || !selfVerification.hashValid) {
+                await this.prisma.contractSignature.update({
+                    where: { id: pendingSignature.id },
+                    data: {
+                        verificationStatus: "FAILED",
+                        revision: { increment: 1 },
+                    },
+                });
+                throw new RpcException({
+                    statusCode: 500,
+                    message: "Chữ ký vừa tạo không vượt qua xác minh mật mã.",
+                });
+            }
+
+            const nowVerified = new Date();
+            const runTx =
+                typeof (this.prisma as any).$transaction === "function"
+                    ? <T>(fn: (tx: any) => Promise<T>) => (this.prisma as any).$transaction(fn)
+                    : <T>(fn: (tx: any) => Promise<T>) => fn(this.prisma);
+
+            const signature = await runTx(async (tx) => {
+                const verifiedSig = await tx.contractSignature.update({
+                    where: { id: pendingSignature.id },
+                    data: {
+                        verificationStatus: "VERIFIED",
+                        verifiedAt: nowVerified,
+                        revision: { increment: 1 },
+                    },
+                });
+
+                if (
+                    this.outboxService &&
+                    (tx as any).outboxMessage &&
+                    hasActiveProjectionRoute(SignatureSyncEventPatterns.PARTY_SIGNED)
+                ) {
+                    await this.outboxService.enqueueEvent(tx, {
+                        eventType: SignatureSyncEventPatterns.PARTY_SIGNED,
+                        aggregateType: "ContractSignature",
+                        aggregateId: verifiedSig.id,
+                        aggregateRevision: verifiedSig.revision ?? 1,
+                        correlationId: randomUUID(),
+                        providerId: fileInfo.providerId,
+                        payload: {
+                            contractId: fileInfo.contractId,
+                            contractFileId,
+                            documentRevision,
+                            hashContract,
+                            signerIdentityId: identityId,
+                            signerRole,
+                            signatureId: verifiedSig.id,
+                            keyFingerprint: fingerprint,
+                            verificationStatus: "VERIFIED",
+                            verifiedAt: nowVerified.toISOString(),
+                        },
+                    });
+                }
+
+                return verifiedSig;
+            });
 
             // Customer ký thành công -> activate contract
             if (!isProviderSigning) {
@@ -276,6 +371,7 @@ export class SignaturesService {
     private async verifySignatureRecord(
         signatureId: string,
         currentContractHash?: string,
+        options?: { allowPendingSelfCheck?: boolean },
     ) {
         const signature = await this.prisma.contractSignature.findUnique({
             where: { id: signatureId },
@@ -289,14 +385,34 @@ export class SignaturesService {
             });
         }
 
+        // Fail-closed: FAILED / REVOKED or unverified revision-tracked signatures (PENDING) cannot validate
+        const isPendingBlocked =
+            !options?.allowPendingSelfCheck &&
+            Boolean(signature.signerIdentityId) &&
+            signature.verificationStatus === "PENDING";
+        if (
+            signature.verificationStatus === "FAILED" ||
+            signature.verificationStatus === "REVOKED" ||
+            isPendingBlocked
+        ) {
+            return {
+                valid: false,
+                hashValid: false,
+                verificationStatus: signature.verificationStatus,
+                signedAt: signature.signedAt.toISOString(),
+                fingerprint: signature.gnupgKey.fingerprint,
+            };
+        }
+
         const hashValid = currentContractHash
-            ? currentContractHash === signature.signatureHash
+            ? currentContractHash === (signature.signedDocumentHash || signature.signatureHash)
             : true;
 
         if (!hashValid) {
             return {
                 valid: false,
                 hashValid: false,
+                verificationStatus: signature.verificationStatus,
                 signedAt: signature.signedAt.toISOString(),
                 fingerprint: signature.gnupgKey.fingerprint,
             };

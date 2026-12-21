@@ -34,6 +34,7 @@ model Service {
   serviceType        ServiceType          @map("service_type")
   roomTypeId         String?              @map("room_type_id") @db.Uuid
   revision           Int                  @default(1)
+  isDeleted          Boolean              @default(false) @map("is_deleted")
   createdAt          DateTime             @map("created_at")
   updatedAt          DateTime             @map("updated_at")
   billingSchedules   BillingSchedule[]
@@ -119,7 +120,9 @@ model ServicePrice {
   effectiveFrom DateTime           @map("effective_from") @db.Date
   effectiveTo   DateTime?          @map("effective_to") @db.Date
   revision      Int                @default(1)
+  isDeleted     Boolean            @default(false) @map("is_deleted")
   createdAt     DateTime           @map("created_at")
+  updatedAt     DateTime           @default(now()) @updatedAt @map("updated_at")
   service       Service            @relation(fields: [serviceId], references: [id])
   tiers         ServicePriceTier[]
 
@@ -242,6 +245,7 @@ model Room {
   createdAt  DateTime   @map("created_at")
   updatedAt  DateTime   @map("updated_at")
   revision   Int        @default(1)
+  isDeleted  Boolean    @default(false) @map("is_deleted")
   floor      Floor?     @relation(fields: [floorId], references: [id])
   roomType   RoomType   @relation(fields: [roomTypeId], references: [id])
 
@@ -329,6 +333,96 @@ model InboxMessage {
 
   @@id([consumerName, source, messageId])
   @@map("inbox_message")
+}
+
+model ProjectionSyncCheckpoint {
+  projectionName          String    @id @map("projection_name") @db.VarChar(100)
+  sourceService           String    @map("source_service") @db.VarChar(100)
+  snapshotId              String?   @map("snapshot_id") @db.VarChar(128)
+  snapshotStartedAt       DateTime? @map("snapshot_started_at") @db.Timestamptz(6)
+  snapshotCompletedAt     DateTime? @map("snapshot_completed_at") @db.Timestamptz(6)
+  snapshotCursor          String?   @map("snapshot_cursor") @db.VarChar(128)
+  status                  String    @default("IDLE") @db.VarChar(24)
+  lastReconciledAt        DateTime? @map("last_reconciled_at") @db.Timestamptz(6)
+  lastDriftCount          Int       @default(0) @map("last_drift_count")
+  projectionSchemaVersion Int       @default(1) @map("projection_schema_version")
+  updatedAt               DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("projection_sync_checkpoint")
+}
+
+model CatalogProviderProjection {
+  id              String   @id @db.Uuid
+  identityId      String   @map("identity_id") @db.Uuid
+  providerName    String   @map("provider_name") @db.VarChar(255)
+  status          String   @db.VarChar(32)
+  logoUrl         String?  @map("logo_url")
+  sourceRevision  BigInt   @map("source_revision")
+  sourceUpdatedAt DateTime @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId     String   @map("last_event_id") @db.VarChar(128)
+  syncedAt        DateTime @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted       Boolean  @default(false) @map("is_deleted")
+
+  @@index([identityId], map: "idx_catalog_provider_proj_identity")
+  @@map("catalog_provider_projection")
+}
+
+model CatalogUserDisplayProjection {
+  id              String    @id @db.Uuid
+  fullName        String    @map("full_name") @db.VarChar(255)
+  piiErasedAt     DateTime? @map("pii_erased_at") @db.Timestamptz(6)
+  sourceRevision  BigInt    @map("source_revision")
+  sourceUpdatedAt DateTime  @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId     String    @map("last_event_id") @db.VarChar(128)
+  syncedAt        DateTime  @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted       Boolean   @default(false) @map("is_deleted")
+
+  @@map("catalog_user_display_projection")
+}
+
+model CatalogRestrictionProjection {
+  id              String    @id @db.Uuid
+  scopeType       String    @map("scope_type") @db.VarChar(32)
+  providerId      String?   @map("provider_id") @db.Uuid
+  customerId      String?   @map("customer_id") @db.Uuid
+  serviceId       String?   @map("service_id") @db.Uuid
+  startAt         DateTime  @map("start_at") @db.Timestamptz(6)
+  endAt           DateTime? @map("end_at") @db.Timestamptz(6)
+  sourceRevision  BigInt    @map("source_revision")
+  sourceUpdatedAt DateTime  @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId     String    @map("last_event_id") @db.VarChar(128)
+  syncedAt        DateTime  @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted       Boolean   @default(false) @map("is_deleted")
+
+  @@index([isDeleted, endAt], map: "idx_catalog_restriction_proj_expiry")
+  @@map("catalog_restriction_projection")
+}
+
+model CatalogServiceContractUsageProjection {
+  id              String   @id @default(uuid()) @db.Uuid
+  contractId      String   @map("contract_id") @db.Uuid
+  serviceId       String   @map("service_id") @db.Uuid
+  contractStatus  String   @map("contract_status") @db.VarChar(32)
+  isActive        Boolean  @map("is_active")
+  sourceRevision  BigInt   @map("source_revision")
+  sourceUpdatedAt DateTime @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId     String   @map("last_event_id") @db.VarChar(128)
+  syncedAt        DateTime @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted       Boolean  @default(false) @map("is_deleted")
+
+  @@unique([contractId, serviceId], map: "uq_catalog_usage_contract_service")
+  @@index([serviceId, isActive], map: "idx_catalog_usage_service_active")
+  @@map("catalog_service_contract_usage_projection")
+}
+
+model CatalogServicePopularityProjection {
+  serviceId           String   @id @map("service_id") @db.Uuid
+  activeContractCount Int      @default(0) @map("active_contract_count")
+  totalUsageCount     Int      @default(0) @map("total_usage_count")
+  updatedAt           DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([activeContractCount(sort: Desc)], map: "idx_catalog_popularity_active_desc")
+  @@map("catalog_service_popularity_projection")
 }
 
 enum ServiceStatus {

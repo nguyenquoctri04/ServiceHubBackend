@@ -1,3 +1,11 @@
+import {
+  ContractEventPatterns,
+} from '../../constants/event.patterns';
+import {
+  ContractSyncEventPatterns,
+  IdentitySyncEventPatterns,
+} from '../../constants/cqrs-event.patterns';
+
 export type ProjectionLifecycleStatus = 'ACTIVE' | 'RESERVED';
 
 export interface ProjectionSubscriptionContract {
@@ -11,7 +19,8 @@ export interface ProjectionSubscriptionContract {
 
 /**
  * Single Source of Truth cho Projection Subscriptions trên servicehub.events.
- * Khởi tạo RESERVED tại C1; Track C (CQRS) kích hoạt từng projection theo Wave 4A & Wave 4B.
+ * Wave 4A kích hoạt ACTIVE cho catalog_projections & signature_projections;
+ * các projection Wave 4B giữ RESERVED cho tới khi consumer sẵn sàng (Consumer-First).
  */
 export const PROJECTION_REGISTRY: Record<string, ProjectionSubscriptionContract> = {
   catalog_projections: {
@@ -19,16 +28,30 @@ export const PROJECTION_REGISTRY: Record<string, ProjectionSubscriptionContract>
     consumerQueue: 'catalog_projection_queue',
     ownerService: 'catalog-service',
     sourceService: 'identity-service|contract-service',
-    status: 'RESERVED',
-    routingKeys: ['contract.activated.v1', 'contract.cancelled.v1', 'contract.terminated.v1'],
+    status: 'ACTIVE',
+    routingKeys: [
+      ContractEventPatterns.ACTIVATED,
+      ContractEventPatterns.CANCELLED,
+      ContractEventPatterns.TERMINATED,
+      ContractEventPatterns.EXPIRED,
+      ContractEventPatterns.RESTRICTION_LIFTED,
+      IdentitySyncEventPatterns.PROVIDER_SYNCED,
+      IdentitySyncEventPatterns.USER_DISPLAY_SYNCED,
+      IdentitySyncEventPatterns.PII_ERASED,
+      ContractSyncEventPatterns.RESTRICTION_SYNCED,
+    ],
   },
   signature_projections: {
     projectionName: 'signature_projections',
     consumerQueue: 'signature_projection_queue',
     ownerService: 'signature-service',
     sourceService: 'contract-service',
-    status: 'RESERVED',
-    routingKeys: ['contract.sent_for_signing.v1', 'contract.cancelled.v1'],
+    status: 'ACTIVE',
+    routingKeys: [
+      ContractEventPatterns.SENT_FOR_SIGNING,
+      ContractEventPatterns.CANCELLED,
+      ContractSyncEventPatterns.FILE_SYNCED,
+    ],
   },
   contract_projections: {
     projectionName: 'contract_projections',
@@ -55,3 +78,16 @@ export const PROJECTION_REGISTRY: Record<string, ProjectionSubscriptionContract>
     routingKeys: [],
   },
 };
+
+/**
+ * Consumer-First gate: returns true only if at least one ACTIVE projection subscription
+ * binds `eventType` (or explicit env override is enabled for integration testing).
+ */
+export function hasActiveProjectionRoute(eventType: string): boolean {
+  if (process.env.CQRS_FORCE_EMIT_SYNC_EVENTS === 'true') {
+    return true;
+  }
+  return Object.values(PROJECTION_REGISTRY).some(
+    (entry) => entry.status === 'ACTIVE' && entry.routingKeys.includes(eventType),
+  );
+}

@@ -32,15 +32,23 @@ model GnupgKey {
 }
 
 model ContractSignature {
-  id             String   @id @default(uuid()) @db.Uuid
-  contractFileId String   @map("contract_file_id") @db.Uuid
-  gnupgKeyId     String   @map("gnupg_key_id") @db.Uuid
-  signatureFile  String   @map("signature_file")
-  signatureHash  String   @map("signature_hash")
-  signedAt       DateTime @map("signed_at")
-  revision       Int      @default(1)
-  createdAt      DateTime @default(now()) @map("created_at")
-  gnupgKey       GnupgKey @relation(fields: [gnupgKeyId], references: [id])
+  id                        String                      @id @default(uuid()) @db.Uuid
+  contractFileId            String                      @map("contract_file_id") @db.Uuid
+  gnupgKeyId                String                      @map("gnupg_key_id") @db.Uuid
+  signatureFile             String                      @map("signature_file")
+  signatureHash             String                      @map("signature_hash")
+  signedAt                  DateTime                    @map("signed_at")
+  verificationStatus        SignatureVerificationStatus @default(PENDING) @map("verification_status")
+  signerIdentityId          String?                     @map("signer_identity_id") @db.Uuid
+  signerRole                String?                     @map("signer_role") @db.VarChar(32)
+  keyFingerprint            String?                     @map("key_fingerprint") @db.VarChar(128)
+  signedDocumentHash        String?                     @map("signed_document_hash") @db.VarChar(128)
+  documentRevision          Int                         @default(1) @map("document_revision")
+  verifiedAt                DateTime?                   @map("verified_at") @db.Timestamptz(6)
+  verificationPolicyVersion String?                     @map("verification_policy_version") @db.VarChar(32)
+  revision                  Int                         @default(1)
+  createdAt                 DateTime                    @default(now()) @map("created_at")
+  gnupgKey                  GnupgKey                    @relation(fields: [gnupgKeyId], references: [id])
 
   @@index([contractFileId])
   @@index([gnupgKeyId])
@@ -176,4 +184,45 @@ enum GnupgKeyStatus {
   ACTIVE
   REVOKED
   EXPIRED
+}
+
+enum SignatureVerificationStatus {
+  PENDING
+  VERIFIED
+  FAILED
+  REVOKED
+}
+
+model ProjectionSyncCheckpoint {
+  projectionName          String    @id @map("projection_name") @db.VarChar(100)
+  sourceService           String    @map("source_service") @db.VarChar(100)
+  snapshotId              String?   @map("snapshot_id") @db.VarChar(128)
+  snapshotStartedAt       DateTime? @map("snapshot_started_at") @db.Timestamptz(6)
+  snapshotCompletedAt     DateTime? @map("snapshot_completed_at") @db.Timestamptz(6)
+  snapshotCursor          String?   @map("snapshot_cursor") @db.VarChar(128)
+  status                  String    @default("IDLE") @db.VarChar(24)
+  lastReconciledAt        DateTime? @map("last_reconciled_at") @db.Timestamptz(6)
+  lastDriftCount          Int       @default(0) @map("last_drift_count")
+  projectionSchemaVersion Int       @default(1) @map("projection_schema_version")
+  updatedAt               DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("projection_sync_checkpoint")
+}
+
+model SignatureContractFileProjection {
+  id                 String   @id @db.Uuid
+  contractId         String   @map("contract_id") @db.Uuid
+  documentRevision   Int      @default(1) @map("document_revision")
+  hashContract       String   @map("hash_contract") @db.VarChar(128)
+  providerIdentityId String?  @map("provider_identity_id") @db.Uuid
+  customerId         String   @map("customer_id") @db.Uuid
+  status             String   @db.VarChar(32)
+  sourceRevision     BigInt   @map("source_revision")
+  sourceUpdatedAt    DateTime @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId        String   @map("last_event_id") @db.VarChar(128)
+  syncedAt           DateTime @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted          Boolean  @default(false) @map("is_deleted")
+
+  @@index([contractId], map: "idx_signature_contract_file_proj_contract")
+  @@map("signature_contract_file_projection")
 }

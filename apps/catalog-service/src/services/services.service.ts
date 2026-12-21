@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { RpcException } from '@nestjs/microservices';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
@@ -7,6 +8,11 @@ import { CreateServiceDto } from './dto/create-service.dto';
 import { UpdateServiceDto } from './dto/update-service.dto';
 import { Prisma, ServiceStatus } from '@prisma/client-catalog';
 import { Cron } from '@nestjs/schedule';
+import {
+  CatalogSyncEventPatterns,
+  hasActiveProjectionRoute,
+  OutboxService,
+} from '@app/common';
 
 import { ServiceQueryDto } from './dto/service-query.dto';
 import { validateAndNormalizeServiceMedia } from './service-media.util';
@@ -41,17 +47,39 @@ export class ServicesService {
     private readonly prisma: PrismaService,
     private readonly locationService: LocationService,
     private readonly configService: ConfigService,
+    @Optional() private readonly outboxService?: OutboxService,
+  ) { }
 
-
-  ) {}
+  private async enqueueCatalogSyncEvent(
+    tx: any,
+    eventType: string,
+    aggregateType: string,
+    aggregateId: string,
+    aggregateRevision: number,
+    providerId: string,
+    payload: Record<string, unknown>,
+  ) {
+    if (!this.outboxService || !(tx as any)?.outboxMessage || !hasActiveProjectionRoute(eventType)) {
+      return;
+    }
+    await this.outboxService.enqueueEvent(tx, {
+      eventType,
+      aggregateType,
+      aggregateId,
+      aggregateRevision,
+      correlationId: randomUUID(),
+      providerId,
+      payload,
+    });
+  }
 
   async createService(providerId: string, dto: CreateServiceDto) {
     this.logger.log(`Creating service for provider ${providerId}`);
-    
+
     // 1. Get Provider info and check Address
     // Note: BFF should now orchestrate this validation or pass the resolved address.
     const isExternalService = false; // Simplified; rely on BFF for business rules
-    
+
     const finalAddress = dto.address?.trim() || '';
     if (isExternalService && !finalAddress) {
       throw new RpcException({ status: 400, message: 'Address is required to create a service' });
@@ -60,7 +88,7 @@ export class ServicesService {
     // 2. Validate distance (only for EXTERNAL_SERVICE)
     let finalLat = 0;
     let finalLng = 0;
-    
+
     if (isExternalService) {
       const location = await this.validateServiceLocation(finalAddress, dto.confirmDistanceWarning ?? false);
       if (location) {
@@ -75,9 +103,9 @@ export class ServicesService {
 
     const normalizedMedia = dto.images !== undefined
       ? validateAndNormalizeServiceMedia(dto.images, {
-          cloudName: this.configService.get<string>('CLOUDINARY_CLOUD_NAME'),
-          cloudinaryUrl: this.configService.get<string>('CLOUDINARY_URL'),
-        })
+        cloudName: this.configService.get<string>('CLOUDINARY_CLOUD_NAME'),
+        cloudinaryUrl: this.configService.get<string>('CLOUDINARY_URL'),
+      })
       : undefined;
 
     // Chỉ lưu dịch vụ sau khi mô hình phân loại nội dung thành công.
@@ -144,7 +172,7 @@ export class ServicesService {
   async reviewPendingServices() {
     const pendingServices = await this.prisma.service.findMany({
       where: { status: ServiceStatus.PENDING },
-      select: { id: true, name: true, description: true },
+      select: { id: true, providerId: true, name: true, description: true },
       orderBy: { createdAt: 'asc' },
     });
 
@@ -163,9 +191,36 @@ export class ServicesService {
         break;
       }
 
-      await this.prisma.service.updateMany({
-        where: { id: service.id, status: ServiceStatus.PENDING },
-        data: { status, updatedAt: new Date() },
+      const runTx =
+        typeof (this.prisma as any).$transaction === 'function'
+          ? <T>(fn: (tx: any) => Promise<T>) => (this.prisma as any).$transaction(fn)
+          : <T>(fn: (tx: any) => Promise<T>) => fn(this.prisma);
+
+      await runTx(async (tx) => {
+        const result = await tx.service.updateMany({
+          where: { id: service.id, status: ServiceStatus.PENDING },
+          data: { status, revision: { increment: 1 }, updatedAt: new Date() },
+        });
+        if (result.count === 1) {
+          const updated = await tx.service.findUnique({ where: { id: service.id } });
+          if (updated) {
+            await this.enqueueCatalogSyncEvent(
+              tx,
+              CatalogSyncEventPatterns.SERVICE_SYNCED,
+              'Service',
+              updated.id,
+              updated.revision ?? 1,
+              updated.providerId ?? service.providerId,
+              {
+                serviceId: updated.id,
+                providerId: updated.providerId ?? service.providerId,
+                name: updated.name,
+                status: updated.status,
+                revision: updated.revision ?? 1,
+              },
+            );
+          }
+        }
       });
     }
   }
@@ -332,10 +387,10 @@ export class ServicesService {
   }
 
   private async executeCreateServiceTransaction(
-    providerId: string, 
-    dto: CreateServiceDto, 
-    finalAddress: string, 
-    finalLat: number, 
+    providerId: string,
+    dto: CreateServiceDto,
+    finalAddress: string,
+    finalLat: number,
     finalLng: number,
     status: ServiceStatus,
   ) {
@@ -377,9 +432,38 @@ export class ServicesService {
         }
       });
 
+      if (rule) {
+        await this.enqueueCatalogSyncEvent(
+          tx,
+          CatalogSyncEventPatterns.BILLING_RULE_SYNCED,
+          'ServiceBillingRule',
+          rule.id,
+          (rule as any).revision ?? 1,
+          providerId,
+          { billingRuleId: rule.id, serviceId: service.id, revision: (rule as any).revision ?? 1 },
+        );
+      }
+      if (service) {
+        await this.enqueueCatalogSyncEvent(
+          tx,
+          CatalogSyncEventPatterns.SERVICE_SYNCED,
+          'Service',
+          service.id,
+          (service as any).revision ?? 1,
+          providerId,
+          {
+            serviceId: service.id,
+            providerId,
+            name: service.name,
+            status: service.status,
+            revision: (service as any).revision ?? 1,
+          },
+        );
+      }
+
       if (dto.prices && dto.prices.length > 0) {
         for (const p of dto.prices) {
-          await tx.servicePrice.create({
+          const createdPrice = await tx.servicePrice.create({
             data: {
               serviceId: service.id,
               createdBy: providerId,
@@ -388,14 +472,34 @@ export class ServicesService {
               effectiveFrom: new Date(),
               createdAt: new Date(),
               tiers: p.tiers?.length
-                ? { create: p.tiers.map((tier) => ({
-                  fromValue: tier.fromValue,
-                  toValue: tier.toValue ?? null,
-                  price: tier.price,
-                })) }
+                ? {
+                  create: p.tiers.map((tier) => ({
+                    fromValue: tier.fromValue,
+                    toValue: tier.toValue ?? null,
+                    price: tier.price,
+                  }))
+                }
                 : undefined,
             }
           });
+          if (createdPrice) {
+            await this.enqueueCatalogSyncEvent(
+              tx,
+              CatalogSyncEventPatterns.SERVICE_PRICE_SYNCED,
+              'ServicePrice',
+              createdPrice.id,
+              (createdPrice as any).revision ?? 1,
+              providerId,
+              {
+                servicePriceId: createdPrice.id,
+                serviceId: service.id,
+                providerId,
+                price: createdPrice.price,
+                unit: createdPrice.unit,
+                revision: (createdPrice as any).revision ?? 1,
+              },
+            );
+          }
         }
       }
 
@@ -562,19 +666,19 @@ export class ServicesService {
 
     const normalizedMedia = dto.images !== undefined
       ? validateAndNormalizeServiceMedia(dto.images, {
-          cloudName: this.configService.get<string>('CLOUDINARY_CLOUD_NAME'),
-          cloudinaryUrl: this.configService.get<string>('CLOUDINARY_URL'),
-        })
+        cloudName: this.configService.get<string>('CLOUDINARY_CLOUD_NAME'),
+        cloudinaryUrl: this.configService.get<string>('CLOUDINARY_URL'),
+      })
       : undefined;
 
     const contentChanged = dto.name !== undefined || dto.description !== undefined;
     const shouldModerate = contentChanged || dto.status === 'ACTIVE';
     const moderationStatus = shouldModerate
       ? await this.detectToxicity(
-          [dto.name ?? existing.name, dto.description ?? existing.description]
-            .filter(Boolean)
-            .join('\n'),
-        ) ?? ServiceStatus.PENDING
+        [dto.name ?? existing.name, dto.description ?? existing.description]
+          .filter(Boolean)
+          .join('\n'),
+      ) ?? ServiceStatus.PENDING
       : undefined;
     const nextStatus = existing.status === ServiceStatus.REVIEW
       ? ServiceStatus.REVIEW
@@ -600,22 +704,22 @@ export class ServicesService {
       ? this.resolveNormalizedBillingRule(dto.billingRule, dto.prices)
       : existing.billingRule
         ? this.resolveNormalizedBillingRule(
-            {
-              calculationMethod: existing.billingRule.calculationMethod as any,
-              billingFrequency: existing.billingRule.billingFrequency as any,
-              billingIntervalValue: existing.billingRule.billingIntervalValue,
-              billingIntervalUnit: existing.billingRule.billingIntervalUnit as any,
-              usageSource: existing.billingRule.usageSource,
-            },
-            dto.prices,
-          )
+          {
+            calculationMethod: existing.billingRule.calculationMethod as any,
+            billingFrequency: existing.billingRule.billingFrequency as any,
+            billingIntervalValue: existing.billingRule.billingIntervalValue,
+            billingIntervalUnit: existing.billingRule.billingIntervalUnit as any,
+            usageSource: existing.billingRule.usageSource,
+          },
+          dto.prices,
+        )
         : undefined;
 
     await this.prisma.$transaction(async (tx) => {
       await this.validateServiceReferences(tx, providerId, dto.categoryId, dto.roomTypeId, dto.requiredServiceIds, serviceId);
 
       if (dto.billingRule && normalizedRule) {
-        await tx.serviceBillingRule.update({
+        const updatedRule = await tx.serviceBillingRule.update({
           where: { id: existing.billingRuleId },
           data: {
             calculationMethod: normalizedRule.calculationMethod,
@@ -623,12 +727,24 @@ export class ServicesService {
             billingIntervalValue: normalizedRule.billingIntervalValue,
             billingIntervalUnit: normalizedRule.billingIntervalUnit,
             usageSource: normalizedRule.usageSource,
+            revision: { increment: 1 },
             updatedAt: new Date(),
           },
         });
+        if (updatedRule) {
+          await this.enqueueCatalogSyncEvent(
+            tx,
+            CatalogSyncEventPatterns.BILLING_RULE_SYNCED,
+            'ServiceBillingRule',
+            updatedRule.id,
+            updatedRule.revision ?? 1,
+            providerId,
+            { billingRuleId: updatedRule.id, serviceId, revision: updatedRule.revision ?? 1 },
+          );
+        }
       }
 
-      await tx.service.update({
+      const updatedService = await tx.service.update({
         where: { id: serviceId },
         data: {
           ...(dto.name !== undefined && { name: dto.name.trim() }),
@@ -643,13 +759,31 @@ export class ServicesService {
           ...(dto.requiresContract !== undefined && { requiresContract: dto.requiresContract }),
           ...(dto.contractTemplateId !== undefined && { contractTemplateId: dto.contractTemplateId }),
           ...(nextStatus !== undefined && { status: nextStatus }),
+          revision: { increment: 1 },
           updatedAt: new Date(),
         },
       });
+      if (updatedService) {
+        await this.enqueueCatalogSyncEvent(
+          tx,
+          CatalogSyncEventPatterns.SERVICE_SYNCED,
+          'Service',
+          updatedService.id,
+          updatedService.revision ?? 1,
+          providerId,
+          {
+            serviceId: updatedService.id,
+            providerId,
+            name: updatedService.name,
+            status: updatedService.status,
+            revision: updatedService.revision ?? 1,
+          },
+        );
+      }
 
       if (dto.prices?.length) {
         for (const price of dto.prices) {
-          await tx.servicePrice.create({
+          const createdPrice = await tx.servicePrice.create({
             data: {
               serviceId,
               createdBy: providerId,
@@ -658,14 +792,34 @@ export class ServicesService {
               effectiveFrom: new Date(),
               createdAt: new Date(),
               tiers: price.tiers?.length
-                ? { create: price.tiers.map((tier) => ({
-                  fromValue: tier.fromValue,
-                  toValue: tier.toValue ?? null,
-                  price: tier.price,
-                })) }
+                ? {
+                  create: price.tiers.map((tier) => ({
+                    fromValue: tier.fromValue,
+                    toValue: tier.toValue ?? null,
+                    price: tier.price,
+                  }))
+                }
                 : undefined,
             },
           });
+          if (createdPrice) {
+            await this.enqueueCatalogSyncEvent(
+              tx,
+              CatalogSyncEventPatterns.SERVICE_PRICE_SYNCED,
+              'ServicePrice',
+              createdPrice.id,
+              (createdPrice as any).revision ?? 1,
+              providerId,
+              {
+                servicePriceId: createdPrice.id,
+                serviceId,
+                providerId,
+                price: createdPrice.price,
+                unit: createdPrice.unit,
+                revision: (createdPrice as any).revision ?? 1,
+              },
+            );
+          }
         }
       }
 
@@ -778,6 +932,4 @@ export class ServicesService {
     `;
     return services.length > 0 ? services[0] : null;
   }
-
-
 }

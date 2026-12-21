@@ -7,6 +7,7 @@ import { ReliabilityRetentionService } from './retention.service';
 import { RmqConsumerReliabilityModule } from './rmq-consumer-reliability.module';
 import { DomainIdempotencyService } from './domain-idempotency.service';
 import { RequestJobService } from './request-job.service';
+import { ProjectionCheckpointService } from '../projections/projection-checkpoint.service';
 
 @Global()
 @Module({
@@ -18,6 +19,7 @@ import { RequestJobService } from './request-job.service';
     ReliabilityRetentionService,
     DomainIdempotencyService,
     RequestJobService,
+    ProjectionCheckpointService,
   ],
   exports: [
     OutboxService,
@@ -26,6 +28,7 @@ import { RequestJobService } from './request-job.service';
     ReliabilityRetentionService,
     DomainIdempotencyService,
     RequestJobService,
+    ProjectionCheckpointService,
     RmqConsumerReliabilityModule,
   ],
 })

@@ -3,6 +3,7 @@ import {
   bootstrapServiceHubMicroservice,
   SERVICE_COMMAND_QUEUES,
   SERVICE_EVENT_QUEUES,
+  SERVICE_PROJECTION_QUEUES,
   SERVICE_QUEUES,
   SERVICE_RPC_QUEUES,
 } from '@app/common';
@@ -16,6 +17,7 @@ async function bootstrap() {
     durableQueues: [
       SERVICE_COMMAND_QUEUES.SIGNATURE,
       SERVICE_EVENT_QUEUES.SIGNATURE,
+      SERVICE_PROJECTION_QUEUES.SIGNATURE,
     ],
   });
   console.log('✅ Signature Service is running with Split RMQ Servers (Ready)');

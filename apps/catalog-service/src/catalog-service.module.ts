@@ -6,6 +6,7 @@ import { CategoriesModule } from "./categories/categories.module";
 import { ServicesModule } from "./services/services.module";
 import { LocationModule } from "./location/location.module";
 import { PropertiesModule } from "./property/properties.module";
+import { CatalogProjectionsModule } from "./projections/catalog-projections.module";
 import { CommonModule, ReliabilityModule } from "@app/common";
 
 @Module({
@@ -22,6 +23,7 @@ import { CommonModule, ReliabilityModule } from "@app/common";
     ServicesModule,
     LocationModule,
     PropertiesModule,
+    CatalogProjectionsModule,
   ],
   controllers: [],
   providers: [],

@@ -1,8 +1,15 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { RpcException } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
 import { LocationService } from '../location/location.service';
-import { InboxService, EventEnvelope } from '@app/common';
+import {
+  CatalogSyncEventPatterns,
+  EventEnvelope,
+  hasActiveProjectionRoute,
+  InboxService,
+  OutboxService,
+} from '@app/common';
 
 @Injectable()
 export class PropertiesService {
@@ -12,7 +19,37 @@ export class PropertiesService {
     private readonly prisma: PrismaService,
     private readonly locationService: LocationService,
     private readonly inboxService: InboxService,
+    @Optional() private readonly outboxService?: OutboxService,
   ) { }
+
+  private runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+    return typeof (this.prisma as any).$transaction === 'function'
+      ? (this.prisma as any).$transaction(fn)
+      : fn(this.prisma);
+  }
+
+  private async enqueueSyncEventIfActive(
+    tx: any,
+    eventType: string,
+    aggregateType: string,
+    aggregateId: string,
+    aggregateRevision: number,
+    providerId: string,
+    payload: Record<string, unknown>,
+  ) {
+    if (!this.outboxService || !tx?.outboxMessage || !hasActiveProjectionRoute(eventType)) {
+      return;
+    }
+    await this.outboxService.enqueueEvent(tx, {
+      eventType,
+      aggregateType,
+      aggregateId,
+      aggregateRevision,
+      correlationId: randomUUID(),
+      providerId,
+      payload,
+    });
+  }
 
   private async resolveCoordinates(address: string) {
     const normalizedAddress = address.trim();
@@ -39,16 +76,35 @@ export class PropertiesService {
       : await this.resolveCoordinates(dto.address);
 
     const now = new Date();
-    return this.prisma.property.create({
-      data: {
+    return this.runInTx(async (tx) => {
+      const created = await tx.property.create({
+        data: {
+          providerId,
+          propertyName: dto.propertyName.trim(),
+          ...location,
+          description: dto.description?.trim() || null,
+          status: dto.status ?? 'ACTIVE',
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      await this.enqueueSyncEventIfActive(
+        tx,
+        CatalogSyncEventPatterns.PROPERTY_SYNCED,
+        'Property',
+        created.id,
+        (created as any).revision ?? 1,
         providerId,
-        propertyName: dto.propertyName.trim(),
-        ...location,
-        description: dto.description?.trim() || null,
-        status: dto.status ?? 'ACTIVE',
-        createdAt: now,
-        updatedAt: now,
-      },
+        {
+          propertyId: created.id,
+          providerId,
+          propertyName: created.propertyName,
+          status: created.status,
+          revision: (created as any).revision ?? 1,
+          isDeleted: false,
+        },
+      );
+      return created;
     });
   }
 
@@ -73,13 +129,37 @@ export class PropertiesService {
       ...(location !== undefined && location),
       ...(dto.description !== undefined && { description: dto.description.trim() || null }),
       ...(dto.status !== undefined && { status: dto.status }),
+      revision: { increment: 1 },
       updatedAt: new Date(),
     };
-    const result = await this.prisma.property.updateMany({
-      where: { id: propertyId, providerId }, data,
+
+    const updated = await this.runInTx(async (tx) => {
+      const result = await tx.property.updateMany({
+        where: { id: propertyId, providerId },
+        data,
+      });
+      if (result.count !== 1) throw new RpcException({ statusCode: 404, message: 'Property not found' });
+      const latest = await tx.property.findFirst({ where: { id: propertyId, providerId } });
+      if (latest) {
+        await this.enqueueSyncEventIfActive(
+          tx,
+          CatalogSyncEventPatterns.PROPERTY_SYNCED,
+          'Property',
+          latest.id,
+          latest.revision ?? 1,
+          providerId,
+          {
+            propertyId: latest.id,
+            providerId,
+            propertyName: latest.propertyName,
+            status: latest.status,
+            revision: latest.revision ?? 1,
+          },
+        );
+      }
+      return latest;
     });
-    if (result.count !== 1) throw new RpcException({ statusCode: 404, message: 'Property not found' });
-    return this.getPropertyById(providerId, propertyId);
+    return updated;
   }
 
   async deleteProperty(providerId: string, propertyId: string) {
@@ -87,9 +167,34 @@ export class PropertiesService {
     if (blockCount > 0) {
       throw new RpcException({ statusCode: 409, message: 'Không thể xóa bất động sản đang có khu nhà hoặc phòng.' });
     }
-    const result = await this.prisma.property.deleteMany({ where: { id: propertyId, providerId } });
-    if (result.count !== 1) throw new RpcException({ statusCode: 404, message: 'Property not found' });
-    return { success: true };
+    return this.runInTx(async (tx) => {
+      const existing =
+        this.outboxService && tx?.outboxMessage && tx.property?.findFirst
+          ? await tx.property.findFirst({
+              where: { id: propertyId, providerId },
+              select: { id: true, revision: true },
+            })
+          : null;
+      const result = await tx.property.deleteMany({ where: { id: propertyId, providerId } });
+      if (result.count !== 1) throw new RpcException({ statusCode: 404, message: 'Property not found' });
+      if (existing) {
+        await this.enqueueSyncEventIfActive(
+          tx,
+          CatalogSyncEventPatterns.PROPERTY_SYNCED,
+          'Property',
+          existing.id,
+          (existing.revision ?? 1) + 1,
+          providerId,
+          {
+            propertyId: existing.id,
+            providerId,
+            revision: (existing.revision ?? 1) + 1,
+            isDeleted: true,
+          },
+        );
+      }
+      return { success: true };
+    });
   }
 
   async createBlock(
@@ -106,14 +211,33 @@ export class PropertiesService {
     }
 
     const now = new Date();
-    return this.prisma.block.create({
-      data: {
-        propertyId: property.id,
-        blockName: dto.blockName.trim(),
-        status: dto.status ?? 'ACTIVE',
-        createdAt: now,
-        updatedAt: now,
-      },
+    return this.runInTx(async (tx) => {
+      const created = await tx.block.create({
+        data: {
+          propertyId: property.id,
+          blockName: dto.blockName.trim(),
+          status: dto.status ?? 'ACTIVE',
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      await this.enqueueSyncEventIfActive(
+        tx,
+        CatalogSyncEventPatterns.BLOCK_SYNCED,
+        'Block',
+        created.id,
+        (created as any).revision ?? 1,
+        providerId,
+        {
+          blockId: created.id,
+          propertyId: created.propertyId,
+          blockName: created.blockName,
+          status: created.status,
+          revision: (created as any).revision ?? 1,
+          isDeleted: false,
+        },
+      );
+      return created;
     });
   }
 
@@ -125,13 +249,38 @@ export class PropertiesService {
       throw new RpcException({ statusCode: 409, message: 'Không thể xóa khu nhà đang có tầng hoặc phòng.' });
     }
 
-    const result = await this.prisma.block.deleteMany({
-      where: { id: blockId, property: { providerId } },
+    return this.runInTx(async (tx) => {
+      const existing =
+        this.outboxService && tx?.outboxMessage && tx.block?.findFirst
+          ? await tx.block.findFirst({
+              where: { id: blockId, property: { providerId } },
+              select: { id: true, propertyId: true, revision: true },
+            })
+          : null;
+      const result = await tx.block.deleteMany({
+        where: { id: blockId, property: { providerId } },
+      });
+      if (result.count !== 1) {
+        throw new RpcException({ statusCode: 404, message: 'Không tìm thấy khu nhà.' });
+      }
+      if (existing) {
+        await this.enqueueSyncEventIfActive(
+          tx,
+          CatalogSyncEventPatterns.BLOCK_SYNCED,
+          'Block',
+          existing.id,
+          (existing.revision ?? 1) + 1,
+          providerId,
+          {
+            blockId: existing.id,
+            propertyId: existing.propertyId,
+            revision: (existing.revision ?? 1) + 1,
+            isDeleted: true,
+          },
+        );
+      }
+      return { success: true };
     });
-    if (result.count !== 1) {
-      throw new RpcException({ statusCode: 404, message: 'Không tìm thấy khu nhà.' });
-    }
-    return { success: true };
   }
 
   async updateBlock(
@@ -139,18 +288,39 @@ export class PropertiesService {
     blockId: string,
     dto: { blockName?: string; status?: 'ACTIVE' | 'INACTIVE' },
   ) {
-    const result = await this.prisma.block.updateMany({
-      where: { id: blockId, property: { providerId } },
-      data: {
-        ...(dto.blockName !== undefined && { blockName: dto.blockName.trim() }),
-        ...(dto.status !== undefined && { status: dto.status }),
-        updatedAt: new Date(),
-      },
+    return this.runInTx(async (tx) => {
+      const result = await tx.block.updateMany({
+        where: { id: blockId, property: { providerId } },
+        data: {
+          ...(dto.blockName !== undefined && { blockName: dto.blockName.trim() }),
+          ...(dto.status !== undefined && { status: dto.status }),
+          revision: { increment: 1 },
+          updatedAt: new Date(),
+        },
+      });
+      if (result.count !== 1) {
+        throw new RpcException({ statusCode: 404, message: 'Không tìm thấy khu nhà.' });
+      }
+      const updated = await tx.block.findFirst({ where: { id: blockId, property: { providerId } } });
+      if (updated) {
+        await this.enqueueSyncEventIfActive(
+          tx,
+          CatalogSyncEventPatterns.BLOCK_SYNCED,
+          'Block',
+          updated.id,
+          updated.revision ?? 1,
+          providerId,
+          {
+            blockId: updated.id,
+            propertyId: updated.propertyId,
+            blockName: updated.blockName,
+            status: updated.status,
+            revision: updated.revision ?? 1,
+          },
+        );
+      }
+      return updated;
     });
-    if (result.count !== 1) {
-      throw new RpcException({ statusCode: 404, message: 'Không tìm thấy khu nhà.' });
-    }
-    return this.prisma.block.findFirst({ where: { id: blockId, property: { providerId } } });
   }
 
   async createFloor(
@@ -167,14 +337,33 @@ export class PropertiesService {
     }
 
     const now = new Date();
-    return this.prisma.floor.create({
-      data: {
-        blockId: block.id,
-        floorName: dto.floorName.trim(),
-        status: dto.status ?? 'ACTIVE',
-        createdAt: now,
-        updatedAt: now,
-      },
+    return this.runInTx(async (tx) => {
+      const created = await tx.floor.create({
+        data: {
+          blockId: block.id,
+          floorName: dto.floorName.trim(),
+          status: dto.status ?? 'ACTIVE',
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      await this.enqueueSyncEventIfActive(
+        tx,
+        CatalogSyncEventPatterns.FLOOR_SYNCED,
+        'Floor',
+        created.id,
+        (created as any).revision ?? 1,
+        providerId,
+        {
+          floorId: created.id,
+          blockId: created.blockId,
+          floorName: created.floorName,
+          status: created.status,
+          revision: (created as any).revision ?? 1,
+          isDeleted: false,
+        },
+      );
+      return created;
     });
   }
 
@@ -186,13 +375,38 @@ export class PropertiesService {
       throw new RpcException({ statusCode: 409, message: 'Không thể xóa tầng đang có phòng.' });
     }
 
-    const result = await this.prisma.floor.deleteMany({
-      where: { id: floorId, block: { property: { providerId } } },
+    return this.runInTx(async (tx) => {
+      const existing =
+        this.outboxService && tx?.outboxMessage && tx.floor?.findFirst
+          ? await tx.floor.findFirst({
+              where: { id: floorId, block: { property: { providerId } } },
+              select: { id: true, blockId: true, revision: true },
+            })
+          : null;
+      const result = await tx.floor.deleteMany({
+        where: { id: floorId, block: { property: { providerId } } },
+      });
+      if (result.count !== 1) {
+        throw new RpcException({ statusCode: 404, message: 'Không tìm thấy tầng.' });
+      }
+      if (existing) {
+        await this.enqueueSyncEventIfActive(
+          tx,
+          CatalogSyncEventPatterns.FLOOR_SYNCED,
+          'Floor',
+          existing.id,
+          (existing.revision ?? 1) + 1,
+          providerId,
+          {
+            floorId: existing.id,
+            blockId: existing.blockId,
+            revision: (existing.revision ?? 1) + 1,
+            isDeleted: true,
+          },
+        );
+      }
+      return { success: true };
     });
-    if (result.count !== 1) {
-      throw new RpcException({ statusCode: 404, message: 'Không tìm thấy tầng.' });
-    }
-    return { success: true };
   }
 
   async updateFloor(
@@ -200,19 +414,40 @@ export class PropertiesService {
     floorId: string,
     dto: { floorName?: string; status?: 'ACTIVE' | 'INACTIVE' },
   ) {
-    const result = await this.prisma.floor.updateMany({
-      where: { id: floorId, block: { property: { providerId } } },
-      data: {
-        ...(dto.floorName !== undefined && { floorName: dto.floorName.trim() }),
-        ...(dto.status !== undefined && { status: dto.status }),
-        updatedAt: new Date(),
-      },
-    });
-    if (result.count !== 1) {
-      throw new RpcException({ statusCode: 404, message: 'Không tìm thấy tầng.' });
-    }
-    return this.prisma.floor.findFirst({
-      where: { id: floorId, block: { property: { providerId } } },
+    return this.runInTx(async (tx) => {
+      const result = await tx.floor.updateMany({
+        where: { id: floorId, block: { property: { providerId } } },
+        data: {
+          ...(dto.floorName !== undefined && { floorName: dto.floorName.trim() }),
+          ...(dto.status !== undefined && { status: dto.status }),
+          revision: { increment: 1 },
+          updatedAt: new Date(),
+        },
+      });
+      if (result.count !== 1) {
+        throw new RpcException({ statusCode: 404, message: 'Không tìm thấy tầng.' });
+      }
+      const updated = await tx.floor.findFirst({
+        where: { id: floorId, block: { property: { providerId } } },
+      });
+      if (updated) {
+        await this.enqueueSyncEventIfActive(
+          tx,
+          CatalogSyncEventPatterns.FLOOR_SYNCED,
+          'Floor',
+          updated.id,
+          updated.revision ?? 1,
+          providerId,
+          {
+            floorId: updated.id,
+            blockId: updated.blockId,
+            floorName: updated.floorName,
+            status: updated.status,
+            revision: updated.revision ?? 1,
+          },
+        );
+      }
+      return updated;
     });
   }
 
@@ -236,17 +471,36 @@ export class PropertiesService {
     }
 
     const now = new Date();
-    return this.prisma.roomType.create({
-      data: {
-        propertyId: property.id,
-        typeName: dto.typeName.trim(),
-        area: dto.area,
-        maxOccupancy: dto.maxOccupancy,
-        description: dto.description?.trim() || null,
-        status: dto.status ?? 'ACTIVE',
-        createdAt: now,
-        updatedAt: now,
-      },
+    return this.runInTx(async (tx) => {
+      const created = await tx.roomType.create({
+        data: {
+          propertyId: property.id,
+          typeName: dto.typeName.trim(),
+          area: dto.area,
+          maxOccupancy: dto.maxOccupancy,
+          description: dto.description?.trim() || null,
+          status: dto.status ?? 'ACTIVE',
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      await this.enqueueSyncEventIfActive(
+        tx,
+        CatalogSyncEventPatterns.ROOM_TYPE_SYNCED,
+        'RoomType',
+        created.id,
+        (created as any).revision ?? 1,
+        providerId,
+        {
+          roomTypeId: created.id,
+          propertyId: created.propertyId,
+          typeName: created.typeName,
+          status: created.status,
+          revision: (created as any).revision ?? 1,
+          isDeleted: false,
+        },
+      );
+      return created;
     });
   }
 
@@ -280,34 +534,75 @@ export class PropertiesService {
     }
 
     const now = new Date();
-    return this.prisma.room.create({
-      data: {
-        floorId: floor.id,
-        roomTypeId: roomType.id,
-        roomNumber: dto.roomNumber.trim(),
-        status: dto.status ?? 'ACTIVE',
-        createdAt: now,
-        updatedAt: now,
-      },
+    return this.runInTx(async (tx) => {
+      const created = await tx.room.create({
+        data: {
+          floorId: floor.id,
+          roomTypeId: roomType.id,
+          roomNumber: dto.roomNumber.trim(),
+          status: dto.status ?? 'ACTIVE',
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      await this.enqueueSyncEventIfActive(
+        tx,
+        CatalogSyncEventPatterns.ROOM_SYNCED,
+        'Room',
+        created.id,
+        (created as any).revision ?? 1,
+        providerId,
+        {
+          roomId: created.id,
+          floorId: created.floorId,
+          roomTypeId: created.roomTypeId,
+          roomNumber: created.roomNumber,
+          status: created.status,
+          revision: (created as any).revision ?? 1,
+          isDeleted: false,
+        },
+      );
+      return created;
     });
   }
 
   async updateRoomType(providerId: string, roomTypeId: string, dto: {
     typeName?: string; area?: number; maxOccupancy?: number; description?: string; status?: 'ACTIVE' | 'INACTIVE';
   }) {
-    const result = await this.prisma.roomType.updateMany({
-      where: { id: roomTypeId, property: { providerId } },
-      data: {
-        ...(dto.typeName !== undefined && { typeName: dto.typeName.trim() }),
-        ...(dto.area !== undefined && { area: dto.area }),
-        ...(dto.maxOccupancy !== undefined && { maxOccupancy: dto.maxOccupancy }),
-        ...(dto.description !== undefined && { description: dto.description.trim() || null }),
-        ...(dto.status !== undefined && { status: dto.status }),
-        updatedAt: new Date(),
-      },
+    return this.runInTx(async (tx) => {
+      const result = await tx.roomType.updateMany({
+        where: { id: roomTypeId, property: { providerId } },
+        data: {
+          ...(dto.typeName !== undefined && { typeName: dto.typeName.trim() }),
+          ...(dto.area !== undefined && { area: dto.area }),
+          ...(dto.maxOccupancy !== undefined && { maxOccupancy: dto.maxOccupancy }),
+          ...(dto.description !== undefined && { description: dto.description.trim() || null }),
+          ...(dto.status !== undefined && { status: dto.status }),
+          revision: { increment: 1 },
+          updatedAt: new Date(),
+        },
+      });
+      if (result.count !== 1) throw new RpcException({ statusCode: 404, message: 'Không tìm thấy loại phòng.' });
+      const updated = await tx.roomType.findFirst({ where: { id: roomTypeId, property: { providerId } } });
+      if (updated) {
+        await this.enqueueSyncEventIfActive(
+          tx,
+          CatalogSyncEventPatterns.ROOM_TYPE_SYNCED,
+          'RoomType',
+          updated.id,
+          updated.revision ?? 1,
+          providerId,
+          {
+            roomTypeId: updated.id,
+            propertyId: updated.propertyId,
+            typeName: updated.typeName,
+            status: updated.status,
+            revision: updated.revision ?? 1,
+          },
+        );
+      }
+      return updated;
     });
-    if (result.count !== 1) throw new RpcException({ statusCode: 404, message: 'Không tìm thấy loại phòng.' });
-    return this.prisma.roomType.findFirst({ where: { id: roomTypeId, property: { providerId } } });
   }
 
   async deleteRoomType(providerId: string, roomTypeId: string) {
@@ -319,9 +614,34 @@ export class PropertiesService {
     if (roomCount > 0 || serviceCount > 0) {
       throw new RpcException({ statusCode: 409, message: 'Không thể xóa loại phòng đang được phòng hoặc dịch vụ sử dụng.' });
     }
-    const result = await this.prisma.roomType.deleteMany({ where: ownership });
-    if (result.count !== 1) throw new RpcException({ statusCode: 404, message: 'Không tìm thấy loại phòng.' });
-    return { success: true };
+    return this.runInTx(async (tx) => {
+      const existing =
+        this.outboxService && tx?.outboxMessage && tx.roomType?.findFirst
+          ? await tx.roomType.findFirst({
+              where: ownership,
+              select: { id: true, propertyId: true, revision: true },
+            })
+          : null;
+      const result = await tx.roomType.deleteMany({ where: ownership });
+      if (result.count !== 1) throw new RpcException({ statusCode: 404, message: 'Không tìm thấy loại phòng.' });
+      if (existing) {
+        await this.enqueueSyncEventIfActive(
+          tx,
+          CatalogSyncEventPatterns.ROOM_TYPE_SYNCED,
+          'RoomType',
+          existing.id,
+          (existing.revision ?? 1) + 1,
+          providerId,
+          {
+            roomTypeId: existing.id,
+            propertyId: existing.propertyId,
+            revision: (existing.revision ?? 1) + 1,
+            isDeleted: true,
+          },
+        );
+      }
+      return { success: true };
+    });
   }
 
   async updateRoom(providerId: string, roomId: string, dto: {
@@ -347,26 +667,77 @@ export class PropertiesService {
     });
     if (!roomType) throw new RpcException({ statusCode: 400, message: 'Loại phòng không thuộc bất động sản của tầng đã chọn.' });
 
-    const result = await this.prisma.room.updateMany({
-      where: { id: roomId, floor: { block: { property: { providerId } } } },
-      data: {
-        floorId: floor.id,
-        roomTypeId: roomType.id,
-        ...(dto.roomNumber !== undefined && { roomNumber: dto.roomNumber.trim() }),
-        ...(dto.status !== undefined && { status: dto.status }),
-        updatedAt: new Date(),
-      },
+    return this.runInTx(async (tx) => {
+      const result = await tx.room.updateMany({
+        where: { id: roomId, floor: { block: { property: { providerId } } } },
+        data: {
+          floorId: floor.id,
+          roomTypeId: roomType.id,
+          ...(dto.roomNumber !== undefined && { roomNumber: dto.roomNumber.trim() }),
+          ...(dto.status !== undefined && { status: dto.status }),
+          revision: { increment: 1 },
+          updatedAt: new Date(),
+        },
+      });
+      if (result.count !== 1) throw new RpcException({ statusCode: 404, message: 'Không tìm thấy phòng.' });
+      const updated = await tx.room.findFirst({
+        where: { id: roomId, floor: { block: { property: { providerId } } } },
+        include: { roomType: true },
+      });
+      if (updated) {
+        await this.enqueueSyncEventIfActive(
+          tx,
+          CatalogSyncEventPatterns.ROOM_SYNCED,
+          'Room',
+          updated.id,
+          updated.revision ?? 1,
+          providerId,
+          {
+            roomId: updated.id,
+            floorId: updated.floorId,
+            roomTypeId: updated.roomTypeId,
+            roomNumber: updated.roomNumber,
+            status: updated.status,
+            revision: updated.revision ?? 1,
+          },
+        );
+      }
+      return updated;
     });
-    if (result.count !== 1) throw new RpcException({ statusCode: 404, message: 'Không tìm thấy phòng.' });
-    return this.prisma.room.findFirst({ where: { id: roomId, floor: { block: { property: { providerId } } } }, include: { roomType: true } });
   }
 
   async deleteRoom(providerId: string, roomId: string) {
-    const result = await this.prisma.room.deleteMany({
-      where: { id: roomId, floor: { block: { property: { providerId } } } },
+    return this.runInTx(async (tx) => {
+      const existing =
+        this.outboxService && tx?.outboxMessage && tx.room?.findFirst
+          ? await tx.room.findFirst({
+              where: { id: roomId, floor: { block: { property: { providerId } } } },
+              select: { id: true, floorId: true, roomTypeId: true, revision: true },
+            })
+          : null;
+      const result = await tx.room.deleteMany({
+        where: { id: roomId, floor: { block: { property: { providerId } } } },
+      });
+      if (result.count !== 1) throw new RpcException({ statusCode: 404, message: 'Không tìm thấy phòng.' });
+      if (existing) {
+        await this.enqueueSyncEventIfActive(
+          tx,
+          CatalogSyncEventPatterns.ROOM_SYNCED,
+          'Room',
+          existing.id,
+          (existing.revision ?? 1) + 1,
+          providerId,
+          {
+            roomId: existing.id,
+            floorId: existing.floorId,
+            roomTypeId: existing.roomTypeId,
+            revision: (existing.revision ?? 1) + 1,
+            isDeleted: true,
+          },
+        );
+      }
+      return { success: true };
     });
-    if (result.count !== 1) throw new RpcException({ statusCode: 404, message: 'Không tìm thấy phòng.' });
-    return { success: true };
   }
 
   async getRoomsByIds(roomIds: string[]) {
@@ -831,14 +1202,37 @@ export class PropertiesService {
     }
 
     try {
-      await this.prisma.room.updateMany({
-        where: { id: roomId },
-        data: {
-          updatedAt: new Date(),
-          revision: { increment: 1 },
-        },
+      await this.runInTx(async (tx) => {
+        await tx.room.updateMany({
+          where: { id: roomId },
+          data: {
+            updatedAt: new Date(),
+            revision: { increment: 1 },
+          },
+        });
+        if (this.outboxService && tx?.outboxMessage && tx.room?.findUnique) {
+          const updatedRoom = await tx.room.findUnique({ where: { id: roomId } });
+          if (updatedRoom) {
+            await this.enqueueSyncEventIfActive(
+              tx,
+              CatalogSyncEventPatterns.ROOM_SYNCED,
+              'Room',
+              updatedRoom.id,
+              updatedRoom.revision ?? 1,
+              envelope.payload?.providerId || roomId,
+              {
+                roomId: updatedRoom.id,
+                floorId: updatedRoom.floorId,
+                roomTypeId: updatedRoom.roomTypeId,
+                roomNumber: updatedRoom.roomNumber,
+                status: updatedRoom.status,
+                revision: updatedRoom.revision ?? 1,
+              },
+            );
+          }
+        }
+        await this.inboxService.markProcessed(tx, consumerName, envelope.id);
       });
-      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
       this.logger.log(`[handleContractActivatedEvent] Đã đồng bộ trạng thái phòng ${roomId} cho hợp đồng ${contractId}.`);
     } catch (err: any) {
       this.logger.error(`[handleContractActivatedEvent] Lỗi cập nhật phòng ${roomId}: ${err?.message || err}`);
@@ -871,14 +1265,37 @@ export class PropertiesService {
     }
 
     try {
-      await this.prisma.room.updateMany({
-        where: { id: roomId },
-        data: {
-          updatedAt: new Date(),
-          revision: { increment: 1 },
-        },
+      await this.runInTx(async (tx) => {
+        await tx.room.updateMany({
+          where: { id: roomId },
+          data: {
+            updatedAt: new Date(),
+            revision: { increment: 1 },
+          },
+        });
+        if (this.outboxService && tx?.outboxMessage && tx.room?.findUnique) {
+          const updatedRoom = await tx.room.findUnique({ where: { id: roomId } });
+          if (updatedRoom) {
+            await this.enqueueSyncEventIfActive(
+              tx,
+              CatalogSyncEventPatterns.ROOM_SYNCED,
+              'Room',
+              updatedRoom.id,
+              updatedRoom.revision ?? 1,
+              envelope.payload?.providerId || roomId,
+              {
+                roomId: updatedRoom.id,
+                floorId: updatedRoom.floorId,
+                roomTypeId: updatedRoom.roomTypeId,
+                roomNumber: updatedRoom.roomNumber,
+                status: updatedRoom.status,
+                revision: updatedRoom.revision ?? 1,
+              },
+            );
+          }
+        }
+        await this.inboxService.markProcessed(tx, consumerName, envelope.id);
       });
-      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
       this.logger.log(`[handleContractCancelledOrTerminatedEvent] Đã giải phóng/cập nhật phòng ${roomId} cho hợp đồng ${contractId}.`);
     } catch (err: any) {
       this.logger.error(`[handleContractCancelledOrTerminatedEvent] Lỗi cập nhật phòng ${roomId}: ${err?.message || err}`);

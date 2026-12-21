@@ -54,6 +54,14 @@ export const SERVICE_EVENT_QUEUES = {
   AUDIT: 'audit_events_queue',
 } as const;
 
+export const SERVICE_PROJECTION_QUEUES = {
+  CATALOG: 'catalog_projection_queue',
+  SIGNATURE: 'signature_projection_queue',
+  CONTRACT: 'contract_projection_queue',
+  BILLING: 'billing_projection_queue',
+  NOTIFICATION: 'notification_projection_queue',
+} as const;
+
 export function buildQueueTopicBindingsFromRegistries(): Record<string, string[]> {
   const bindings: Record<string, string[]> = {
     [SERVICE_QUEUES.CATALOG]: [],

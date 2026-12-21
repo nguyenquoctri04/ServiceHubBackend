@@ -1,5 +1,6 @@
 import { Prisma, ServiceReportStatus, ServiceReportType, ServiceStatus } from "@prisma/client-catalog";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
+import { randomUUID } from "crypto";
 import { RpcException } from "@nestjs/microservices";
 import { PrismaService } from "../prisma/prisma.service";
 import {
@@ -12,7 +13,12 @@ import {
 } from "@app/common/dto/customer/catalog";
 import { Provider } from "../categories/types/customer.categories.type";
 import { ClientProxy } from "@nestjs/microservices";
-import { SecureRpcService } from "@app/common";
+import {
+    CatalogSyncEventPatterns,
+    hasActiveProjectionRoute,
+    OutboxService,
+    SecureRpcService,
+} from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { ConfigService } from "@nestjs/config";
 import { pickCoverImageUrl } from "./service-media.util";
@@ -31,7 +37,38 @@ export class CustomerServicesService {
         private readonly secureRpc: SecureRpcService,
 
         private readonly configService: ConfigService,
+
+        @Optional()
+        private readonly outboxService?: OutboxService,
     ) {}
+
+    private async enqueueServiceSyncEvent(
+        tx: any,
+        service: { id: string; providerId: string; name?: string; status: string; revision?: number },
+    ) {
+        if (
+            !this.outboxService ||
+            !tx?.outboxMessage ||
+            !hasActiveProjectionRoute(CatalogSyncEventPatterns.SERVICE_SYNCED)
+        ) {
+            return;
+        }
+        await this.outboxService.enqueueEvent(tx, {
+            eventType: CatalogSyncEventPatterns.SERVICE_SYNCED,
+            aggregateType: "Service",
+            aggregateId: service.id,
+            aggregateRevision: service.revision ?? 1,
+            correlationId: randomUUID(),
+            providerId: service.providerId,
+            payload: {
+                serviceId: service.id,
+                providerId: service.providerId,
+                name: service.name,
+                status: service.status,
+                revision: service.revision ?? 1,
+            },
+        });
+    }
 
     async adminListServiceReports(params: {
         status?: string;
@@ -230,10 +267,13 @@ export class CustomerServicesService {
                 throw new RpcException({ statusCode: 409, message: "Báo cáo này vừa được xử lý bởi quản trị viên khác." });
             }
 
-            await tx.service.update({
+            const updatedService = await tx.service.update({
                 where: { id: report.serviceId },
-                data: { status: serviceStatus, updatedAt: now },
+                data: { status: serviceStatus, revision: { increment: 1 }, updatedAt: now },
             });
+            if (updatedService) {
+                await this.enqueueServiceSyncEvent(tx, updatedService);
+            }
 
             if (approved) {
                 const text = [report.service.name, report.service.description]
@@ -403,10 +443,13 @@ export class CustomerServicesService {
                     data: { reporterId, serviceId, type, reason: reason.trim() },
                 });
 
-                await tx.service.update({
+                const updatedService = await tx.service.update({
                     where: { id: serviceId },
-                    data: { status: ServiceStatus.REVIEW, updatedAt: new Date() },
+                    data: { status: ServiceStatus.REVIEW, revision: { increment: 1 }, updatedAt: new Date() },
                 });
+                if (updatedService) {
+                    await this.enqueueServiceSyncEvent(tx, updatedService);
+                }
 
                 return report;
             }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });

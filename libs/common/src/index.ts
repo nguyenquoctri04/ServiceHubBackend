@@ -44,6 +44,8 @@ export * from "./constants/provider.patterns";
 export * from "./constants/catalog.patterns";
 export * from "./constants/admin.identity.patterns";
 export * from "./constants/event.patterns";
+export * from "./constants/cqrs-event.patterns";
+export * from "./projections";
 export * from "./reliability/reliability.types";
 export * from "./reliability/outbox.service";
 export * from "./reliability/inbox.service";

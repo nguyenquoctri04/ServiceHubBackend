@@ -8,6 +8,7 @@ import {
 } from "@nestjs/microservices";
 import { ConfigModule, ConfigService } from "@nestjs/config";
 import { SERVICE_QUEUES, getRabbitMqClientOptions } from "@app/common";
+import { CatalogProjectionsModule } from "../projections/catalog-projections.module";
 
 const microserviceQueueMap: Record<string, string> = {
   IDENTITY_SERVICE: SERVICE_QUEUES.IDENTITY,
@@ -25,7 +26,7 @@ const clientProviders: ClientsModuleAsyncOptions = Object.entries(microserviceQu
 );
 
 @Module({
-  imports: [ClientsModule.registerAsync(clientProviders)],
+  imports: [ClientsModule.registerAsync(clientProviders), CatalogProjectionsModule],
   controllers: [CustomerCategoriesController],
   providers: [CategoriesService, CustomerCategoriesService],
 })

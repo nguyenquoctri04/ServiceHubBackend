@@ -1,7 +1,11 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { pickCoverImageUrl } from "../services/service-media.util";
 import { ClientProxy } from "@nestjs/microservices";
-import { SecureRpcService } from "@app/common";
+import { DegradedMeta, SecureRpcService } from "@app/common";
+import {
+    CATALOG_PROJECTION_NAMES,
+    CatalogProjectionService,
+} from "../projections/catalog-projection.service";
 
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { PrismaService } from "../prisma/prisma.service";
@@ -26,6 +30,9 @@ export class CustomerCategoriesService {
         private readonly identityClient: ClientProxy,
 
         private readonly secureRpc: SecureRpcService,
+
+        @Optional()
+        private readonly projectionService?: CatalogProjectionService,
     ) {}
 
     async getHomeCategories() {
@@ -114,63 +121,13 @@ export class CustomerCategoriesService {
 
         /*
          * ============================================================
-         * 3. Lấy danh sách ServicePrice được sử dụng nhiều nhất
+         * 3. Lấy danh sách ServicePrice / Service được sử dụng nhiều nhất
          *
-         * Catalog Service gọi THẲNG Contract Service.
+         * Ưu tiên đọc từ Local Read Model (CatalogProjectionService — Wave 4A)
+         * khi checkpoint đạt COMPLETED; chỉ fallback sang RPC tới Contract Service
+         * trước khi projection sẵn sàng.
          *
          * Gateway không tham gia bước này nữa.
-         * ============================================================
-         */
-
-        const servicePriceIds = servicePriceMappings.map(
-            (item) => item.servicePriceId,
-        );
-
-        const popular = await this.secureRpc.send<PopularServicePrice[]>(
-            this.contractClient,
-            {
-                cmd: CustomerPatterns.GET_POPULAR_SERVICES,
-            },
-            {
-                servicePriceIds,
-                limit: 20,
-            },
-        );
-
-        if (!popular || popular.length === 0) {
-            return {
-                categories: categoryResult,
-                popularServices: [],
-            };
-        }
-
-        /*
-         * ============================================================
-         * 4. Mapping:
-         *
-         * servicePriceId
-         *      ↓
-         * serviceId
-         *      ↓
-         * providerId
-         * ============================================================
-         */
-
-        const servicePriceMap = new Map<string, ServicePriceMapping>(
-            servicePriceMappings.map((item) => [item.servicePriceId, item]),
-        );
-
-        /*
-         * ============================================================
-         * 5. Gom nhiều ServicePrice về cùng một Service
-         *
-         * Ví dụ:
-         *
-         * Service A
-         * ├── Price A1 → 20
-         * └── Price A2 → 10
-         *
-         * Service A = 30
          * ============================================================
          */
 
@@ -182,24 +139,106 @@ export class CustomerCategoriesService {
                 count: number;
             }
         >();
+        let degradedMeta: DegradedMeta | undefined;
 
-        for (const item of popular) {
-            const mapping = servicePriceMap.get(item.servicePriceId);
+        const uniqueServiceIds = Array.from(
+            new Set(servicePriceMappings.map((item) => item.serviceId)),
+        );
+        const providerByServiceId = new Map(
+            servicePriceMappings.map((item) => [item.serviceId, item.providerId] as const),
+        );
 
-            if (!mapping) {
-                continue;
+        const usePopularityProjection =
+            this.projectionService &&
+            (await this.projectionService.isProjectionReady(CATALOG_PROJECTION_NAMES.POPULARITY));
+
+        if (usePopularityProjection && this.projectionService) {
+            const projRes = await this.projectionService.getPopularServicesFromProjection(
+                uniqueServiceIds,
+                20,
+            );
+            degradedMeta = projRes._meta;
+            for (const row of projRes.data) {
+                if (row.activeContractCount <= 0 && row.totalUsageCount <= 0) {
+                    continue;
+                }
+                serviceCountMap.set(row.serviceId, {
+                    serviceId: row.serviceId,
+                    providerId: providerByServiceId.get(row.serviceId) || "",
+                    count: row.activeContractCount > 0 ? row.activeContractCount : row.totalUsageCount,
+                });
+            }
+        } else {
+            const servicePriceIds = servicePriceMappings.map(
+                (item) => item.servicePriceId,
+            );
+
+            const popular = await this.secureRpc.send<PopularServicePrice[]>(
+                this.contractClient,
+                {
+                    cmd: CustomerPatterns.GET_POPULAR_SERVICES,
+                },
+                {
+                    servicePriceIds,
+                    limit: 20,
+                },
+            );
+
+            if (!popular || popular.length === 0) {
+                return {
+                    categories: categoryResult,
+                    popularServices: [],
+                };
             }
 
-            const current = serviceCountMap.get(mapping.serviceId);
+            /*
+             * ============================================================
+             * 4. Mapping:
+             *
+             * servicePriceId
+             *      ↓
+             * serviceId
+             *      ↓
+             * providerId
+             * ============================================================
+             */
 
-            if (current) {
-                current.count += item.count;
-            } else {
-                serviceCountMap.set(mapping.serviceId, {
-                    serviceId: mapping.serviceId,
-                    providerId: mapping.providerId,
-                    count: item.count,
-                });
+            const servicePriceMap = new Map<string, ServicePriceMapping>(
+                servicePriceMappings.map((item) => [item.servicePriceId, item]),
+            );
+
+            /*
+             * ============================================================
+             * 5. Gom nhiều ServicePrice về cùng một Service
+             *
+             * Ví dụ:
+             *
+             * Service A
+             * ├── Price A1 → 20
+             * └── Price A2 → 10
+             *
+             * Service A = 30
+             * ============================================================
+             */
+
+            for (const item of popular) {
+                const mapping = servicePriceMap.get(item.servicePriceId);
+
+                if (!mapping) {
+                    continue;
+                }
+
+                const current = serviceCountMap.get(mapping.serviceId);
+
+                if (current) {
+                    current.count += item.count;
+                } else {
+                    serviceCountMap.set(mapping.serviceId, {
+                        serviceId: mapping.serviceId,
+                        providerId: mapping.providerId,
+                        count: item.count,
+                    });
+                }
             }
         }
 
@@ -217,6 +256,7 @@ export class CustomerCategoriesService {
             return {
                 categories: categoryResult,
                 popularServices: [],
+                ...(degradedMeta ? { _meta: degradedMeta } : {}),
             };
         }
 
@@ -282,6 +322,7 @@ export class CustomerCategoriesService {
             return {
                 categories: categoryResult,
                 popularServices: [],
+                ...(degradedMeta ? { _meta: degradedMeta } : {}),
             };
         }
 
@@ -297,24 +338,40 @@ export class CustomerCategoriesService {
 
         /*
          * ============================================================
-         * 9. Catalog Service gọi THẲNG Identity Service
+         * 9. Lấy thông tin Provider (ưu tiên CatalogProviderProjection — Wave 4A,
+         * fallback RPC tới Identity Service khi projection chưa COMPLETED).
          *
          * Gateway không còn gọi Identity Service.
          * ============================================================
          */
 
-        const providers =
-            providerIds.length > 0
-                ? await this.secureRpc.send<Provider[]>(
-                      this.identityClient,
-                      {
-                          cmd: CustomerPatterns.GET_PROVIDER_IN_POPULAR,
-                      },
-                      {
-                          providerIds,
-                      },
-                  )
-                : [];
+        let providers: Provider[] = [];
+        const useProviderProjection =
+            providerIds.length > 0 &&
+            this.projectionService &&
+            (await this.projectionService.isProjectionReady(CATALOG_PROJECTION_NAMES.PROVIDER));
+
+        if (useProviderProjection && this.projectionService) {
+            const provRes = await this.projectionService.getProvidersFromProjection(providerIds);
+            providers = provRes.data.map((p) => ({
+                id: p.id,
+                providerName: p.providerName,
+                logoUrl: p.logoUrl ?? "",
+            }));
+            if (provRes._meta) {
+                degradedMeta = degradedMeta ?? provRes._meta;
+            }
+        } else if (providerIds.length > 0) {
+            providers = await this.secureRpc.send<Provider[]>(
+                this.identityClient,
+                {
+                    cmd: CustomerPatterns.GET_PROVIDER_IN_POPULAR,
+                },
+                {
+                    providerIds,
+                },
+            );
+        }
 
         /*
          * ============================================================
@@ -397,6 +454,7 @@ export class CustomerCategoriesService {
         return {
             categories: categoryResult,
             popularServices,
+            ...(degradedMeta ? { _meta: degradedMeta } : {}),
         };
     }
 

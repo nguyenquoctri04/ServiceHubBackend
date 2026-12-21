@@ -124,6 +124,7 @@ describe('Phase 7.1: Tamper-Proofing & Integrity Verification Test Suite', () =>
         where: { id: 'c-1' },
         data: {
           isExecutionPaused: true,
+          revision: { increment: 1 },
           updatedAt: now,
         },
       });

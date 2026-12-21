@@ -515,7 +515,20 @@ export class PropertiesService {
   ) {
     const floor = await this.prisma.floor.findFirst({
       where: { id: dto.floorId, block: { property: { providerId } } },
-      select: { id: true, block: { select: { propertyId: true } } },
+      select: {
+        id: true,
+        floorName: true,
+        status: true,
+        block: {
+          select: {
+            id: true,
+            blockName: true,
+            status: true,
+            propertyId: true,
+            property: { select: { propertyName: true, status: true } },
+          },
+        },
+      },
     });
     if (!floor) {
       throw new RpcException({ statusCode: 404, message: 'Không tìm thấy tầng.' });
@@ -527,7 +540,7 @@ export class PropertiesService {
         propertyId: floor.block.propertyId,
         property: { providerId },
       },
-      select: { id: true },
+      select: { id: true, typeName: true },
     });
     if (!roomType) {
       throw new RpcException({ statusCode: 400, message: 'Loại phòng không thuộc bất động sản này.' });
@@ -554,8 +567,18 @@ export class PropertiesService {
         providerId,
         {
           roomId: created.id,
+          providerId,
           floorId: created.floorId,
+          floorName: (floor as any).floorName ?? null,
+          floorStatus: (floor as any).status ?? null,
+          blockId: (floor as any).block?.id ?? null,
+          blockName: (floor as any).block?.blockName ?? null,
+          blockStatus: (floor as any).block?.status ?? null,
+          propertyId: (floor as any).block?.propertyId ?? null,
+          propertyName: (floor as any).block?.property?.propertyName ?? null,
+          propertyStatus: (floor as any).block?.property?.status ?? null,
           roomTypeId: created.roomTypeId,
+          roomTypeName: (roomType as any).typeName ?? null,
           roomNumber: created.roomNumber,
           status: created.status,
           revision: (created as any).revision ?? 1,
@@ -657,13 +680,26 @@ export class PropertiesService {
     if (!floorId) throw new RpcException({ statusCode: 400, message: 'Phòng phải thuộc một tầng.' });
     const floor = await this.prisma.floor.findFirst({
       where: { id: floorId, block: { property: { providerId } } },
-      select: { id: true, block: { select: { propertyId: true } } },
+      select: {
+        id: true,
+        floorName: true,
+        status: true,
+        block: {
+          select: {
+            id: true,
+            blockName: true,
+            status: true,
+            propertyId: true,
+            property: { select: { propertyName: true, status: true } },
+          },
+        },
+      },
     });
     if (!floor) throw new RpcException({ statusCode: 400, message: 'Tầng không thuộc bất động sản của bạn.' });
 
     const roomType = await this.prisma.roomType.findFirst({
       where: { id: dto.roomTypeId ?? room.roomTypeId, propertyId: floor.block.propertyId, property: { providerId } },
-      select: { id: true },
+      select: { id: true, typeName: true },
     });
     if (!roomType) throw new RpcException({ statusCode: 400, message: 'Loại phòng không thuộc bất động sản của tầng đã chọn.' });
 
@@ -694,8 +730,18 @@ export class PropertiesService {
           providerId,
           {
             roomId: updated.id,
+            providerId,
             floorId: updated.floorId,
+            floorName: (floor as any).floorName ?? null,
+            floorStatus: (floor as any).status ?? null,
+            blockId: (floor as any).block?.id ?? null,
+            blockName: (floor as any).block?.blockName ?? null,
+            blockStatus: (floor as any).block?.status ?? null,
+            propertyId: (floor as any).block?.propertyId ?? null,
+            propertyName: (floor as any).block?.property?.propertyName ?? null,
+            propertyStatus: (floor as any).block?.property?.status ?? null,
             roomTypeId: updated.roomTypeId,
+            roomTypeName: (updated as any).roomType?.typeName ?? (roomType as any).typeName ?? null,
             roomNumber: updated.roomNumber,
             status: updated.status,
             revision: updated.revision ?? 1,

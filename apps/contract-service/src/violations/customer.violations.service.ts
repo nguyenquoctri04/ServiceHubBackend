@@ -1,7 +1,8 @@
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { BillingEventPatterns, ContractEventPatterns, NotificationPatterns, OutboxService, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, ViolationEventPatterns, scrubPiiPermanently } from "@app/common";
+import { ContractProjectionProducerService } from "../projections/contract-projection-producer.service";
 import { AppealStatus, Prisma, RestrictionScopeType, ViolationActionType } from "@prisma/client-contract";
 import { PrismaService } from "../prisma/prisma.service";
 
@@ -25,6 +26,7 @@ export class CustomerViolationsService {
         @Inject("BILLING_SERVICE") private readonly billingClient: ClientProxy,
         private readonly secureRpc: SecureRpcService,
         private readonly outboxService: OutboxService,
+        @Optional() private readonly syncProducer?: ContractProjectionProducerService,
     ) { }
 
     async getViolationRules() {
@@ -762,7 +764,7 @@ export class CustomerViolationsService {
                         throw new RpcException({ statusCode: 400, message: "Không thể hạn chế theo dịch vụ vì báo cáo không gắn với dịch vụ cụ thể." });
                     }
 
-                    await tx.restriction.create({
+                    const createdRestriction = await tx.restriction.create({
                         data: {
                             violationActionId: action.id,
                             providerId: resolvedLiableParty === "PROVIDER" ? item.providerId :
@@ -778,6 +780,9 @@ export class CustomerViolationsService {
                             updatedAt: now,
                         },
                     });
+                    if (this.syncProducer && createdRestriction) {
+                        await this.syncProducer.enqueueRestrictionSynced(tx, createdRestriction);
+                    }
                 }
 
                 const nextStatus = actionType === ViolationActionType.NO_ACTION ? "REJECTED" : "RESOLVED";

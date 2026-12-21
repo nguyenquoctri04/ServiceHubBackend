@@ -4,6 +4,7 @@ import { randomInt } from 'crypto';
 import { BillingEventPatterns, EventEnvelope, InboxService, OutboxService, SecureRpcService } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { PrismaService } from '../prisma/prisma.service';
+import { BillingProjectionProducerService } from '../projections/billing-projection-producer.service';
 
 function startOfVietnamDay(value: Date): Date {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(value);
@@ -21,6 +22,7 @@ export class BillingDomainEventsConsumer {
     private readonly outboxService: OutboxService,
     @Optional() @Inject('CONTRACT_SERVICE') private readonly contractClient?: ClientProxy,
     @Optional() private readonly secureRpc?: SecureRpcService,
+    @Optional() private readonly syncProducer?: BillingProjectionProducerService,
   ) {}
 
   /** Create one idempotent final-settlement invoice from the contract-owned API snapshot. */
@@ -207,7 +209,7 @@ export class BillingDomainEventsConsumer {
             created = await this.prisma.$transaction(async (tx) => {
               const duplicate = await tx.invoice.findFirst({ where: { contractId, purpose: 'CONTRACT_SETTLEMENT' }, select: { id: true } });
               if (duplicate) return true;
-              await tx.invoice.create({
+              const created = await tx.invoice.create({
                 data: {
                   invoiceNumber,
                   providerId: context.providerId,
@@ -228,6 +230,7 @@ export class BillingDomainEventsConsumer {
                   }] },
                 },
               });
+              await this.syncProducer?.enqueueInvoiceSummarySynced(tx, created);
               return true;
             });
           } catch (error: any) {
@@ -342,6 +345,7 @@ export class BillingDomainEventsConsumer {
             executionId: payload.executionId,
           },
         });
+        await this.syncProducer?.enqueueInvoiceSummarySynced(tx, invoice);
       });
 
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);

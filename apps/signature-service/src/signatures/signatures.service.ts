@@ -15,6 +15,7 @@ import { mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { PrismaService } from "../prisma/prisma.service";
 import { KeysService } from "../keys/keys.service";
+import { SignatureProjectionService } from "../projections/signature-projection.service";
 
 const execFileAsync = promisify(execFile);
 
@@ -41,6 +42,9 @@ export class SignaturesService {
 
         @Optional()
         private readonly outboxService?: OutboxService,
+
+        @Optional()
+        private readonly projectionService?: SignatureProjectionService,
     ) { }
 
     async signContract(input: {
@@ -478,20 +482,42 @@ export class SignaturesService {
     }
 
     async verifyContractSignatures(contractFileId: string) {
-        // 1. Lấy thông tin contract file hiện tại từ contract-service
-        const fileInfo = await this.secureRpc.send<{
+        // 1. Ưu tiên đọc hash & thông tin file từ Local Read Model khi Projection đã COMPLETED,
+        // fallback về Bounded RPC tới contract-service nếu chưa backfill xong hoặc bản ghi chưa sync.
+        let fileInfo: {
             contractFileId: string;
             hashContract: string;
             providerIdentityId: string | null;
             customerId: string;
-        }>(
-            this.contractClient,
-            { cmd: CustomerPatterns.GET_CONTRACT_FILE_HASH_FOR_VERIFY },
-            {
-                contractFileId,
-                identityId: undefined,
-            },
-        );
+        } | null = null;
+
+        if (this.projectionService && (await this.projectionService.isProjectionReady())) {
+            const projRes = await this.projectionService.getContractFileFromProjection(contractFileId);
+            if (projRes.data && !projRes.data.isDeleted && projRes.data.hashContract) {
+                fileInfo = {
+                    contractFileId: projRes.data.id,
+                    hashContract: projRes.data.hashContract,
+                    providerIdentityId: projRes.data.providerIdentityId,
+                    customerId: projRes.data.customerId,
+                };
+            }
+        }
+
+        if (!fileInfo) {
+            fileInfo = await this.secureRpc.send<{
+                contractFileId: string;
+                hashContract: string;
+                providerIdentityId: string | null;
+                customerId: string;
+            }>(
+                this.contractClient,
+                { cmd: CustomerPatterns.GET_CONTRACT_FILE_HASH_FOR_VERIFY },
+                {
+                    contractFileId,
+                    identityId: undefined,
+                },
+            );
+        }
 
         const signatures = await this.prisma.contractSignature.findMany({
             where: {

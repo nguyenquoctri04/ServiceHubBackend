@@ -8,6 +8,7 @@ import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { createHash } from 'node:crypto';
 import { ContractPdfRendererService } from './contract-pdf-renderer.service';
 import { ContractRealtimeService } from './contract-realtime.service';
+import { ContractProjectionProducerService } from '../projections/contract-projection-producer.service';
 import { PenaltyCapValidatorService } from '../triggers/validators/penalty-cap-validator.service';
 import {
   findTermOverlapWithTemplate,
@@ -153,7 +154,12 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     private readonly penaltyCapValidator: PenaltyCapValidatorService,
     @Optional() private readonly redisService?: RedisService,
     @Optional() @Inject('BILLING_SERVICE') private readonly billingClient?: ClientProxy,
+    @Optional() private readonly syncProducer?: ContractProjectionProducerService,
   ) { }
+
+  private runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+    return this.syncProducer ? this.syncProducer.runInTx(fn) : fn(this.prisma);
+  }
 
   async onModuleInit() {
     this.reconcileBrokenContractFiles().catch((err) => {
@@ -516,6 +522,10 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         include: { services: true, terms: true }
       });
 
+      if (this.syncProducer && contract) {
+        await this.syncProducer.enqueueContractSynced(tx, contract, contract.services);
+      }
+
       return contract;
     });
   }
@@ -846,7 +856,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      return tx.contract.update({
+      const updatedRow = await tx.contract.update({
         where: { id: contractId },
         data: {
           ...(dto.roomId !== undefined && { roomId: dto.roomId }),
@@ -854,6 +864,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           ...(dto.endDate !== undefined && { endDate: dto.endDate ? new Date(dto.endDate) : null }),
           ...(dto.requireSignature !== undefined && { requireSignature: dto.requireSignature }),
           ...(contractNumber !== existing.contractNumber && { contractNumber }),
+          revision: { increment: 1 },
           updatedAt: new Date(),
           ...(finalServices !== undefined && {
             services: {
@@ -879,6 +890,8 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         },
         include: { services: true, terms: { include: { term: true } }, files: { orderBy: { id: 'desc' }, take: 1 } },
       });
+      await this.syncProducer?.enqueueContractSynced(tx, updatedRow, updatedRow.services);
+      return updatedRow;
     };
 
     const updated = typeof this.prisma.$transaction === 'function'
@@ -1007,6 +1020,10 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           status: nextStatus,
         },
       });
+
+      if (this.syncProducer && updated) {
+        await this.syncProducer.enqueueContractSynced(tx, updated, updated.services);
+      }
 
       return updated;
     });
@@ -1334,13 +1351,25 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     });
 
     if (existingFile) {
-      return this.prisma.contractFile.update({
-        where: { id: existingFile.id },
-        data: { pdfUrl, hashContract },
+      return this.runInTx(async (tx) => {
+        const updatedFile = await tx.contractFile.update({
+          where: { id: existingFile.id },
+          data: { pdfUrl, hashContract, revision: { increment: 1 } },
+        });
+        if (this.syncProducer && updatedFile) {
+          await this.syncProducer.enqueueContractFileSynced(tx, updatedFile);
+        }
+        return updatedFile;
       });
     }
 
-    return this.prisma.contractFile.create({ data: { contractId, pdfUrl, hashContract } });
+    return this.runInTx(async (tx) => {
+      const createdFile = await tx.contractFile.create({ data: { contractId, pdfUrl, hashContract } });
+      if (this.syncProducer && createdFile) {
+        await this.syncProducer.enqueueContractFileSynced(tx, createdFile);
+      }
+      return createdFile;
+    });
   }
 
   private async uploadContractSnapshot(contractFileName: string, content: Buffer): Promise<string> {
@@ -1423,9 +1452,15 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       throw new RpcException({ statusCode: 400, message: 'Invalid status for revoke' });
     }
 
-    const updated = await this.prisma.contract.update({
-      where: { id: contractId },
-      data: { status: ContractStatus.DRAFT, updatedAt: new Date() }
+    const updated = await this.runInTx(async (tx) => {
+      const next = await tx.contract.update({
+        where: { id: contractId },
+        data: { status: ContractStatus.DRAFT, revision: { increment: 1 }, updatedAt: new Date() },
+      });
+      if (this.syncProducer && next) {
+        await this.syncProducer.enqueueContractSynced(tx, next);
+      }
+      return next;
     });
 
     this.contractRealtime.emitStatusChanged({
@@ -1493,6 +1528,9 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
             decisionNote: 'Hợp đồng gốc đã bị hủy.',
           },
         });
+      }
+      if (this.syncProducer && updated) {
+        await this.syncProducer.enqueueContractSynced(tx, updated);
       }
 
       await this.outboxService.publishLocal(tx, {
@@ -2170,20 +2208,28 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
 
   async liftRestriction(providerId: string, restrictionId: string) {
     const now = new Date();
-    const result = await this.prisma.restriction.updateMany({
-      where: {
-        id: restrictionId,
-        providerId,
-        scopeType: 'PROVIDER',
-        isDeleted: false,
-        endAt: null,
-      },
-      data: { endAt: now, updatedAt: now },
+    return this.runInTx(async (tx) => {
+      const result = await tx.restriction.updateMany({
+        where: {
+          id: restrictionId,
+          providerId,
+          scopeType: 'PROVIDER',
+          isDeleted: false,
+          endAt: null,
+        },
+        data: { endAt: now, revision: { increment: 1 }, updatedAt: now },
+      });
+      if (result.count !== 1) {
+        throw new RpcException({ statusCode: 404, message: 'Không tìm thấy lệnh chặn đang hiệu lực' });
+      }
+      if (this.syncProducer && tx.restriction?.findUnique) {
+        const latest = await tx.restriction.findUnique({ where: { id: restrictionId } });
+        if (latest) {
+          await this.syncProducer.enqueueRestrictionSynced(tx, { ...latest, isDeleted: true });
+        }
+      }
+      return { success: true };
     });
-    if (result.count !== 1) {
-      throw new RpcException({ statusCode: 404, message: 'Không tìm thấy lệnh chặn đang hiệu lực' });
-    }
-    return { success: true };
   }
 
   async blockCustomer(payload: { providerId: string; customerId: string; reason: string; blockBy: string; contractId?: string }) {
@@ -2273,6 +2319,20 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           }
         }
       });
+      if (this.syncProducer && tx.restriction?.findFirst) {
+        const createdRestriction = await tx.restriction.findFirst({
+          where: {
+            providerId: payload.providerId,
+            customerId: payload.customerId,
+            scopeType: 'PROVIDER',
+            isDeleted: false,
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (createdRestriction) {
+          await this.syncProducer.enqueueRestrictionSynced(tx, createdRestriction);
+        }
+      }
       return { success: true, violationCase };
     }, { isolationLevel: 'Serializable' });
   }
@@ -2618,11 +2678,23 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           30_000,
         );
         if (!renewalCheck?.canActivate) {
-          const cancelled = await this.prisma.contract.updateMany({
-            where: { id: contract.id, status: { in: [ContractStatus.PENDING_PAYMENT, ContractStatus.WAIT] } },
-            data: { status: ContractStatus.CANCELLED, updatedAt: now, revision: { increment: 1 } },
+          const cancelledCount = await this.prisma.$transaction(async (tx) => {
+            const cancelled = await tx.contract.updateMany({
+              where: { id: contract.id, status: { in: [ContractStatus.PENDING_PAYMENT, ContractStatus.WAIT] } },
+              data: { status: ContractStatus.CANCELLED, updatedAt: now, revision: { increment: 1 } },
+            });
+            if (cancelled.count > 0 && this.syncProducer && tx.contract?.findUnique) {
+              const latest = await tx.contract.findUnique({
+                where: { id: contract.id },
+                include: { services: { select: { servicePriceId: true, quantity: true } } },
+              });
+              if (latest) {
+                await this.syncProducer.enqueueContractSynced(tx, latest, latest.services);
+              }
+            }
+            return cancelled.count;
           });
-          if (cancelled.count) {
+          if (cancelledCount) {
             this.contractRealtime.emitStatusChanged({
               contractId: contract.id,
               status: ContractStatus.CANCELLED,
@@ -2681,6 +2753,9 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
             activatedAt: now.toISOString(),
           },
         });
+        if (this.syncProducer && c) {
+          await this.syncProducer.enqueueContractSynced(tx, c);
+        }
 
         return c;
       });
@@ -3345,7 +3420,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       createdAt: now,
     }));
 
-    return tx.contract.create({
+    const createdRenewal = await tx.contract.create({
       data: {
         contractNumber: newContractNumber,
         providerId,
@@ -3373,6 +3448,8 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       },
       include: { services: true, terms: { include: { term: true } }, files: true },
     });
+    await this.syncProducer?.enqueueContractSynced(tx, createdRenewal, createdRenewal.services);
+    return createdRenewal;
   }
 
   /**

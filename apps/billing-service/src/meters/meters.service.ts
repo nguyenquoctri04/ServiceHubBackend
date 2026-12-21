@@ -3,7 +3,15 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
 import { OcrService } from '../ocr/ocr.service';
 import { Prisma, Meter } from '@prisma/client-billing';
-import { CatalogPatterns, MeteringEventPatterns, OutboxService, ProviderContractPatterns, SecureRpcService } from '@app/common';
+import {
+  CatalogPatterns,
+  DegradedMeta,
+  MeteringEventPatterns,
+  OutboxService,
+  ProviderContractPatterns,
+  SecureRpcService,
+} from '@app/common';
+import { BILLING_PROJECTION_NAMES, BillingProjectionService } from '../projections/billing-projection.service';
 import { CreateMeterDto } from '@app/common/dto/billing/create-meter.dto';
 import { UpdateMeterDto } from '@app/common/dto/billing/update-meter.dto';
 import { ExcelRowDto } from './dto/meter.dto';
@@ -24,6 +32,7 @@ export class MetersService {
     @Inject('CONTRACT_SERVICE') private readonly contractClient: ClientProxy,
     private readonly secureRpc: SecureRpcService,
     @Optional() private readonly outboxService?: OutboxService,
+    @Optional() private readonly projectionService?: BillingProjectionService,
   ) {}
 
   async findMeters(payload: { providerId: string; page?: string; limit?: string; roomId?: string; status?: 'ACTIVE' | 'INACTIVE' }) {
@@ -536,10 +545,51 @@ export class MetersService {
     const roomIds = [...new Set(rows.map(r => r.roomId).filter(Boolean))];
     const contractIds = [...new Set(rows.map(r => r.contractId).filter(Boolean))];
 
+    const unavailableDependencies: string[] = [];
+    let degradedMeta: DegradedMeta | undefined;
+
+    const useRoomProj =
+      roomIds.length > 0 &&
+      this.projectionService &&
+      (await this.projectionService.isProjectionReady(BILLING_PROJECTION_NAMES.ROOM));
+    const useContractProj =
+      contractIds.length > 0 &&
+      this.projectionService &&
+      (await this.projectionService.isProjectionReady(BILLING_PROJECTION_NAMES.CONTRACT));
+
     const [rooms, contractsMap] = await Promise.all([
-      roomIds.length > 0 ? this.secureRpc.send<any[]>(this.catalogClient, { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER }, { providerId, roomIds }).catch(() => []) : [],
-      contractIds.length > 0 ? this.secureRpc.send<any>(this.contractClient, { cmd: ProviderContractPatterns.FIND_BY_IDS }, { providerId, contractIds }).catch(() => ({})) : {}
+      roomIds.length > 0
+        ? useRoomProj && this.projectionService
+          ? this.projectionService.getRoomsByIdsFromProjection(providerId, roomIds).then((res) => {
+              if (res._meta) degradedMeta = res._meta;
+              return res.data;
+            })
+          : this.secureRpc.send<any[]>(this.catalogClient, { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER }, { providerId, roomIds }).catch(() => {
+              unavailableDependencies.push('catalog-service');
+              return [];
+            })
+        : [],
+      contractIds.length > 0
+        ? useContractProj && this.projectionService
+          ? this.projectionService.getContractsByIdsFromProjection(providerId, contractIds).then((res) => {
+              if (res._meta && !degradedMeta) degradedMeta = res._meta;
+              return res.data;
+            })
+          : this.secureRpc.send<any>(this.contractClient, { cmd: ProviderContractPatterns.FIND_BY_IDS }, { providerId, contractIds }).catch(() => {
+              unavailableDependencies.push('contract-service');
+              return {};
+            })
+        : {}
     ]);
+    if (unavailableDependencies.length > 0 && !degradedMeta) {
+      degradedMeta = {
+        degraded: true,
+        stale: true,
+        lastSyncedAt: null,
+        unavailableDependencies,
+        reason: 'UPSTREAM_VALIDATION_UNAVAILABLE',
+      };
+    }
     const roomsMap = Object.fromEntries((rooms || []).map((r: any) => [r.id, r]));
 
     const meterIds = [...new Set(rows.map(r => r.meterId).filter(Boolean))];
@@ -612,17 +662,37 @@ export class MetersService {
       return { row, isValid, errors };
     });
 
-    return { preview: results };
+    return {
+      preview: results,
+      ...(degradedMeta ? { _meta: degradedMeta } : {}),
+    };
   }
 
   async confirmImport(providerId: string, rows: ExcelRowDto[], recordedBy: string) {
     const roomIds = [...new Set(rows.map(r => r.roomId).filter(Boolean))];
     const contractIds = [...new Set(rows.map(r => r.contractId).filter(Boolean))];
 
-    // 1. Batch fetch external data
+    const useRoomProj =
+      roomIds.length > 0 &&
+      this.projectionService &&
+      (await this.projectionService.isProjectionReady(BILLING_PROJECTION_NAMES.ROOM));
+    const useContractProj =
+      contractIds.length > 0 &&
+      this.projectionService &&
+      (await this.projectionService.isProjectionReady(BILLING_PROJECTION_NAMES.CONTRACT));
+
+    // 1. Batch fetch validation context (CQRS Projection if COMPLETED, fail-closed RPC otherwise — no silent fallback on write)
     const [rooms, contractsMap] = await Promise.all([
-      roomIds.length > 0 ? this.secureRpc.send<any[]>(this.catalogClient, { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER }, { providerId, roomIds }).catch(() => []) : [],
-      contractIds.length > 0 ? this.secureRpc.send<any>(this.contractClient, { cmd: ProviderContractPatterns.FIND_BY_IDS }, { providerId, contractIds }).catch(() => ({})) : {}
+      roomIds.length > 0
+        ? useRoomProj && this.projectionService
+          ? this.projectionService.getRoomsByIdsFromProjection(providerId, roomIds).then((res) => res.data)
+          : this.secureRpc.send<any[]>(this.catalogClient, { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER }, { providerId, roomIds })
+        : [],
+      contractIds.length > 0
+        ? useContractProj && this.projectionService
+          ? this.projectionService.getContractsByIdsFromProjection(providerId, contractIds).then((res) => res.data)
+          : this.secureRpc.send<any>(this.contractClient, { cmd: ProviderContractPatterns.FIND_BY_IDS }, { providerId, contractIds })
+        : {}
     ]);
     const roomsMap = Object.fromEntries((rooms || []).map((r: any) => [r.id, r]));
 

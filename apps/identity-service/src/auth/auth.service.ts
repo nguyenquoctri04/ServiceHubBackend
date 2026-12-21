@@ -1,7 +1,8 @@
 import { IdentityStatus } from "@prisma/client-identity";
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable, Logger, Optional } from "@nestjs/common";
 import { RpcException } from "@nestjs/microservices";
 import { PrismaService } from "../prisma/prisma.service";
+import { IdentityProjectionProducerService } from "../projections/identity-projection-producer.service";
 import { RegisterDto } from "./dto/register.dto";
 import { LoginDto } from "./dto/login.dto";
 import * as bcrypt from "bcrypt";
@@ -10,7 +11,11 @@ import * as bcrypt from "bcrypt";
 export class AuthService {
     private readonly logger = new Logger(AuthService.name);
 
-    constructor(private readonly prisma: PrismaService) {}
+    constructor(
+        private readonly prisma: PrismaService,
+        @Optional()
+        private readonly syncProducer?: IdentityProjectionProducerService,
+    ) {}
 
     async register(dto: RegisterDto & { ipAddress?: string }) {
         const email = dto.email ? dto.email.trim().toLowerCase() : "";
@@ -64,17 +69,30 @@ export class AuthService {
         const passwordHash = await bcrypt.hash(dto.password, 10);
 
         // 4. Create Identity matching exact Prisma schema
-        const newIdentity = await this.prisma.identity.create({
-            data: {
-                email: dto.email,
-                phone: dto.phoneNumber || "",
-                passwordHash,
-                roleId: role.id,
-                status: "ACTIVE",
-                isEkycVerified: false,
-                createdAt: new Date(),
-                updatedAt: new Date(),
-            },
+        const runTx = <T>(fn: (tx: any) => Promise<T>): Promise<T> =>
+            this.syncProducer
+                ? this.syncProducer.runInTx(fn)
+                : typeof (this.prisma as any).$transaction === "function"
+                  ? (this.prisma as any).$transaction(fn)
+                  : fn(this.prisma);
+
+        const newIdentity = await runTx(async (tx) => {
+            const created = await tx.identity.create({
+                data: {
+                    email: dto.email,
+                    phone: dto.phoneNumber || "",
+                    passwordHash,
+                    roleId: role.id,
+                    status: "ACTIVE",
+                    isEkycVerified: false,
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                },
+            });
+            if (this.syncProducer && created) {
+                await this.syncProducer.enqueueUserDisplaySynced(tx, created);
+            }
+            return created;
         });
 
         return {

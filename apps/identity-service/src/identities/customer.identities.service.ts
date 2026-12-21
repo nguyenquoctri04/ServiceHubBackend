@@ -2,9 +2,11 @@ import {
     BadRequestException,
     Injectable,
     NotFoundException,
+    Optional,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { PrismaService } from "../prisma/prisma.service";
+import { IdentityProjectionProducerService } from "../projections/identity-projection-producer.service";
 import { ServiceDetailProvider } from "@app/common/dto/customer/catalog";
 import { RpcException } from "@nestjs/microservices";
 import { CustomerInformation } from "@app/common/dto/customer/identity";
@@ -22,6 +24,8 @@ export class CustomerIdentitiesService {
         private readonly prisma: PrismaService,
         private readonly configService: ConfigService,
         private readonly redisService: RedisService,
+        @Optional()
+        private readonly syncProducer?: IdentityProjectionProducerService,
     ) {}
 
     async getBanks() {
@@ -90,15 +94,40 @@ export class CustomerIdentitiesService {
             });
         }
 
-        const updated = await this.prisma.identity.update({
-            where: { id: identity.id },
-            data: {
-                bin: bank.bin,
-                nameBank: bank.name,
-                numberCard,
-                updatedAt: new Date(),
-            },
-            select: { bin: true, nameBank: true, numberCard: true },
+        const runTx = <T>(fn: (tx: any) => Promise<T>): Promise<T> =>
+            this.syncProducer
+                ? this.syncProducer.runInTx(fn)
+                : typeof (this.prisma as any).$transaction === "function"
+                  ? (this.prisma as any).$transaction(fn)
+                  : fn(this.prisma);
+
+        const updated = await runTx(async (tx) => {
+            const next = await tx.identity.update({
+                where: { id: identity.id },
+                data: {
+                    bin: bank.bin,
+                    nameBank: bank.name,
+                    numberCard,
+                    revision: { increment: 1 },
+                    payoutProfileVersion: { increment: 1 },
+                    updatedAt: new Date(),
+                },
+                select: {
+                    id: true,
+                    status: true,
+                    isEkycVerified: true,
+                    piiErasedAt: true,
+                    revision: true,
+                    updatedAt: true,
+                    bin: true,
+                    nameBank: true,
+                    numberCard: true,
+                },
+            });
+            if (this.syncProducer && next) {
+                await this.syncProducer.enqueueUserDisplaySynced(tx, next);
+            }
+            return next;
         });
         await this.redisService.del(verificationKey).catch(() => undefined);
 

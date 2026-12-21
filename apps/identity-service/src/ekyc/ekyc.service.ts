@@ -3,6 +3,7 @@ import {
     Injectable,
     Logger,
     NotFoundException,
+    Optional,
     ServiceUnavailableException,
 } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
@@ -10,6 +11,7 @@ import { ConfigService } from '@nestjs/config';
 import { firstValueFrom } from 'rxjs';
 import FormData = require('form-data');
 import { PrismaService } from '../prisma/prisma.service';
+import { IdentityProjectionProducerService } from '../projections/identity-projection-producer.service';
 import { SubmitEkycDto, OcrDto, VerifyFaceDto } from './dto/submit-ekyc.dto';
 
 /** Response trả về từ Python FastAPI /ekyc/ocr */
@@ -55,10 +57,20 @@ export class EkycService {
         private readonly prisma: PrismaService,
         private readonly httpService: HttpService,
         private readonly config: ConfigService,
+        @Optional() private readonly syncProducer?: IdentityProjectionProducerService,
     ) {
         this.aiServiceUrl =
             this.config.get<string>('EKYC_AI_SERVICE_URL') ??
             'http://localhost:8000';
+    }
+
+    private runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+        if (this.syncProducer) {
+            return this.syncProducer.runInTx(fn);
+        }
+        return typeof (this.prisma as any).$transaction === 'function'
+            ? (this.prisma as any).$transaction(fn)
+            : fn(this.prisma);
     }
 
     async submitVerification(dto: SubmitEkycDto) {
@@ -116,9 +128,17 @@ export class EkycService {
 
         // 4. Nếu pass → cập nhật isEkycVerified = true
         if (aiResult.success && aiResult.face_matched) {
-            await this.prisma.identity.update({
-                where: { id: dto.identityId },
-                data:  { isEkycVerified: true },
+            await this.runInTx(async (tx) => {
+                const updatedIdentity = await tx.identity.update({
+                    where: { id: dto.identityId },
+                    data: { isEkycVerified: true, revision: { increment: 1 }, updatedAt: new Date() },
+                });
+                if (this.syncProducer && updatedIdentity) {
+                    await this.syncProducer.enqueueUserDisplaySynced(tx, {
+                        ...updatedIdentity,
+                        fullName: aiResult.ocr_info?.full_name ?? null,
+                    });
+                }
             });
 
             this.logger.log(`eKYC PASSED for identity: ${dto.identityId}, similarity: ${aiResult.face_similarity}`);
@@ -270,10 +290,16 @@ export class EkycService {
                 where: { identityId },
             });
 
-            await tx.identity.update({
+            const updatedIdentity = await tx.identity.update({
                 where: { id: identityId },
-                data: { isEkycVerified: false, updatedAt: new Date() },
+                data: { isEkycVerified: false, revision: { increment: 1 }, updatedAt: new Date() },
             });
+            if (this.syncProducer && updatedIdentity) {
+                await this.syncProducer.enqueueUserDisplaySynced(tx, {
+                    ...updatedIdentity,
+                    fullName: 'Người dùng',
+                });
+            }
         });
 
         this.logger.log(`eKYC RESET completed for identity: ${identityId}`);
@@ -338,9 +364,17 @@ export class EkycService {
                 },
             });
 
-            await this.prisma.identity.update({
-                where: { id: dto.identityId },
-                data:  { isEkycVerified: true },
+            await this.runInTx(async (tx) => {
+                const updatedIdentity = await tx.identity.update({
+                    where: { id: dto.identityId },
+                    data: { isEkycVerified: true, revision: { increment: 1 }, updatedAt: new Date() },
+                });
+                if (this.syncProducer && updatedIdentity) {
+                    await this.syncProducer.enqueueUserDisplaySynced(tx, {
+                        ...updatedIdentity,
+                        fullName: aiResult.ocr_info?.full_name ?? null,
+                    });
+                }
             });
 
             this.logger.log(`eKYC PASSED for identity: ${dto.identityId}, similarity: ${aiResult.face_similarity}`);

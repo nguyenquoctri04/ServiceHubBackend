@@ -108,7 +108,7 @@ describe('IdentitiesService — admin user management', () => {
 
       expect(prisma.identity.update).toHaveBeenCalledWith({
         where: { id: 'u1' },
-        data: { status: 'ACTIVE' },
+        data: expect.objectContaining({ status: 'ACTIVE' }),
       });
       expect(res.status).toBe('ACTIVE');
       expect(res.previousStatus).toBe('SUSPENDED');
@@ -129,7 +129,7 @@ describe('IdentitiesService — admin user management', () => {
 
       expect(prisma.identity.update).toHaveBeenCalledWith({
         where: { id: 'u1' },
-        data: { status: 'INACTIVE' },
+        data: expect.objectContaining({ status: 'INACTIVE' }),
       });
       expect(res.status).toBe('SUSPENDED');
       expect(res.previousStatus).toBe('ACTIVE');

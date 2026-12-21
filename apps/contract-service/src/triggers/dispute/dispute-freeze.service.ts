@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OutboxService } from '@app/common/reliability/outbox.service';
 import { TriggerExecutionStatus } from '@prisma/client-contract';
+import { ContractProjectionProducerService } from '../../projections/contract-projection-producer.service';
 
 export interface FreezeResult {
   contractId: string;
@@ -24,6 +25,7 @@ export class DisputeFreezeService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly outboxService: OutboxService,
+    @Optional() private readonly syncProducer?: ContractProjectionProducerService,
   ) { }
 
   /**
@@ -52,7 +54,7 @@ export class DisputeFreezeService {
       // 1. Mark contract as execution paused
       const contract = await tx.contract.update({
         where: { id: contractId },
-        data: { isExecutionPaused: true },
+        data: { isExecutionPaused: true, revision: { increment: 1 } },
         select: { id: true, revision: true },
       });
 
@@ -92,6 +94,16 @@ export class DisputeFreezeService {
         },
       });
 
+      if (this.syncProducer && tx.contract?.findUnique) {
+        const fullContract = await tx.contract.findUnique({
+          where: { id: contract.id },
+          include: { services: { select: { servicePriceId: true, quantity: true } } },
+        });
+        if (fullContract) {
+          await this.syncProducer.enqueueContractSynced(tx, fullContract, fullContract.services);
+        }
+      }
+
       return {
         contractId: contract.id,
         isPaused: true,
@@ -116,7 +128,7 @@ export class DisputeFreezeService {
       // 1. Reset isExecutionPaused flag
       const contract = await tx.contract.update({
         where: { id: contractId },
-        data: { isExecutionPaused: false },
+        data: { isExecutionPaused: false, revision: { increment: 1 } },
         select: { id: true, revision: true },
       });
 
@@ -154,6 +166,16 @@ export class DisputeFreezeService {
           resumedAt: new Date().toISOString(),
         },
       });
+
+      if (this.syncProducer && tx.contract?.findUnique) {
+        const fullContract = await tx.contract.findUnique({
+          where: { id: contract.id },
+          include: { services: { select: { servicePriceId: true, quantity: true } } },
+        });
+        if (fullContract) {
+          await this.syncProducer.enqueueContractSynced(tx, fullContract, fullContract.services);
+        }
+      }
 
       return {
         contractId: contract.id,

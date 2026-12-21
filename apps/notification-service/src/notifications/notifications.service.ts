@@ -1,5 +1,6 @@
-import { BadRequestException, Inject, Injectable, Logger, NotFoundException, OnModuleInit } from "@nestjs/common";
+import { BadRequestException, Inject, Injectable, Logger, NotFoundException, OnModuleInit, Optional } from "@nestjs/common";
 import { ClientProxy } from "@nestjs/microservices";
+import { NotificationProjectionService } from "../projections/notification-projection.service";
 import {
   IdentityNotificationPatterns,
   NotificationEventType,
@@ -47,6 +48,8 @@ export class NotificationsService implements OnModuleInit {
     private readonly secureRpc: SecureRpcService,
     @Inject("IDENTITY_SERVICE")
     private readonly identityClient: ClientProxy,
+    @Optional()
+    private readonly projectionService?: NotificationProjectionService,
   ) { }
 
   async onModuleInit() {
@@ -577,6 +580,13 @@ export class NotificationsService implements OnModuleInit {
     if (identityIds.length === 0) return new Map();
 
     try {
+      const useProjection =
+        this.projectionService && (await this.projectionService.isProjectionReady());
+      if (useProjection && this.projectionService) {
+        const res = await this.projectionService.getRecipientDisplayNamesFromProjection(identityIds);
+        return new Map(res.data.map((r) => [r.identityId, r.fullName?.trim() || ""]));
+      }
+
       const identities = await this.secureRpc.send<Array<{ id: string; fullName?: string | null }>>(
         this.identityClient,
         { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },

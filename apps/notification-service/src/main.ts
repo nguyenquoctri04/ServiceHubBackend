@@ -3,6 +3,7 @@ import {
   bootstrapServiceHubMicroservice,
   SERVICE_COMMAND_QUEUES,
   SERVICE_EVENT_QUEUES,
+  SERVICE_PROJECTION_QUEUES,
   SERVICE_QUEUES,
   SERVICE_RPC_QUEUES,
 } from '@app/common';
@@ -16,6 +17,7 @@ async function bootstrap() {
     durableQueues: [
       SERVICE_COMMAND_QUEUES.NOTIFICATION,
       SERVICE_EVENT_QUEUES.NOTIFICATION,
+      SERVICE_PROJECTION_QUEUES.NOTIFICATION,
     ],
     enableHttp: true,
     httpPort: process.env.PORT_NOTIFICATION_SERVICE || 3009,

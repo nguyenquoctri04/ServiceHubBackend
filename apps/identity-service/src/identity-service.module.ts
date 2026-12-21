@@ -6,6 +6,7 @@ import { IdentitiesModule } from "./identities/identities.module";
 import { RolesModule } from "./roles/roles.module";
 import { EkycModule } from "./ekyc/ekyc.module";
 import { ProvidersModule } from "./providers/providers.module";
+import { IdentityProjectionsModule } from "./projections/identity-projections.module";
 import { CommonModule, ReliabilityModule } from "@app/common";
 
 @Module({
@@ -25,6 +26,7 @@ import { CommonModule, ReliabilityModule } from "@app/common";
     RolesModule,
     EkycModule,
     ProvidersModule,
+    IdentityProjectionsModule,
   ],
   controllers: [],
   providers: [],

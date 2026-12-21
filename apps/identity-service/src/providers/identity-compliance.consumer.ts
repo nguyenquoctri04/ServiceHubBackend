@@ -3,6 +3,7 @@ import { ClientProxy, EventPattern, Payload } from '@nestjs/microservices';
 import { Prisma, ProviderStatus } from '@prisma/client-identity';
 import { ComplianceEventPatterns, EventEnvelope, InboxService, SecureRpcService } from '@app/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { IdentityProjectionProducerService } from '../projections/identity-projection-producer.service';
 
 export interface PiiSafetyCheckResult {
   safeToPurge: boolean;
@@ -23,6 +24,7 @@ export class IdentityComplianceService {
     private readonly inboxService: InboxService,
     @Optional() @Inject('CONTRACT_SERVICE') private readonly contractClient?: ClientProxy,
     @Optional() private readonly secureRpc?: SecureRpcService,
+    @Optional() private readonly syncProducer?: IdentityProjectionProducerService,
   ) { }
 
   /**
@@ -83,17 +85,30 @@ export class IdentityComplianceService {
         return { suspended: false, reason: 'PROVIDER_NOT_FOUND' };
       }
 
-      if (provider.status !== ProviderStatus.SUSPENDED) {
-        await this.prisma.provider.update({
-          where: { id: provider.id },
-          data: {
-            status: ProviderStatus.SUSPENDED,
-            updatedAt: new Date(),
-          },
-        });
-      }
+      const runTx = <T>(fn: (tx: any) => Promise<T>): Promise<T> =>
+        this.syncProducer
+          ? this.syncProducer.runInTx(fn)
+          : typeof (this.prisma as any).$transaction === 'function'
+            ? (this.prisma as any).$transaction(fn)
+            : fn(this.prisma);
 
-      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+      await runTx(async (tx) => {
+        if (provider.status !== ProviderStatus.SUSPENDED) {
+          const updatedProvider = await tx.provider.update({
+            where: { id: provider.id },
+            data: {
+              status: ProviderStatus.SUSPENDED,
+              revision: { increment: 1 },
+              updatedAt: new Date(),
+            },
+          });
+          if (this.syncProducer && updatedProvider) {
+            await this.syncProducer.enqueueProviderSynced(tx, updatedProvider);
+          }
+        }
+
+        await this.inboxService.markProcessed(tx, consumerName, envelope.id);
+      });
       return { suspended: true, providerId: provider.id };
     } catch (err: any) {
       await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
@@ -170,8 +185,9 @@ export class IdentityComplianceService {
       const purgedAt = payload.purgedAt || new Date().toISOString();
 
       if (verificationIds.length > 0) {
-        await this.prisma.$transaction([
-          this.prisma.identityDocument.updateMany({
+        const purgedDate = new Date(purgedAt);
+        await this.prisma.$transaction(async (tx) => {
+          await tx.identityDocument.updateMany({
             where: { verificationId: { in: verificationIds } },
             data: {
               documentNumber: '***REDACTED_ND13***',
@@ -194,8 +210,8 @@ export class IdentityComplianceService {
                 legalBasis: payload.legalBasis || 'ND13/2023/ND-CP',
               } as Prisma.InputJsonValue,
             },
-          }),
-          this.prisma.identityVerification.updateMany({
+          });
+          await tx.identityVerification.updateMany({
             where: { id: { in: verificationIds } },
             data: {
               providerResponse: {
@@ -204,8 +220,48 @@ export class IdentityComplianceService {
                 contractId: payload.contractId,
               } as Prisma.InputJsonValue,
             },
-          }),
-        ]);
+          });
+          if (tx.identity?.update) {
+            const erasedIdentity = await tx.identity.update({
+              where: { id: targetIdentityId },
+              data: {
+                piiErasedAt: purgedDate,
+                revision: { increment: 1 },
+                updatedAt: new Date(),
+              },
+            });
+            if (this.syncProducer && erasedIdentity) {
+              await this.syncProducer.enqueuePiiErased(
+                tx,
+                targetIdentityId,
+                erasedIdentity.revision ?? 1,
+                purgedDate,
+              );
+            }
+          }
+        });
+      } else if (this.prisma.identity?.update) {
+        const purgedDate = new Date(purgedAt);
+        const runTx = <T>(fn: (tx: any) => Promise<T>): Promise<T> =>
+          this.syncProducer ? this.syncProducer.runInTx(fn) : fn(this.prisma);
+        await runTx(async (tx) => {
+          const erasedIdentity = await tx.identity.update({
+            where: { id: targetIdentityId },
+            data: {
+              piiErasedAt: purgedDate,
+              revision: { increment: 1 },
+              updatedAt: new Date(),
+            },
+          });
+          if (this.syncProducer && erasedIdentity) {
+            await this.syncProducer.enqueuePiiErased(
+              tx,
+              targetIdentityId,
+              erasedIdentity.revision ?? 1,
+              purgedDate,
+            );
+          }
+        });
       }
 
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);

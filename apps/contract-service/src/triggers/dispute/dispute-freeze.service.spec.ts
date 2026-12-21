@@ -74,7 +74,7 @@ describe('DisputeFreezeService', () => {
 
       expect(mockPrisma.contract.update).toHaveBeenCalledWith({
         where: { id: 'cont-123' },
-        data: { isExecutionPaused: true },
+        data: { isExecutionPaused: true, revision: { increment: 1 } },
         select: { id: true, revision: true },
       });
 
@@ -133,7 +133,7 @@ describe('DisputeFreezeService', () => {
 
       expect(mockPrisma.contract.update).toHaveBeenCalledWith({
         where: { id: 'cont-123' },
-        data: { isExecutionPaused: false },
+        data: { isExecutionPaused: false, revision: { increment: 1 } },
         select: { id: true, revision: true },
       });
 

@@ -256,7 +256,7 @@ describe('ProvidersService', () => {
       
       expect(tx.identity.update).toHaveBeenCalledWith({
         where: { id: 'ident-1' },
-        data: { roleId: 'provider-role', updatedAt: expect.any(Date) },
+        data: expect.objectContaining({ roleId: 'provider-role', updatedAt: expect.any(Date) }),
       });
       expect(tx.provider.create).toHaveBeenCalledWith({
         data: expect.objectContaining({

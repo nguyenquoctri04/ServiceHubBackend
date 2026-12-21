@@ -180,14 +180,17 @@ describe('Wave 4A Shared Projection Framework', () => {
     expect(rebuilt.rowsRebuilt).toBe(1);
   });
 
-  it('activates Wave 4A projection registries and keeps fail-closed source validation for CQRS events', () => {
+  it('activates Wave 4A & 4B projection registries and keeps fail-closed source validation for CQRS events', () => {
     expect(PROJECTION_REGISTRY.catalog_projections.status).toBe('ACTIVE');
     expect(PROJECTION_REGISTRY.signature_projections.status).toBe('ACTIVE');
-    expect(PROJECTION_REGISTRY.contract_projections.status).toBe('RESERVED');
+    expect(PROJECTION_REGISTRY.contract_projections.status).toBe('ACTIVE');
+    expect(PROJECTION_REGISTRY.billing_projections.status).toBe('ACTIVE');
+    expect(PROJECTION_REGISTRY.notification_projections.status).toBe('ACTIVE');
 
     expect(isAllowedEventSource(CatalogSyncEventPatterns.ROOM_SYNCED, 'urn:servicehub:catalog-service')).toBe(true);
     expect(isAllowedEventSource(CatalogSyncEventPatterns.ROOM_SYNCED, 'urn:servicehub:contract-service')).toBe(false);
     expect(isAllowedEventSource(SignatureSyncEventPatterns.PARTY_SIGNED, 'urn:servicehub:signature-service')).toBe(true);
-    expect(hasActiveProjectionRoute(CatalogSyncEventPatterns.ROOM_SYNCED)).toBe(false);
+    expect(hasActiveProjectionRoute(CatalogSyncEventPatterns.ROOM_SYNCED)).toBe(true);
+    expect(hasActiveProjectionRoute('billing.invoice_cancelled.v1')).toBe(false);
   });
 });

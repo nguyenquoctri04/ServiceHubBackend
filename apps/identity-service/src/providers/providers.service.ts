@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { RpcException } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
+import { IdentityProjectionProducerService } from '../projections/identity-projection-producer.service';
 import { UpdateProviderProfileDto } from './dto/update-provider-profile.dto';
 import { ProviderRpcSummary } from './dto/provider-rpc-summary.dto';
 import { CreateLegalDocumentDto } from './dto/create-legal-document.dto';
@@ -18,7 +19,12 @@ export class ProvidersService {
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     private readonly redisService: RedisService,
+    @Optional() private readonly syncProducer?: IdentityProjectionProducerService,
   ) {}
+
+  private runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+    return this.syncProducer ? this.syncProducer.runInTx(fn) : fn(this.prisma);
+  }
 
   async lookupBankAccount(payload: {
     identityId: string;
@@ -251,32 +257,53 @@ export class ProvidersService {
       }
     }
 
-    const updated = await this.prisma.provider.update({
-      where: { id: existing.id },
-      data: {
-        providerName: dto.providerName,
-        logoUrl: dto.logoUrl,
-        bannerUrl: dto.bannerUrl,
-        description: dto.description,
-        phone: dto.phone,
-        email: dto.email,
-        website: dto.website,
-        address: dto.address,
-        companyName: dto.companyName,
-        taxCode: dto.taxCode,
-        businessLicenseNumber: dto.businessLicenseNumber,
-        representativeName: dto.representativeName,
-        representativePosition: dto.representativePosition,
-        numberCard: requestedNumberCard ?? dto.numberCard,
-        nameBank: selectedBank?.name ?? dto.nameBank,
-        bin: selectedBank?.bin,
-        updatedAt: new Date(),
-      },
-      include: {
-        legalDocuments: {
-          orderBy: { createdAt: 'desc' },
+    const nextDestinationRef =
+      bankDetailsChanged && selectedBank && requestedNumberCard
+        ? `dest:v${(existing.payoutProfileVersion ?? 1) + 1}:${createHash('sha256')
+            .update(`${existing.id}:${selectedBank.bin}:${requestedNumberCard}`)
+            .digest('hex')
+            .slice(0, 24)}`
+        : undefined;
+
+    const updated = await this.runInTx(async (tx) => {
+      const next = await tx.provider.update({
+        where: { id: existing.id },
+        data: {
+          providerName: dto.providerName,
+          logoUrl: dto.logoUrl,
+          bannerUrl: dto.bannerUrl,
+          description: dto.description,
+          phone: dto.phone,
+          email: dto.email,
+          website: dto.website,
+          address: dto.address,
+          companyName: dto.companyName,
+          taxCode: dto.taxCode,
+          businessLicenseNumber: dto.businessLicenseNumber,
+          representativeName: dto.representativeName,
+          representativePosition: dto.representativePosition,
+          numberCard: requestedNumberCard ?? dto.numberCard,
+          nameBank: selectedBank?.name ?? dto.nameBank,
+          bin: selectedBank?.bin,
+          revision: { increment: 1 },
+          ...(bankDetailsChanged
+            ? {
+                payoutProfileVersion: { increment: 1 },
+                payoutDestinationRef: nextDestinationRef,
+              }
+            : {}),
+          updatedAt: new Date(),
         },
-      },
+        include: {
+          legalDocuments: {
+            orderBy: { createdAt: 'desc' },
+          },
+        },
+      });
+      if (this.syncProducer && next) {
+        await this.syncProducer.enqueueProviderSynced(tx, next);
+      }
+      return next;
     });
 
     if (verificationKey) {
@@ -528,12 +555,12 @@ export class ProvidersService {
     const now = new Date();
 
     const provider = await this.prisma.$transaction(async (tx) => {
-      await tx.identity.update({
+      const updatedIdentity = await tx.identity.update({
         where: { id: identityId },
-        data: { roleId: providerRole.id, updatedAt: now },
+        data: { roleId: providerRole.id, revision: { increment: 1 }, updatedAt: now },
       });
 
-      return tx.provider.create({
+      const created = await tx.provider.create({
         data: {
           identityId,
           providerName: dto.providerName.trim(),
@@ -550,19 +577,49 @@ export class ProvidersService {
           numberCard,
           nameBank: bank.name,
           bin: bank.bin,
+          payoutDestinationRef: `dest:v1:${createHash('sha256')
+            .update(`${identityId}:${bank.bin}:${numberCard}`)
+            .digest('hex')
+            .slice(0, 24)}`,
           status: 'PENDING',
           createdAt: now,
           updatedAt: now,
         },
         select: {
           id: true,
+          identityId: true,
           providerName: true,
           logoUrl: true,
           providerType: true,
-          status: true,
+          businessType: true,
+          companyName: true,
+          taxCode: true,
           address: true,
+          phone: true,
+          representativeName: true,
+          status: true,
+          revision: true,
+          updatedAt: true,
         },
       });
+      if (this.syncProducer && created) {
+        await this.syncProducer.enqueueProviderSynced(tx, created);
+        if (updatedIdentity) {
+          await this.syncProducer.enqueueUserDisplaySynced(tx, {
+            ...updatedIdentity,
+            providerId: created.id,
+          });
+        }
+        return {
+          id: created.id,
+          providerName: created.providerName,
+          logoUrl: created.logoUrl,
+          providerType: created.providerType,
+          status: created.status,
+          address: created.address,
+        };
+      }
+      return created;
     });
 
     return { ...provider, accountName };
@@ -698,13 +755,35 @@ export class ProvidersService {
       throw new RpcException({ status: 404, message: 'Provider not found' });
     }
 
-    const updated = await this.prisma.provider.update({
-      where: { id: data.providerId },
-      data: {
-        status: data.status === 'ACTIVE' ? 'ACTIVE' : ('DISABLE' as any),
-        updatedAt: new Date(),
-      },
-      select: { id: true, providerName: true, status: true },
+    const updated = await this.runInTx(async (tx) => {
+      const next = await tx.provider.update({
+        where: { id: data.providerId },
+        data: {
+          status: data.status === 'ACTIVE' ? 'ACTIVE' : ('DISABLE' as any),
+          revision: { increment: 1 },
+          updatedAt: new Date(),
+        },
+        select: {
+          id: true,
+          identityId: true,
+          providerName: true,
+          status: true,
+          businessType: true,
+          providerType: true,
+          companyName: true,
+          taxCode: true,
+          address: true,
+          phone: true,
+          representativeName: true,
+          logoUrl: true,
+          revision: true,
+          updatedAt: true,
+        },
+      });
+      if (this.syncProducer && next) {
+        await this.syncProducer.enqueueProviderSynced(tx, next);
+      }
+      return { id: next.id, providerName: next.providerName, status: next.status };
     });
 
     return updated;

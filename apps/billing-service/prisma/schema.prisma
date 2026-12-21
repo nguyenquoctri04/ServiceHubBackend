@@ -601,3 +601,143 @@ enum SettlementTrancheStatus {
   PAID
   CANCELLED
 }
+
+model ProjectionSyncCheckpoint {
+  projectionName          String    @id @map("projection_name") @db.VarChar(100)
+  sourceService           String    @map("source_service") @db.VarChar(100)
+  snapshotId              String?   @map("snapshot_id") @db.VarChar(128)
+  snapshotStartedAt       DateTime? @map("snapshot_started_at") @db.Timestamptz(6)
+  snapshotCompletedAt     DateTime? @map("snapshot_completed_at") @db.Timestamptz(6)
+  snapshotCursor          String?   @map("snapshot_cursor") @db.VarChar(128)
+  status                  String    @default("IDLE") @db.VarChar(24)
+  lastReconciledAt        DateTime? @map("last_reconciled_at") @db.Timestamptz(6)
+  lastDriftCount          Int       @default(0) @map("last_drift_count")
+  projectionSchemaVersion Int       @default(1) @map("projection_schema_version")
+  updatedAt               DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("projection_sync_checkpoint")
+}
+
+model BillingContractProjection {
+  id                    String    @id @db.Uuid
+  contractNumber        String    @map("contract_number") @db.VarChar(80)
+  providerId            String    @map("provider_id") @db.Uuid
+  customerId            String    @map("customer_id") @db.Uuid
+  roomId                String?   @map("room_id") @db.Uuid
+  status                String    @db.VarChar(32)
+  isExecutionPaused     Boolean   @default(false) @map("is_execution_paused")
+  settlementStatus      String    @default("NONE") @map("settlement_status") @db.VarChar(32)
+  startDate             DateTime  @map("start_date") @db.Date
+  endDate               DateTime? @map("end_date") @db.Date
+  depositAmount         Decimal?  @map("deposit_amount") @db.Decimal(18, 2)
+  termsParameters       Json?     @map("terms_parameters")
+  servicesJson          Json?     @map("services_json")
+  renewedFromContractId String?   @map("renewed_from_contract_id") @db.Uuid
+  sourceRevision        BigInt    @map("source_revision")
+  sourceUpdatedAt       DateTime  @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId           String    @map("last_event_id") @db.VarChar(128)
+  syncedAt              DateTime  @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted             Boolean   @default(false) @map("is_deleted")
+
+  @@index([providerId, status], map: "idx_billing_contract_proj_provider_status")
+  @@index([customerId, status], map: "idx_billing_contract_proj_customer_status")
+  @@map("billing_contract_projection")
+}
+
+model BillingPeriodProjection {
+  id              String   @id @db.Uuid
+  contractId      String   @map("contract_id") @db.Uuid
+  providerId      String   @map("provider_id") @db.Uuid
+  customerId      String   @map("customer_id") @db.Uuid
+  periodStart     DateTime @map("period_start") @db.Timestamptz(6)
+  periodEnd       DateTime @map("period_end") @db.Timestamptz(6)
+  sourceRevision  BigInt   @map("source_revision")
+  sourceUpdatedAt DateTime @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId     String   @map("last_event_id") @db.VarChar(128)
+  syncedAt        DateTime @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted       Boolean  @default(false) @map("is_deleted")
+
+  @@index([contractId, periodStart(sort: Desc), periodEnd], map: "idx_billing_period_proj_contract_dates")
+  @@map("billing_period_projection")
+}
+
+model BillingRoomProjection {
+  id              String   @id @db.Uuid
+  providerId      String   @map("provider_id") @db.Uuid
+  roomNumber      String   @map("room_number") @db.VarChar(80)
+  status          String   @db.VarChar(32)
+  roomTypeId      String   @map("room_type_id") @db.Uuid
+  roomTypeName    String?  @map("room_type_name") @db.VarChar(200)
+  floorId         String?  @map("floor_id") @db.Uuid
+  floorName       String?  @map("floor_name") @db.VarChar(200)
+  floorStatus     String?  @map("floor_status") @db.VarChar(32)
+  blockId         String?  @map("block_id") @db.Uuid
+  blockName       String?  @map("block_name") @db.VarChar(200)
+  blockStatus     String?  @map("block_status") @db.VarChar(32)
+  propertyId      String?  @map("property_id") @db.Uuid
+  propertyName    String?  @map("property_name") @db.VarChar(200)
+  propertyStatus  String?  @map("property_status") @db.VarChar(32)
+  sourceRevision  BigInt   @map("source_revision")
+  sourceUpdatedAt DateTime @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId     String   @map("last_event_id") @db.VarChar(128)
+  syncedAt        DateTime @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted       Boolean  @default(false) @map("is_deleted")
+
+  @@index([providerId, id], map: "idx_billing_room_proj_provider")
+  @@index([propertyId], map: "idx_billing_room_proj_property")
+  @@index([blockId], map: "idx_billing_room_proj_block")
+  @@index([floorId], map: "idx_billing_room_proj_floor")
+  @@index([roomTypeId], map: "idx_billing_room_proj_room_type")
+  @@map("billing_room_projection")
+}
+
+model BillingCatalogPriceProjection {
+  id               String   @id @db.Uuid
+  serviceId        String   @map("service_id") @db.Uuid
+  providerId       String   @map("provider_id") @db.Uuid
+  serviceName      String   @map("service_name") @db.VarChar(255)
+  serviceType      String   @map("service_type") @db.VarChar(32)
+  price            Decimal  @db.Decimal(18, 2)
+  unit             String   @db.VarChar(64)
+  tiersJson        Json?    @map("tiers_json")
+  billingRuleJson  Json?    @map("billing_rule_json")
+  requirementsJson Json?    @map("requirements_json")
+  sourceRevision   BigInt   @map("source_revision")
+  sourceUpdatedAt  DateTime @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId      String   @map("last_event_id") @db.VarChar(128)
+  syncedAt         DateTime @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted        Boolean  @default(false) @map("is_deleted")
+
+  @@index([providerId, id], map: "idx_billing_price_proj_provider")
+  @@index([serviceId], map: "idx_billing_price_proj_service")
+  @@map("billing_catalog_price_projection")
+}
+
+model BillingProviderDisplayProjection {
+  id              String    @id @db.Uuid
+  identityId      String?   @map("identity_id") @db.Uuid
+  providerName    String    @map("provider_name") @db.VarChar(200)
+  status          String    @db.VarChar(32)
+  piiErasedAt     DateTime? @map("pii_erased_at") @db.Timestamptz(6)
+  sourceRevision  BigInt    @map("source_revision")
+  sourceUpdatedAt DateTime  @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId     String    @map("last_event_id") @db.VarChar(128)
+  syncedAt        DateTime  @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted       Boolean   @default(false) @map("is_deleted")
+
+  @@map("billing_provider_display_projection")
+}
+
+model BillingCustomerDisplayProjection {
+  id              String    @id @db.Uuid
+  fullName        String    @map("full_name") @db.VarChar(200)
+  status          String    @default("ACTIVE") @db.VarChar(32)
+  piiErasedAt     DateTime? @map("pii_erased_at") @db.Timestamptz(6)
+  sourceRevision  BigInt    @map("source_revision")
+  sourceUpdatedAt DateTime  @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId     String    @map("last_event_id") @db.VarChar(128)
+  syncedAt        DateTime  @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted       Boolean   @default(false) @map("is_deleted")
+
+  @@map("billing_customer_display_projection")
+}

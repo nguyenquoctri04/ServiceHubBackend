@@ -4,6 +4,7 @@ import {
     Logger,
     OnModuleDestroy,
     OnModuleInit,
+    Optional,
 } from "@nestjs/common";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
 import {
@@ -19,6 +20,7 @@ import { PAYOS_CLIENT } from "../payos/payos.provider";
 import { firstValueFrom, timeout } from "rxjs";
 import { PayOSService } from "../payos/payos.service";
 import { Prisma } from "@prisma/client-billing";
+import { BillingProjectionProducerService } from "../projections/billing-projection-producer.service";
 
 const RECONCILE_SCHEDULE_KEY = "payments:reconcile:schedule";
 const RECONCILE_HASH_PREFIX = "payment:reconcile:";
@@ -68,6 +70,7 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
         @Inject("CONTRACT_SERVICE")
         private readonly contractClient: ClientProxy,
         private readonly secureRpc: SecureRpcService,
+        @Optional() private readonly syncProducer?: BillingProjectionProducerService,
     ) { }
 
     onModuleInit() {
@@ -641,6 +644,7 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
         });
 
         // Ghi Outbox để kích hoạt Hợp đồng và phát tán sự kiện (Saga)
+        let emittedInvoicePaidEvent = false;
         if (
             transitionedToPaid &&
             payment.invoice.contractId &&
@@ -695,13 +699,33 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
                         contractId: payment.invoice.contractId,
                         customerId: payment.invoice.customerId,
                         providerId: payment.invoice.providerId,
+                        purpose: payment.invoice.purpose,
+                        status: 'PAID',
+                        total: Number(payment.invoice.total),
+                        paidAmount: amountPaid,
                         amount: Number(payment.invoice.total),
                         requiredPaymentsComplete: true,
                         paymentMethod: 'TRANSFER',
                         paidAt: latestRequiredPaidAt?.toISOString() ?? null,
                     },
                 });
+                emittedInvoicePaidEvent = true;
             }
+        }
+
+        if (transitionedToPaid && !emittedInvoicePaidEvent) {
+            await this.syncProducer?.enqueueInvoiceSummarySynced(tx, {
+                id: payment.invoice.id,
+                contractId: payment.invoice.contractId,
+                providerId: payment.invoice.providerId,
+                customerId: payment.invoice.customerId,
+                purpose: payment.invoice.purpose,
+                status: 'PAID',
+                total: payment.invoice.total,
+                paidAmount: amountPaid,
+                paidAt: payment.paidAt ?? paidAt,
+                revision: (payment.invoice.revision || 1) + 1,
+            });
         }
 
         // One credit record per invoice makes repeated webhooks/retries idempotent.

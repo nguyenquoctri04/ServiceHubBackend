@@ -253,3 +253,35 @@ enum NotificationTargetType {
   ROLE
   USER
 }
+
+model ProjectionSyncCheckpoint {
+  projectionName          String    @id @map("projection_name") @db.VarChar(100)
+  sourceService           String    @map("source_service") @db.VarChar(100)
+  snapshotId              String?   @map("snapshot_id") @db.VarChar(128)
+  snapshotStartedAt       DateTime? @map("snapshot_started_at") @db.Timestamptz(6)
+  snapshotCompletedAt     DateTime? @map("snapshot_completed_at") @db.Timestamptz(6)
+  snapshotCursor          String?   @map("snapshot_cursor") @db.VarChar(128)
+  status                  String    @default("IDLE") @db.VarChar(24)
+  lastReconciledAt        DateTime? @map("last_reconciled_at") @db.Timestamptz(6)
+  lastDriftCount          Int       @default(0) @map("last_drift_count")
+  projectionSchemaVersion Int       @default(1) @map("projection_schema_version")
+  updatedAt               DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("projection_sync_checkpoint")
+}
+
+model NotificationRecipientProjection {
+  identityId      String    @id @map("identity_id") @db.Uuid
+  providerId      String?   @map("provider_id") @db.Uuid
+  fullName        String    @map("full_name") @db.VarChar(200)
+  status          String    @default("ACTIVE") @db.VarChar(32)
+  piiErasedAt     DateTime? @map("pii_erased_at") @db.Timestamptz(6)
+  sourceRevision  BigInt    @map("source_revision")
+  sourceUpdatedAt DateTime  @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId     String    @map("last_event_id") @db.VarChar(128)
+  syncedAt        DateTime  @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted       Boolean   @default(false) @map("is_deleted")
+
+  @@index([providerId], map: "idx_notification_recipient_proj_provider")
+  @@map("notification_recipient_projection")
+}

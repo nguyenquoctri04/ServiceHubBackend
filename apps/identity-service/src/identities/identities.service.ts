@@ -4,9 +4,11 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
+import { IdentityProjectionProducerService } from '../projections/identity-projection-producer.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { IdentityStatus, ProviderStatus } from '@prisma/client-identity';
 import { NotificationPatterns, NotificationTargetTypeValue, SecureRpcService } from '@app/common';
@@ -19,7 +21,12 @@ export class IdentitiesService {
     private readonly prisma: PrismaService,
     @Inject('NOTIFICATION_SERVICE') private readonly notificationClient: ClientProxy,
     private readonly secureRpc: SecureRpcService,
+    @Optional() private readonly syncProducer?: IdentityProjectionProducerService,
   ) { }
+
+  private runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+    return this.syncProducer ? this.syncProducer.runInTx(fn) : fn(this.prisma);
+  }
 
   async getProfile(id: string) {
     this.logger.log(`Fetching profile for identity: ${id}`);
@@ -98,11 +105,19 @@ export class IdentitiesService {
     // Ensure exists
     await this.getProfile(id);
 
-    const updated = await this.prisma.identity.update({
-      where: { id },
-      data: {
-        status: dto.status ? (dto.status as IdentityStatus) : undefined,
-      },
+    const updated = await this.runInTx(async (tx) => {
+      const next = await tx.identity.update({
+        where: { id },
+        data: {
+          status: dto.status ? (dto.status as IdentityStatus) : undefined,
+          revision: { increment: 1 },
+          updatedAt: new Date(),
+        },
+      });
+      if (this.syncProducer && next) {
+        await this.syncProducer.enqueueUserDisplaySynced(tx, next);
+      }
+      return next;
     });
 
     const { passwordHash, ...safeIdentity } = updated;
@@ -433,9 +448,19 @@ export class IdentitiesService {
 
     const previousStatus = this.toAdminStatus(identity.status);
 
-    const updated = await this.prisma.identity.update({
-      where: { id },
-      data: { status: this.toDbStatus(status) },
+    const updated = await this.runInTx(async (tx) => {
+      const next = await tx.identity.update({
+        where: { id },
+        data: {
+          status: this.toDbStatus(status),
+          revision: { increment: 1 },
+          updatedAt: new Date(),
+        },
+      });
+      if (this.syncProducer && next) {
+        await this.syncProducer.enqueueUserDisplaySynced(tx, next);
+      }
+      return next;
     });
 
     const { passwordHash, ...safe } = updated;

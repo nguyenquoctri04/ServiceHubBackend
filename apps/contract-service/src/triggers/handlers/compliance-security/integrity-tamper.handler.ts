@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { ContractSyncEventPatterns, hasActiveProjectionRoute } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -60,15 +62,18 @@ export class IntegrityTamperHandler implements ITriggerHandler {
       where: { id: contract.id },
       data: {
         isExecutionPaused: true,
+        revision: { increment: 1 },
         updatedAt: now,
       },
     });
+
+    const nextRevision = (contract.revision || 1) + 1;
 
     // Phát sự kiện an ninh mức độ CRITICAL ra Outbox
     await outboxService.publishLocal(tx, {
       aggregateType: 'Contract',
       aggregateId: contract.id,
-      aggregateRevision: contract.revision,
+      aggregateRevision: nextRevision,
       orderingKey: contract.id,
       eventType: 'security.integrity_tamper_detected.v1',
       payload: {
@@ -86,6 +91,36 @@ export class IntegrityTamperHandler implements ITriggerHandler {
         executionId,
       },
     });
+
+    if (
+      hasActiveProjectionRoute(ContractSyncEventPatterns.CONTRACT_SYNCED) &&
+      typeof (outboxService as any)?.enqueueEvent === 'function' &&
+      tx?.outboxMessage
+    ) {
+      await (outboxService as any).enqueueEvent(tx, {
+        eventType: ContractSyncEventPatterns.CONTRACT_SYNCED,
+        aggregateType: 'Contract',
+        aggregateId: contract.id,
+        aggregateRevision: nextRevision,
+        correlationId: randomUUID(),
+        providerId: contract.providerId,
+        payload: {
+          id: contract.id,
+          contractId: contract.id,
+          contractNumber: contract.contractNumber,
+          providerId: contract.providerId,
+          customerId: contract.customerId,
+          roomId: contract.roomId ?? null,
+          status: contract.status,
+          isExecutionPaused: true,
+          settlementStatus: (contract as any).settlementStatus || 'NONE',
+          startDate: contract.startDate instanceof Date ? contract.startDate.toISOString() : contract.startDate,
+          endDate: contract.endDate ? new Date(contract.endDate).toISOString() : null,
+          revision: nextRevision,
+          updatedAt: now.toISOString(),
+        },
+      });
+    }
 
     return {
       success: true,

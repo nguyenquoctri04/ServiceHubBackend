@@ -22,6 +22,10 @@ import {
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { ConfigService } from "@nestjs/config";
 import { pickCoverImageUrl } from "./service-media.util";
+import {
+    CATALOG_PROJECTION_NAMES,
+    CatalogProjectionService,
+} from "../projections/catalog-projection.service";
 
 @Injectable()
 export class CustomerServicesService {
@@ -40,7 +44,75 @@ export class CustomerServicesService {
 
         @Optional()
         private readonly outboxService?: OutboxService,
+
+        @Optional()
+        private readonly projectionService?: CatalogProjectionService,
     ) {}
+
+    private async fetchPopularProviders(providerIds: string[]): Promise<Provider[]> {
+        if (providerIds.length === 0) return [];
+        const useProjection =
+            this.projectionService &&
+            (await this.projectionService.isProjectionReady(
+                CATALOG_PROJECTION_NAMES.PROVIDER,
+            ));
+        if (useProjection && this.projectionService) {
+            const res = await this.projectionService.getProvidersFromProjection(providerIds);
+            return res.data.map((p) => ({
+                id: p.id,
+                providerName: p.providerName,
+                logoUrl: p.logoUrl ?? "",
+            }));
+        }
+        return this.secureRpc.send<Provider[]>(
+            this.identityClient,
+            { cmd: CustomerPatterns.GET_PROVIDER_IN_POPULAR },
+            { providerIds },
+        );
+    }
+
+    private async fetchMarketplaceRestrictions(
+        customerId: string,
+        serviceIds: string[],
+        providerIds: string[],
+    ): Promise<{
+        platformBlocked: boolean;
+        blockedProviderIds: string[];
+        blockedServiceIds: string[];
+    }> {
+        const useProjection =
+            this.projectionService &&
+            (await this.projectionService.isProjectionReady(
+                CATALOG_PROJECTION_NAMES.RESTRICTION,
+            ));
+        if (useProjection && this.projectionService) {
+            const res = await this.projectionService.getActiveRestrictionsFromProjection({
+                customerId,
+                serviceIds,
+                providerIds,
+            });
+            const applicable = res.data.filter(
+                (r) => !r.customerId || r.customerId === customerId,
+            );
+            const platformBlocked = applicable.some((r) => r.scopeType === "PLATFORM");
+            const blockedProviderIds = applicable
+                .filter((r) => r.scopeType === "PROVIDER" && r.providerId)
+                .map((r) => r.providerId!);
+            const blockedServiceIds = applicable
+                .filter((r) => r.scopeType === "SERVICE" && r.serviceId)
+                .map((r) => r.serviceId!);
+            return { platformBlocked, blockedProviderIds, blockedServiceIds };
+        }
+        return this.secureRpc.send<{
+            platformBlocked: boolean;
+            blockedProviderIds: string[];
+            blockedServiceIds: string[];
+        }>(
+            this.contractClient,
+            { cmd: CustomerPatterns.GET_MARKETPLACE_RESTRICTIONS },
+            { customerId, serviceIds, providerIds },
+        );
+    }
 
     private async enqueueServiceSyncEvent(
         tx: any,
@@ -781,15 +853,7 @@ export class CustomerServicesService {
 
         const providers =
             providerIds.length > 0
-                ? await this.secureRpc.send<Provider[]>(
-                      this.identityClient,
-                      {
-                          cmd: CustomerPatterns.GET_PROVIDER_IN_POPULAR,
-                      },
-                      {
-                          providerIds,
-                      },
-                  )
+                ? await this.fetchPopularProviders(providerIds)
                 : [];
 
         const providerMap = new Map(
@@ -873,15 +937,7 @@ export class CustomerServicesService {
          * Provider.status = ACTIVE
          * Identity.status = ACTIVE
          */
-        const activeProviders = await this.secureRpc.send<Provider[]>(
-            this.identityClient,
-            {
-                cmd: CustomerPatterns.GET_PROVIDER_IN_POPULAR,
-            },
-            {
-                providerIds,
-            },
-        );
+        const activeProviders = await this.fetchPopularProviders(providerIds);
 
         const activeProviderIds = new Set(
             activeProviders.map((provider) => provider.id),
@@ -925,20 +981,10 @@ export class CustomerServicesService {
             ...new Set(eligible.map((service) => service.providerId)),
         ];
 
-        const restrictions = await this.secureRpc.send<{
-            platformBlocked: boolean;
-            blockedProviderIds: string[];
-            blockedServiceIds: string[];
-        }>(
-            this.contractClient,
-            {
-                cmd: CustomerPatterns.GET_MARKETPLACE_RESTRICTIONS,
-            },
-            {
-                customerId,
-                serviceIds,
-                providerIds: eligibleProviderIds,
-            },
+        const restrictions = await this.fetchMarketplaceRestrictions(
+            customerId,
+            serviceIds,
+            eligibleProviderIds,
         );
 
         /**
@@ -1137,27 +1183,43 @@ export class CustomerServicesService {
 
         if (!service) return null;
 
-        // (2) Nhà cung cấp phải ACTIVE — tái dùng RPC đã lọc sẵn status=ACTIVE.
-        const activeProviders = await this.secureRpc.send<Provider[]>(
-            this.identityClient,
-            { cmd: CustomerPatterns.GET_PROVIDER_IN_POPULAR },
-            { providerIds: [service.providerId] },
-        );
+        // (2) Nhà cung cấp phải ACTIVE — ưu tiên đọc Projection khi sẵn sàng.
+        const activeProviders = await this.fetchPopularProviders([service.providerId]);
         if (activeProviders.length === 0) return null;
 
         // (3) Đã đăng nhập -> kiểm tra service/provider có bị cấm với
-        // khách này không (Restriction bên contract-service).
+        // khách này không (ưu tiên CatalogRestrictionProjection khi sẵn sàng).
         if (customerId) {
-            const { blocked } = await this.secureRpc.send<{ blocked: boolean }>(
-                this.contractClient,
-                { cmd: CustomerPatterns.CHECK_SERVICE_ACCESS },
-                {
-                    serviceId: service.id,
-                    providerId: service.providerId,
+            const useRestrictionProj =
+                this.projectionService &&
+                (await this.projectionService.isProjectionReady(
+                    CATALOG_PROJECTION_NAMES.RESTRICTION,
+                ));
+            if (useRestrictionProj) {
+                const restrictions = await this.fetchMarketplaceRestrictions(
                     customerId,
-                },
-            );
-            if (blocked) return null;
+                    [service.id],
+                    [service.providerId],
+                );
+                if (
+                    restrictions.platformBlocked ||
+                    restrictions.blockedProviderIds.includes(service.providerId) ||
+                    restrictions.blockedServiceIds.includes(service.id)
+                ) {
+                    return null;
+                }
+            } else {
+                const { blocked } = await this.secureRpc.send<{ blocked: boolean }>(
+                    this.contractClient,
+                    { cmd: CustomerPatterns.CHECK_SERVICE_ACCESS },
+                    {
+                        serviceId: service.id,
+                        providerId: service.providerId,
+                        customerId,
+                    },
+                );
+                if (blocked) return null;
+            }
         }
 
         const provider = await this.fetchProvider(service.providerId);
@@ -1507,15 +1569,7 @@ export class CustomerServicesService {
 
         const providers =
             providerIds.length > 0
-                ? await this.secureRpc.send<Provider[]>(
-                      this.identityClient,
-                      {
-                          cmd: CustomerPatterns.GET_PROVIDER_IN_POPULAR,
-                      },
-                      {
-                          providerIds,
-                      },
-                  )
+                ? await this.fetchPopularProviders(providerIds)
                 : [];
 
         const providerMap = new Map(
@@ -1661,18 +1715,10 @@ export class CustomerServicesService {
         const blockedSet = new Set(blockedServiceIds);
         let platformBlocked = false;
         if (customerId && services.length > 0) {
-            const marketplaceRestrictions = await this.secureRpc.send<{
-                platformBlocked: boolean;
-                blockedProviderIds: string[];
-                blockedServiceIds: string[];
-            }>(
-                this.contractClient,
-                { cmd: CustomerPatterns.GET_MARKETPLACE_RESTRICTIONS },
-                {
-                    customerId,
-                    serviceIds: services.map((service) => service.id),
-                    providerIds: [providerId],
-                },
+            const marketplaceRestrictions = await this.fetchMarketplaceRestrictions(
+                customerId,
+                services.map((service) => service.id),
+                [providerId],
             );
             platformBlocked = marketplaceRestrictions.platformBlocked;
             marketplaceRestrictions.blockedServiceIds.forEach((id) => blockedSet.add(id));

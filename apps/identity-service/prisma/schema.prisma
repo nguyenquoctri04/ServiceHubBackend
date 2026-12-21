@@ -15,9 +15,11 @@ model Identity {
   passwordHash      String                  @map("password_hash")
   roleId            String                  @map("role_id") @db.Uuid
   status            IdentityStatus
-  isEkycVerified    Boolean                 @default(false) @map("is_ekyc_verified")
-  revision          Int                     @default(1)
-  createdAt         DateTime                @map("created_at")
+  isEkycVerified       Boolean                 @default(false) @map("is_ekyc_verified")
+  revision             Int                     @default(1)
+  payoutProfileVersion Int                     @default(1) @map("payout_profile_version")
+  piiErasedAt          DateTime?               @map("pii_erased_at") @db.Timestamptz(6)
+  createdAt            DateTime                @map("created_at")
   updatedAt         DateTime                @map("updated_at")
   bin               String?
   nameBank          String?
@@ -138,6 +140,8 @@ model Provider {
   status                 ProviderStatus
   providerType           ProviderType            @map("provider_type")
   revision               Int                     @default(1)
+  payoutProfileVersion   Int                     @default(1) @map("payout_profile_version")
+  payoutDestinationRef   String?                 @map("payout_destination_ref") @db.VarChar(180)
   createdAt              DateTime                @map("created_at")
   updatedAt              DateTime                @map("updated_at")
   bin                    String?

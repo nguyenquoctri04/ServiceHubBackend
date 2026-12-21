@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { ContractSyncEventPatterns, hasActiveProjectionRoute } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -20,6 +22,19 @@ export class AppealResolvedHandler implements ITriggerHandler {
     // Gỡ bỏ các restriction phát sinh từ violation case này
     let liftedRestrictionsCount = 0;
     if (violationCaseId && tx.restriction?.updateMany) {
+      const syncTargets =
+        hasActiveProjectionRoute(ContractSyncEventPatterns.RESTRICTION_SYNCED) &&
+        typeof (outboxService as any)?.enqueueEvent === 'function' &&
+        tx?.outboxMessage &&
+        tx.restriction?.findMany
+          ? await tx.restriction.findMany({
+              where: {
+                violationAction: { violationCaseId },
+                isDeleted: false,
+              },
+            })
+          : [];
+
       const updateRes = await tx.restriction.updateMany({
         where: {
           violationAction: { violationCaseId },
@@ -27,10 +42,39 @@ export class AppealResolvedHandler implements ITriggerHandler {
         },
         data: {
           isDeleted: true,
+          revision: { increment: 1 },
           updatedAt: now,
         },
       });
       liftedRestrictionsCount = updateRes.count;
+
+      if (liftedRestrictionsCount > 0 && syncTargets.length > 0) {
+        for (const item of syncTargets) {
+          await (outboxService as any).enqueueEvent(tx, {
+            eventType: ContractSyncEventPatterns.RESTRICTION_SYNCED,
+            aggregateType: 'Restriction',
+            aggregateId: item.id,
+            aggregateRevision: ((item as any).revision ?? 1) + 1,
+            correlationId: randomUUID(),
+            providerId: item.providerId ?? undefined,
+            payload: {
+              id: item.id,
+              restrictionId: item.id,
+              scopeType: item.scopeType,
+              providerId: item.providerId ?? null,
+              customerId: item.customerId ?? null,
+              serviceId: item.serviceId ?? null,
+              reason: item.reason ?? null,
+              startAt: (item.startAt ?? now).toISOString(),
+              endAt: item.endAt ? new Date(item.endAt).toISOString() : null,
+              liftedAt: now.toISOString(),
+              isDeleted: true,
+              revision: ((item as any).revision ?? 1) + 1,
+              updatedAt: now.toISOString(),
+            },
+          });
+        }
+      }
     }
 
     // Phát sự kiện giải tỏa chế tài và hoàn tiền phạt (nếu có)

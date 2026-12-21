@@ -1,5 +1,5 @@
 import { ConfigService } from "@nestjs/config";
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
 import { SecureRpcService } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
@@ -9,6 +9,7 @@ import { PayOSService } from "../payos/payos.service";
 import { CustomerPaymentsService } from "../payments/customer.payments.service";
 import { Prisma } from "@prisma/client-billing";
 import { randomInt } from "crypto";
+import { BillingProjectionProducerService } from "../projections/billing-projection-producer.service";
 
 @Injectable()
 export class CustomerInvoicesService {
@@ -26,7 +27,12 @@ export class CustomerInvoicesService {
         private readonly payOS: PayOSService,
         private readonly customerPayments: CustomerPaymentsService,
         private readonly configService: ConfigService,
+        @Optional() private readonly syncProducer?: BillingProjectionProducerService,
     ) {}
+
+    private runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+        return this.syncProducer ? this.syncProducer.runInTx(fn) : fn(this.prisma);
+    }
 
     async fetchInvoices(
         query: CustomerInvoicesQueryDto,
@@ -268,22 +274,35 @@ export class CustomerInvoicesService {
         for (let attempt = 0; attempt < 5; attempt += 1) {
             const invoiceNumber = `HDTT-${month}-${String(randomInt(1, 100000)).padStart(5, "0")}`;
             try {
-                return await this.prisma.invoice.create({
-                    data: {
-                        invoiceNumber,
-                        customerId: input.customerId,
-                        contractId: input.contractId,
-                        billingPeriodId: input.billingPeriodId ?? null,
-                        providerId: input.providerId,
-                        total: amount,
-                        status: "UNPAID",
-                        purpose: "CONTRACT_PREPAYMENT",
-                        requiredPaymentCount: input.requiredPaymentCount,
-                        createdAt: now,
-                        updatedAt: now,
-                        items: { create: items.map((item) => ({ ...item, createdAt: now })) },
-                    },
-                    select: { id: true, status: true },
+                return await this.runInTx(async (tx) => {
+                    const created = await tx.invoice.create({
+                        data: {
+                            invoiceNumber,
+                            customerId: input.customerId,
+                            contractId: input.contractId,
+                            billingPeriodId: input.billingPeriodId ?? null,
+                            providerId: input.providerId,
+                            total: amount,
+                            status: "UNPAID",
+                            purpose: "CONTRACT_PREPAYMENT",
+                            requiredPaymentCount: input.requiredPaymentCount,
+                            createdAt: now,
+                            updatedAt: now,
+                            items: { create: items.map((item) => ({ ...item, createdAt: now })) },
+                        },
+                        select: {
+                            id: true,
+                            status: true,
+                            contractId: true,
+                            providerId: true,
+                            customerId: true,
+                            purpose: true,
+                            total: true,
+                            revision: true,
+                        },
+                    });
+                    await this.syncProducer?.enqueueInvoiceSummarySynced(tx, created);
+                    return { id: created.id, status: created.status };
                 });
             } catch (error) {
                 const duplicate = await this.prisma.invoice.findFirst({
@@ -333,29 +352,42 @@ export class CustomerInvoicesService {
         for (let attempt = 0; attempt < 5; attempt += 1) {
             const invoiceNumber = `HDCOC-${month}-${String(randomInt(1, 100000)).padStart(5, "0")}`;
             try {
-                return await this.prisma.invoice.create({
-                    data: {
-                        invoiceNumber,
-                        customerId: input.customerId,
-                        contractId: input.contractId,
-                        providerId: input.providerId,
-                        total: amount,
-                        status: "UNPAID",
-                        purpose: "CONTRACT_DEPOSIT",
-                        requiredPaymentCount: input.requiredPaymentCount,
-                        createdAt: now,
-                        updatedAt: now,
-                        items: {
-                            create: {
-                                quantity: 1,
-                                unit: "khoản đặt cọc",
-                                unitPrice: amount,
-                                amount,
-                                createdAt: now,
+                return await this.runInTx(async (tx) => {
+                    const created = await tx.invoice.create({
+                        data: {
+                            invoiceNumber,
+                            customerId: input.customerId,
+                            contractId: input.contractId,
+                            providerId: input.providerId,
+                            total: amount,
+                            status: "UNPAID",
+                            purpose: "CONTRACT_DEPOSIT",
+                            requiredPaymentCount: input.requiredPaymentCount,
+                            createdAt: now,
+                            updatedAt: now,
+                            items: {
+                                create: {
+                                    quantity: 1,
+                                    unit: "khoản đặt cọc",
+                                    unitPrice: amount,
+                                    amount,
+                                    createdAt: now,
+                                },
                             },
                         },
-                    },
-                    select: { id: true, status: true },
+                        select: {
+                            id: true,
+                            status: true,
+                            contractId: true,
+                            providerId: true,
+                            customerId: true,
+                            purpose: true,
+                            total: true,
+                            revision: true,
+                        },
+                    });
+                    await this.syncProducer?.enqueueInvoiceSummarySynced(tx, created);
+                    return { id: created.id, status: created.status };
                 });
             } catch (error) {
                 const duplicate = await this.prisma.invoice.findFirst({
@@ -383,20 +415,36 @@ export class CustomerInvoicesService {
                 contractId,
                 status: { in: ["UNPAID", "OVERDUE"] },
             },
-            select: { id: true },
+            select: {
+                id: true,
+                contractId: true,
+                providerId: true,
+                customerId: true,
+                purpose: true,
+                total: true,
+                revision: true,
+            },
         });
         if (expired.length === 0) return { count: 0 };
 
         const ids = expired.map(({ id }) => id);
-        await this.prisma.$transaction([
-            this.prisma.payment.deleteMany({
+        await this.prisma.$transaction(async (tx) => {
+            await tx.payment.deleteMany({
                 where: { invoiceId: { in: ids } },
-            }),
-            this.prisma.invoiceItem.deleteMany({
+            });
+            await tx.invoiceItem.deleteMany({
                 where: { invoiceId: { in: ids } },
-            }),
-            this.prisma.invoice.deleteMany({ where: { id: { in: ids } } }),
-        ]);
+            });
+            await tx.invoice.deleteMany({ where: { id: { in: ids } } });
+            for (const inv of expired) {
+                await this.syncProducer?.enqueueInvoiceSummarySynced(tx, {
+                    ...inv,
+                    status: "CANCELLED",
+                    revision: (inv.revision || 1) + 1,
+                    isDeleted: true,
+                });
+            }
+        });
         return { count: ids.length };
     }
 
@@ -406,7 +454,16 @@ export class CustomerInvoicesService {
                 contractId,
                 status: { in: ["UNPAID", "OVERDUE", "PAID"] },
             },
-            select: { id: true, status: true },
+            select: {
+                id: true,
+                status: true,
+                contractId: true,
+                providerId: true,
+                customerId: true,
+                purpose: true,
+                total: true,
+                revision: true,
+            },
         });
 
         if (invoices.some((invoice) => invoice.status === "PAID")) {
@@ -420,15 +477,23 @@ export class CustomerInvoicesService {
         const ids = invoices.map(({ id }) => id);
         if (ids.length === 0) return { count: 0 };
 
-        await this.prisma.$transaction([
-            this.prisma.payment.deleteMany({
+        await this.prisma.$transaction(async (tx) => {
+            await tx.payment.deleteMany({
                 where: { invoiceId: { in: ids } },
-            }),
-            this.prisma.invoiceItem.deleteMany({
+            });
+            await tx.invoiceItem.deleteMany({
                 where: { invoiceId: { in: ids } },
-            }),
-            this.prisma.invoice.deleteMany({ where: { id: { in: ids } } }),
-        ]);
+            });
+            await tx.invoice.deleteMany({ where: { id: { in: ids } } });
+            for (const inv of invoices) {
+                await this.syncProducer?.enqueueInvoiceSummarySynced(tx, {
+                    ...inv,
+                    status: "CANCELLED",
+                    revision: (inv.revision || 1) + 1,
+                    isDeleted: true,
+                });
+            }
+        });
         return { count: ids.length };
     }
 

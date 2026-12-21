@@ -13,6 +13,7 @@ import {
   ContractEventPatterns,
   ViolationEventPatterns,
 } from '@app/common';
+import { ContractProjectionProducerService } from '../projections/contract-projection-producer.service';
 
 function restrictionEndAt(now: Date, days: number): Date {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -33,6 +34,7 @@ export class ViolationsService {
     private readonly outboxService: OutboxService,
     @Optional() @Inject('IDENTITY_SERVICE') private readonly identityClient?: ClientProxy,
     @Optional() @Inject('BILLING_SERVICE') private readonly billingClient?: ClientProxy,
+    @Optional() private readonly syncProducer?: ContractProjectionProducerService,
   ) {}
 
   /**
@@ -746,7 +748,7 @@ export class ViolationsService {
           select: { id: true },
         });
         if (!existing) {
-          await tx.restriction.create({
+          const createdRestriction = await tx.restriction.create({
             data: {
               violationActionId: action.id,
               providerId: data.providerId,
@@ -759,6 +761,9 @@ export class ViolationsService {
               updatedAt: now,
             },
           });
+          if (this.syncProducer && createdRestriction) {
+            await this.syncProducer.enqueueRestrictionSynced(tx, createdRestriction);
+          }
         }
       }
       if (data.resolveViolation || terminates || data.actionType === 'RESTRICT') {
@@ -1112,7 +1117,7 @@ export class ViolationsService {
         if (scope === 'SERVICE' && !(violation as any).serviceId) {
           throw new RpcException({ statusCode: 400, message: 'Báo cáo này không gắn với dịch vụ cụ thể.' });
         }
-        await tx.restriction.create({
+        const createdRestriction = await tx.restriction.create({
           data: {
             violationActionId: action.id,
             providerId: liablePartyType === 'PROVIDER' ? violation.contract.providerId : (scope === 'PROVIDER' ? violation.contract.providerId : null),
@@ -1127,6 +1132,9 @@ export class ViolationsService {
             updatedAt: now,
           },
         });
+        if (this.syncProducer && createdRestriction) {
+          await this.syncProducer.enqueueRestrictionSynced(tx, createdRestriction);
+        }
       }
 
       await tx.violationCase.update({

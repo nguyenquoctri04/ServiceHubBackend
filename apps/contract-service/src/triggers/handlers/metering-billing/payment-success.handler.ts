@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { ContractSyncEventPatterns, hasActiveProjectionRoute } from '@app/common';
 import {
   ITriggerHandler,
   TriggerHandlerContext,
@@ -54,23 +56,54 @@ export class PaymentSuccessHandler implements ITriggerHandler {
         contractActivated = nextStatus === ContractStatus.ACTIVE;
       }
 
-      if (contractActivated) await outboxService.publishLocal(tx, {
-        aggregateType: 'Contract',
-        aggregateId: contract.id,
-        aggregateRevision: contract.revision + 1,
-        orderingKey: contract.id,
-        eventType: ContractEventPatterns.ACTIVATED,
-        payload: {
-          contractId: contract.id,
-          contractNumber: contract.contractNumber,
+      if (contractActivated) {
+        await outboxService.publishLocal(tx, {
+          aggregateType: 'Contract',
+          aggregateId: contract.id,
+          aggregateRevision: contract.revision + 1,
+          orderingKey: contract.id,
+          eventType: ContractEventPatterns.ACTIVATED,
+          payload: {
+            contractId: contract.id,
+            contractNumber: contract.contractNumber,
+            providerId: contract.providerId,
+            customerId: contract.customerId,
+            roomId: contract.roomId,
+            activatedAt: now.toISOString(),
+            reason: 'Thanh toán cước trả trước thành công.',
+            executionId,
+          },
+        });
+      } else if (
+        contractStatusChanged &&
+        hasActiveProjectionRoute(ContractSyncEventPatterns.CONTRACT_SYNCED) &&
+        typeof (outboxService as any)?.enqueueEvent === 'function' &&
+        tx?.outboxMessage
+      ) {
+        await (outboxService as any).enqueueEvent(tx, {
+          eventType: ContractSyncEventPatterns.CONTRACT_SYNCED,
+          aggregateType: 'Contract',
+          aggregateId: contract.id,
+          aggregateRevision: contract.revision + 1,
+          correlationId: randomUUID(),
           providerId: contract.providerId,
-          customerId: contract.customerId,
-          roomId: contract.roomId,
-          activatedAt: now.toISOString(),
-          reason: 'Thanh toán cước trả trước thành công.',
-          executionId,
-        },
-      });
+          payload: {
+            id: contract.id,
+            contractId: contract.id,
+            contractNumber: contract.contractNumber,
+            providerId: contract.providerId,
+            customerId: contract.customerId,
+            roomId: contract.roomId ?? null,
+            status: nextStatus,
+            isExecutionPaused: Boolean((contract as any).isExecutionPaused),
+            settlementStatus: (contract as any).settlementStatus || 'NONE',
+            startDate: contract.startDate instanceof Date ? contract.startDate.toISOString() : contract.startDate,
+            endDate: contract.endDate ? new Date(contract.endDate).toISOString() : null,
+            revision: contract.revision + 1,
+            updatedAt: now.toISOString(),
+          },
+        });
+      }
 
     }
 

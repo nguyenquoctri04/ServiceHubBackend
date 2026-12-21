@@ -208,7 +208,7 @@ describe('PropertiesService', () => {
 
     expect(prisma.roomType.findFirst).toHaveBeenCalledWith({
       where: { id: 'room-type-1', propertyId: 'property-1', property: { providerId: 'provider-1' } },
-      select: { id: true },
+      select: { id: true, typeName: true },
     });
     expect(prisma.room.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ floorId: 'floor-1', roomTypeId: 'room-type-1', roomNumber: 'P.101', status: 'ACTIVE' }),

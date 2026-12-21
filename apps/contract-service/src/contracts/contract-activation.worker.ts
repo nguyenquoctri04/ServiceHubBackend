@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { ClientProxy } from '@nestjs/microservices';
 import { ContractStatus } from '@prisma/client-contract';
@@ -6,6 +6,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ContractEventPatterns, OutboxService, SecureRpcService } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { ContractRealtimeService } from './contract-realtime.service';
+import { ContractProjectionProducerService } from '../projections/contract-projection-producer.service';
 
 @Injectable()
 export class ContractActivationWorker {
@@ -17,6 +18,7 @@ export class ContractActivationWorker {
     private readonly secureRpc: SecureRpcService,
     private readonly contractRealtime: ContractRealtimeService,
     private readonly outboxService: OutboxService,
+    @Optional() private readonly syncProducer?: ContractProjectionProducerService,
   ) {}
 
   @Cron('0 55 0 * * *', {
@@ -66,11 +68,23 @@ export class ContractActivationWorker {
             30_000,
           );
           if (!result?.canActivate) {
-            const updated = await this.prisma.contract.updateMany({
-              where: { id: contract.id, status: ContractStatus.WAIT },
-              data: { status: ContractStatus.CANCELLED, updatedAt: new Date(), revision: { increment: 1 } },
+            const cancelledCount = await this.prisma.$transaction(async (tx) => {
+              const updated = await tx.contract.updateMany({
+                where: { id: contract.id, status: ContractStatus.WAIT },
+                data: { status: ContractStatus.CANCELLED, updatedAt: new Date(), revision: { increment: 1 } },
+              });
+              if (updated.count > 0 && this.syncProducer && tx.contract?.findUnique) {
+                const latest = await tx.contract.findUnique({
+                  where: { id: contract.id },
+                  include: { services: { select: { servicePriceId: true, quantity: true } } },
+                });
+                if (latest) {
+                  await this.syncProducer.enqueueContractSynced(tx, latest, latest.services);
+                }
+              }
+              return updated.count;
             });
-            if (updated.count) {
+            if (cancelledCount) {
               cancelled += 1;
               this.contractRealtime.emitStatusChanged({
                 contractId: contract.id,
@@ -145,7 +159,7 @@ export class ContractActivationWorker {
     const now = new Date();
 
     try {
-      const result = await this.prisma.contract.updateMany({
+      const pendingToCancel = await this.prisma.contract.findMany({
         where: {
           status: {
             in: [
@@ -156,16 +170,50 @@ export class ContractActivationWorker {
           },
           startDate: { lt: todayStart },
         },
-        data: {
-          status: ContractStatus.CANCELLED,
-          updatedAt: now,
-          revision: { increment: 1 },
-        },
+        select: { id: true },
+      });
+      if (pendingToCancel.length === 0) {
+        return;
+      }
+
+      const resultCount = await this.prisma.$transaction(async (tx) => {
+        const result = await tx.contract.updateMany({
+          where: {
+            id: { in: pendingToCancel.map((c) => c.id) },
+            status: {
+              in: [
+                ContractStatus.DRAFT,
+                ContractStatus.PENDING_SIGNATURE,
+                ContractStatus.PENDING_PAYMENT,
+              ],
+            },
+            startDate: { lt: todayStart },
+          },
+          data: {
+            status: ContractStatus.CANCELLED,
+            updatedAt: now,
+            revision: { increment: 1 },
+          },
+        });
+
+        if (result.count > 0 && this.syncProducer && tx.contract?.findMany) {
+          const updatedContracts = await tx.contract.findMany({
+            where: {
+              id: { in: pendingToCancel.map((c) => c.id) },
+              status: ContractStatus.CANCELLED,
+            },
+            include: { services: { select: { servicePriceId: true, quantity: true } } },
+          });
+          for (const item of updatedContracts) {
+            await this.syncProducer.enqueueContractSynced(tx, item, item.services);
+          }
+        }
+        return result.count;
       });
 
-      if (result.count > 0) {
+      if (resultCount > 0) {
         this.logger.log(
-          `Cancelled ${result.count} pending contract(s) with startDate before ${today}.`,
+          `Cancelled ${resultCount} pending contract(s) with startDate before ${today}.`,
         );
       }
     } catch (error) {

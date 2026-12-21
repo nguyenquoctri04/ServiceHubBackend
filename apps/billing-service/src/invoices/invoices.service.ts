@@ -7,6 +7,7 @@ import { PayInvoiceDto } from '@app/common/dto/billing/pay-invoice.dto';
 import { InvoiceStatus, Prisma, type LedgerStatus, type LedgerType } from '@prisma/client-billing';
 import { PaymentsService } from '../payments/payments.service';
 import { OutboxService, InboxService, BillingEventPatterns, EventEnvelope } from '@app/common';
+import { BillingProjectionProducerService } from '../projections/billing-projection-producer.service';
 
 @Injectable()
 export class InvoicesService {
@@ -15,6 +16,7 @@ export class InvoicesService {
     private readonly outboxService: OutboxService,
     private readonly inboxService: InboxService,
     @Optional() private readonly paymentsService?: PaymentsService,
+    @Optional() private readonly syncProducer?: BillingProjectionProducerService,
   ) { }
 
   // ─── Provider: danh sách hóa đơn ─────────────────────────────────────────
@@ -364,6 +366,10 @@ export class InvoicesService {
                 contractId: currentInvoice.contractId,
                 customerId: currentInvoice.customerId,
                 providerId,
+                purpose: currentInvoice.purpose,
+                status: 'PAID',
+                total: Number(currentInvoice.total),
+                paidAmount: Number(currentInvoice.total),
                 amount: Number(currentInvoice.total),
                 requiredPaymentsComplete,
                 paymentMethod: 'CASH',
@@ -920,6 +926,7 @@ export class InvoicesService {
             refundRequestedAt: new Date().toISOString(),
           },
         });
+        await this.syncProducer?.enqueueInvoiceSummarySynced(tx, updatedInvoice);
       });
 
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
@@ -1018,6 +1025,7 @@ export class InvoicesService {
                 reason,
               },
             });
+            await this.syncProducer?.enqueueInvoiceSummarySynced(tx, invoice);
           });
           break;
         } catch (error) {

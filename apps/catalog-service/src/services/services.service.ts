@@ -440,7 +440,16 @@ export class ServicesService {
           rule.id,
           (rule as any).revision ?? 1,
           providerId,
-          { billingRuleId: rule.id, serviceId: service.id, revision: (rule as any).revision ?? 1 },
+          {
+            billingRuleId: rule.id,
+            serviceId: service.id,
+            calculationMethod: normalizedRule.calculationMethod,
+            billingFrequency: normalizedRule.billingFrequency,
+            billingIntervalValue: normalizedRule.billingIntervalValue,
+            billingIntervalUnit: normalizedRule.billingIntervalUnit,
+            usageSource: normalizedRule.usageSource,
+            revision: (rule as any).revision ?? 1,
+          },
         );
       }
       if (service) {
@@ -455,7 +464,12 @@ export class ServicesService {
             serviceId: service.id,
             providerId,
             name: service.name,
+            serviceType: service.serviceType,
             status: service.status,
+            roomTypeId: service.roomTypeId ?? null,
+            contractTemplateId: service.contractTemplateId ?? null,
+            requiresPrepayment: true,
+            requiresContract: service.requiresContract ?? true,
             revision: (service as any).revision ?? 1,
           },
         );
@@ -494,8 +508,15 @@ export class ServicesService {
                 servicePriceId: createdPrice.id,
                 serviceId: service.id,
                 providerId,
+                serviceName: service.name,
+                serviceType: service.serviceType,
+                serviceStatus: service.status,
                 price: createdPrice.price,
                 unit: createdPrice.unit,
+                tiersJson: p.tiers ?? null,
+                billingRuleJson: normalizedRule,
+                roomTypeId: service.roomTypeId ?? null,
+                contractTemplateId: service.contractTemplateId ?? null,
                 revision: (createdPrice as any).revision ?? 1,
               },
             );
@@ -739,7 +760,16 @@ export class ServicesService {
             updatedRule.id,
             updatedRule.revision ?? 1,
             providerId,
-            { billingRuleId: updatedRule.id, serviceId, revision: updatedRule.revision ?? 1 },
+            {
+              billingRuleId: updatedRule.id,
+              serviceId,
+              calculationMethod: normalizedRule.calculationMethod,
+              billingFrequency: normalizedRule.billingFrequency,
+              billingIntervalValue: normalizedRule.billingIntervalValue,
+              billingIntervalUnit: normalizedRule.billingIntervalUnit,
+              usageSource: normalizedRule.usageSource,
+              revision: updatedRule.revision ?? 1,
+            },
           );
         }
       }
@@ -775,7 +805,10 @@ export class ServicesService {
             serviceId: updatedService.id,
             providerId,
             name: updatedService.name,
+            serviceType: updatedService.serviceType,
             status: updatedService.status,
+            roomTypeId: updatedService.roomTypeId ?? null,
+            contractTemplateId: updatedService.contractTemplateId ?? null,
             revision: updatedService.revision ?? 1,
           },
         );
@@ -814,8 +847,13 @@ export class ServicesService {
                 servicePriceId: createdPrice.id,
                 serviceId,
                 providerId,
+                serviceName: updatedService?.name ?? existing.name,
+                serviceType: updatedService?.serviceType ?? existing.serviceType,
+                serviceStatus: updatedService?.status ?? existing.status,
                 price: createdPrice.price,
                 unit: createdPrice.unit,
+                tiersJson: price.tiers ?? null,
+                billingRuleJson: normalizedRule ?? null,
                 revision: (createdPrice as any).revision ?? 1,
               },
             );

@@ -7,6 +7,7 @@ import {
     Injectable,
     Logger,
     NotFoundException,
+    Optional,
     ServiceUnavailableException,
 } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
@@ -17,6 +18,8 @@ import { SecureRpcService, OutboxService, ContractEventPatterns } from "@app/com
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { ContractRealtimeService } from "./contract-realtime.service";
+import { CONTRACT_PROJECTION_NAMES, ContractProjectionService } from "../projections/contract-projection.service";
+import { ContractProjectionProducerService } from "../projections/contract-projection-producer.service";
 
 function addBillingInterval(start: Date, amount: number, unit: string): Date {
     const result = new Date(start);
@@ -83,7 +86,13 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         private readonly secureRpc: SecureRpcService,
         private readonly contractRealtime: ContractRealtimeService,
         private readonly outboxService: OutboxService,
+        @Optional() private readonly projectionService?: ContractProjectionService,
+        @Optional() private readonly syncProducer?: ContractProjectionProducerService,
     ) { }
+
+    private runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+        return this.syncProducer ? this.syncProducer.runInTx(fn) : fn(this.prisma);
+    }
 
     onModuleInit() {
         this.paymentExpiryTimer = setInterval(() => {
@@ -235,14 +244,24 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                     // exclusive boundary used by the current billing calendar.
                     if (existingPeriod.periodStart.getTime() === periodStart.getTime() &&
                         existingPeriod.periodEnd.getTime() !== periodEnd.getTime()) {
-                        await this.prisma.billingPeriod.update({
-                            where: { id: existingPeriod.id },
-                            data: { periodEnd, updatedAt: now },
+                        await this.runInTx(async (tx) => {
+                            const updatedPeriod = await tx.billingPeriod.update({
+                                where: { id: existingPeriod.id },
+                                data: { periodEnd, revision: { increment: 1 }, updatedAt: now },
+                            });
+                            if (this.syncProducer && updatedPeriod) {
+                                await this.syncProducer.enqueueBillingPeriodSynced(tx, updatedPeriod, contract);
+                            }
                         });
                     }
                 } else {
-                    await this.prisma.billingPeriod.create({
-                        data: { contractId: contract.id, periodStart, periodEnd, createdAt: now, updatedAt: now },
+                    await this.runInTx(async (tx) => {
+                        const createdPeriod = await tx.billingPeriod.create({
+                            data: { contractId: contract.id, periodStart, periodEnd, createdAt: now, updatedAt: now },
+                        });
+                        if (this.syncProducer && createdPeriod) {
+                            await this.syncProducer.enqueueBillingPeriodSynced(tx, createdPeriod, contract);
+                        }
                     });
                 }
             }
@@ -346,9 +365,13 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             });
             if (existing) return existing;
             try {
-                return await this.prisma.billingPeriod.create({
-                    data: { contractId, periodStart, periodEnd, createdAt: new Date(), updatedAt: new Date() },
-                    select: { id: true, periodStart: true, periodEnd: true },
+                return await this.runInTx(async (tx) => {
+                    const created = await tx.billingPeriod.create({
+                        data: { contractId, periodStart, periodEnd, createdAt: new Date(), updatedAt: new Date() },
+                        select: { id: true, periodStart: true, periodEnd: true },
+                    });
+                    await this.syncProducer?.enqueueBillingPeriodSynced(tx, created, contract);
+                    return created;
                 });
             } catch (error) {
                 const raced = await this.prisma.billingPeriod.findFirst({
@@ -421,15 +444,19 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 select: { id: true, periodStart: true, periodEnd: true },
             });
             if (!finalBillingPeriod) {
-                finalBillingPeriod = await this.prisma.billingPeriod.create({
-                    data: {
-                        contractId: contract.id,
-                        periodStart: window.periodStart,
-                        periodEnd,
-                        createdAt: new Date(),
-                        updatedAt: new Date(),
-                    },
-                    select: { id: true, periodStart: true, periodEnd: true },
+                finalBillingPeriod = await this.runInTx(async (tx) => {
+                    const created = await tx.billingPeriod.create({
+                        data: {
+                            contractId: contract.id,
+                            periodStart: window.periodStart,
+                            periodEnd,
+                            createdAt: new Date(),
+                            updatedAt: new Date(),
+                        },
+                        select: { id: true, periodStart: true, periodEnd: true },
+                    });
+                    await this.syncProducer?.enqueueBillingPeriodSynced(tx, created, contract);
+                    return created;
                 });
             }
         }
@@ -719,54 +746,95 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             endDate,
         } = command;
 
-        const customerInformation = await this.secureRpc.send<{
-            identity?: { isEkycVerified?: boolean };
-        }>(
-            this.identityClient,
-            { cmd: CustomerPatterns.GET_CUSTOMER_INFORMATION },
-            { customerId },
-        );
+        const useUserProj =
+            this.projectionService &&
+            (await this.projectionService.isProjectionReady(CONTRACT_PROJECTION_NAMES.USER_DISPLAY));
+        const userDisplayRes = useUserProj && this.projectionService
+            ? await this.projectionService.getUserDisplayFromProjection(customerId)
+            : null;
 
-        if (customerInformation?.identity?.isEkycVerified !== true) {
+        const isEkycVerified = userDisplayRes?.data
+            ? userDisplayRes.data.isEkycVerified
+            : (await this.secureRpc.send<{ identity?: { isEkycVerified?: boolean } }>(
+                this.identityClient,
+                { cmd: CustomerPatterns.GET_CUSTOMER_INFORMATION },
+                { customerId },
+            ))?.identity?.isEkycVerified === true;
+
+        if (!isEkycVerified) {
             throw new ForbiddenException(
                 "Bạn cần xác thực eKYC trước khi đăng ký dịch vụ.",
             );
         }
 
-        const digitalSignature = await this.secureRpc.send<{ status?: string }>(
-            this.signatureClient,
-            { cmd: CustomerPatterns.GET_DIGITAL_SIGNATURE_IN_SETTING },
-            { identityId: customerId },
-        );
-        if (digitalSignature?.status !== "ACTIVE") {
+        const useKeyProj =
+            this.projectionService &&
+            (await this.projectionService.isProjectionReady(CONTRACT_PROJECTION_NAMES.IDENTITY_KEY));
+        const keyProjRes = useKeyProj && this.projectionService
+            ? await this.projectionService.getIdentityKeyFromProjection(customerId)
+            : null;
+
+        const keyStatus = keyProjRes?.data
+            ? keyProjRes.data.keyStatus
+            : (await this.secureRpc.send<{ status?: string }>(
+                this.signatureClient,
+                { cmd: CustomerPatterns.GET_DIGITAL_SIGNATURE_IN_SETTING },
+                { identityId: customerId },
+            ))?.status;
+        if (keyStatus !== "ACTIVE") {
             throw new ForbiddenException(
                 "Tài khoản cần có chữ ký số đang hoạt động trước khi đăng ký dịch vụ.",
             );
         }
 
-        const refundPayoutProfile = await this.secureRpc.send<{
-            bin?: string | null;
-            accountNumber?: string | null;
-        }>(
-            this.identityClient,
-            { cmd: CustomerPatterns.GET_CUSTOMER_REFUND_PAYOUT_PROFILE },
-            { customerId },
-        );
-        if (!refundPayoutProfile?.bin || !refundPayoutProfile?.accountNumber) {
+        const hasRefundBank = userDisplayRes?.data
+            ? userDisplayRes.data.hasRefundBankProfile
+            : (() => null)();
+        if (hasRefundBank === false) {
             throw new BadRequestException(
                 "Vui lòng cập nhật ngân hàng và số tài khoản trước khi đăng ký dịch vụ.",
             );
+        }
+        if (hasRefundBank === null) {
+            const refundPayoutProfile = await this.secureRpc.send<{
+                bin?: string | null;
+                accountNumber?: string | null;
+            }>(
+                this.identityClient,
+                { cmd: CustomerPatterns.GET_CUSTOMER_REFUND_PAYOUT_PROFILE },
+                { customerId },
+            );
+            if (!refundPayoutProfile?.bin || !refundPayoutProfile?.accountNumber) {
+                throw new BadRequestException(
+                    "Vui lòng cập nhật ngân hàng và số tài khoản trước khi đăng ký dịch vụ.",
+                );
+            }
         }
 
         if (quantity < 1) {
             throw new BadRequestException("Số lượng không hợp lệ");
         }
 
-        const priceInfo = await this.secureRpc.send(
-            this.catalogClient,
-            { cmd: CustomerPatterns.VALIDATE_SERVICE_PRICE },
-            { servicePriceId },
-        );
+        const usePriceProj =
+            this.projectionService &&
+            (await this.projectionService.isProjectionReady(CONTRACT_PROJECTION_NAMES.CATALOG_PRICE));
+        const projPricesRes = usePriceProj && this.projectionService
+            ? await this.projectionService.getCatalogPricesFromProjection([servicePriceId])
+            : null;
+        const projPrice = projPricesRes?.data?.[0];
+
+        const priceInfo = projPrice
+            ? {
+                serviceId: projPrice.serviceId,
+                providerId: projPrice.providerId,
+                serviceName: projPrice.serviceName,
+                billingFrequency: (projPrice.billingRuleJson as any)?.billingFrequency,
+            }
+            : await this.secureRpc.send(
+                this.catalogClient,
+                { cmd: CustomerPatterns.VALIDATE_SERVICE_PRICE },
+                { servicePriceId },
+            );
 
         if (!priceInfo) {
             throw new BadRequestException(
@@ -815,11 +883,16 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             throw new BadRequestException("Thông tin dịch vụ không hợp lệ.");
         }
 
-        const activeProviders = await this.secureRpc.send(
-            this.identityClient,
-            { cmd: CustomerPatterns.GET_PROVIDER_IN_POPULAR },
-            { providerIds: [providerId] },
-        );
+        const useProviderProj =
+            this.projectionService &&
+            (await this.projectionService.isProjectionReady(CONTRACT_PROJECTION_NAMES.PROVIDER));
+        const activeProviders = useProviderProj && this.projectionService
+            ? (await this.projectionService.getActiveProvidersFromProjection([providerId])).data
+            : await this.secureRpc.send(
+                this.identityClient,
+                { cmd: CustomerPatterns.GET_PROVIDER_IN_POPULAR },
+                { providerIds: [providerId] },
+            );
 
         if (activeProviders.length === 0) {
             throw new BadRequestException("Nhà cung cấp đã ngừng hoạt động.");
@@ -924,6 +997,9 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                     requestedAt: now.toISOString(),
                 },
             });
+            if (this.syncProducer && contract) {
+                await this.syncProducer.enqueueContractSynced(tx, contract, [contractService]);
+            }
 
             return {
                 contract,
@@ -1843,9 +1919,20 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 30_000,
             );
             if (!renewalCheck?.canActivate) {
-                await this.prisma.contract.updateMany({
-                    where: { id: contract.id, status: "PENDING_SIGNATURE" },
-                    data: { status: "CANCELLED", updatedAt: now, revision: { increment: 1 } },
+                await this.prisma.$transaction(async (tx) => {
+                    const updated = await tx.contract.updateMany({
+                        where: { id: contract.id, status: "PENDING_SIGNATURE" },
+                        data: { status: "CANCELLED", updatedAt: now, revision: { increment: 1 } },
+                    });
+                    if (updated.count > 0 && this.syncProducer && tx.contract?.findUnique) {
+                        const latest = await tx.contract.findUnique({
+                            where: { id: contract.id },
+                            include: { services: { select: { servicePriceId: true, quantity: true } } },
+                        });
+                        if (latest) {
+                            await this.syncProducer.enqueueContractSynced(tx, latest, latest.services);
+                        }
+                    }
                 });
                 this.contractRealtime.emitStatusChanged({
                     contractId: contract.id,
@@ -1887,6 +1974,14 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                         status: "ACTIVE",
                     },
                 });
+            } else if (updated.count > 0 && nextStatus !== "ACTIVE" && this.syncProducer && tx.contract?.findUnique) {
+                const latestContract = await tx.contract.findUnique({
+                    where: { id: contract.id },
+                    include: { services: { select: { servicePriceId: true, quantity: true } } },
+                });
+                if (latestContract) {
+                    await this.syncProducer.enqueueContractSynced(tx, latestContract, latestContract.services);
+                }
             }
         });
 
@@ -1997,9 +2092,20 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 30_000,
             );
             if (!renewalCheck?.canActivate) {
-                await this.prisma.contract.updateMany({
-                    where: { id: contract.id, status: "PENDING_PAYMENT" },
-                    data: { status: "CANCELLED", updatedAt: now, revision: { increment: 1 } },
+                await this.prisma.$transaction(async (tx) => {
+                    const updated = await tx.contract.updateMany({
+                        where: { id: contract.id, status: "PENDING_PAYMENT" },
+                        data: { status: "CANCELLED", updatedAt: now, revision: { increment: 1 } },
+                    });
+                    if (updated.count > 0 && this.syncProducer && tx.contract?.findUnique) {
+                        const latest = await tx.contract.findUnique({
+                            where: { id: contract.id },
+                            include: { services: { select: { servicePriceId: true, quantity: true } } },
+                        });
+                        if (latest) {
+                            await this.syncProducer.enqueueContractSynced(tx, latest, latest.services);
+                        }
+                    }
                 });
                 this.contractRealtime.emitStatusChanged({
                     contractId: contract.id,
@@ -2030,6 +2136,23 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                         status: "ACTIVE",
                     },
                 });
+                if (this.syncProducer && tx.contract?.findUnique) {
+                    const latestContract = await tx.contract.findUnique({
+                        where: { id: contract.id },
+                        include: { services: { select: { servicePriceId: true, quantity: true } } },
+                    });
+                    if (latestContract) {
+                        await this.syncProducer.enqueueContractSynced(tx, latestContract, latestContract.services);
+                    }
+                }
+            } else if (updated.count > 0 && this.syncProducer && tx.contract?.findUnique) {
+                const latestContract = await tx.contract.findUnique({
+                    where: { id: contract.id },
+                    include: { services: { select: { servicePriceId: true, quantity: true } } },
+                });
+                if (latestContract) {
+                    await this.syncProducer.enqueueContractSynced(tx, latestContract, latestContract.services);
+                }
             }
         });
 
@@ -2203,15 +2326,21 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 select: { id: true },
                 orderBy: { periodStart: "asc" },
             });
-            const period = firstPeriod ?? await this.prisma.billingPeriod.create({
-                data: {
-                    contractId: contract.id,
-                    periodStart,
-                    periodEnd,
-                    createdAt: new Date(),
-                    updatedAt: new Date(),
-                },
-                select: { id: true },
+            const period = firstPeriod ?? await this.runInTx(async (tx) => {
+                const createdPeriod = await tx.billingPeriod.create({
+                    data: {
+                        contractId: contract.id,
+                        periodStart,
+                        periodEnd,
+                        createdAt: new Date(),
+                        updatedAt: new Date(),
+                    },
+                    select: { id: true, contractId: true, periodStart: true, periodEnd: true, revision: true, isDeleted: true, updatedAt: true },
+                });
+                if (this.syncProducer && createdPeriod) {
+                    await this.syncProducer.enqueueBillingPeriodSynced(tx, createdPeriod, contract);
+                }
+                return createdPeriod;
             });
             billingPeriodId = period.id;
         }

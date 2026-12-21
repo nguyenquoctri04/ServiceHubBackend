@@ -3,6 +3,7 @@ import {
   bootstrapServiceHubMicroservice,
   SERVICE_COMMAND_QUEUES,
   SERVICE_EVENT_QUEUES,
+  SERVICE_PROJECTION_QUEUES,
   SERVICE_QUEUES,
   SERVICE_RPC_QUEUES,
 } from '@app/common';
@@ -16,6 +17,7 @@ async function bootstrap() {
     durableQueues: [
       SERVICE_COMMAND_QUEUES.CONTRACT,
       SERVICE_EVENT_QUEUES.CONTRACT,
+      SERVICE_PROJECTION_QUEUES.CONTRACT,
     ],
   });
   console.log('✅ Contract Service is running with Split RMQ Servers (Ready)');

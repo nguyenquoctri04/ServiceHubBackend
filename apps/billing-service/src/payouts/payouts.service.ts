@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { ClientProxy } from "@nestjs/microservices";
 import { Cron } from "@nestjs/schedule";
 import type { PayOS, Payout, PayoutBatchRequest } from "@payos/node";
@@ -18,6 +18,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { firstValueFrom, from, timeout } from "rxjs";
 import { PrismaService } from "../prisma/prisma.service";
 import { PAYOS_PAYOUT_CLIENT } from "../payos/payos.provider";
+import { BillingProjectionProducerService } from "../projections/billing-projection-producer.service";
 
 const PAYOUT_RETRY_QUEUE_KEY = "payouts:retry:queue";
 const PAYOUT_RETRY_PROCESSING_KEY = "payouts:retry:processing";
@@ -128,6 +129,7 @@ export class PayoutsService {
         @Inject("NOTIFICATION_SERVICE")
         private readonly notificationClient: ClientProxy,
         private readonly secureRpc: SecureRpcService,
+        @Optional() private readonly syncProducer?: BillingProjectionProducerService,
     ) {}
 
     /** Mặc định cron kiểm tra mỗi 5 phút trong khung 09:00 vào thứ Hai và thứ Năm. */
@@ -696,9 +698,23 @@ export class PayoutsService {
                 });
             }
 
-            await tx.invoice.updateMany({
+            const candidateInvoices =
+                this.syncProducer && tx.invoice?.findMany
+                    ? await tx.invoice.findMany({
+                          where: {
+                              contractId: input.renewalContractId,
+                              status: { in: ["UNPAID", "OVERDUE"] },
+                          },
+                          select: { id: true },
+                      })
+                    : [];
+            const candidateIds = candidateInvoices.map((inv: { id: string }) => inv.id);
+
+            const cancelRes = await tx.invoice.updateMany({
                 where: {
-                    contractId: input.renewalContractId,
+                    ...(candidateIds.length > 0
+                        ? { id: { in: candidateIds } }
+                        : { contractId: input.renewalContractId }),
                     status: { in: ["UNPAID", "OVERDUE"] },
                 },
                 data: {
@@ -707,6 +723,28 @@ export class PayoutsService {
                     updatedAt: new Date(),
                 },
             });
+
+            if (cancelRes.count > 0 && this.syncProducer && candidateIds.length > 0 && tx.invoice?.findMany) {
+                const cancelledInvoices = await tx.invoice.findMany({
+                    where: {
+                        id: { in: candidateIds },
+                        status: "CANCELLED",
+                    },
+                    select: {
+                        id: true,
+                        contractId: true,
+                        providerId: true,
+                        customerId: true,
+                        purpose: true,
+                        status: true,
+                        total: true,
+                        revision: true,
+                    },
+                });
+                for (const inv of cancelledInvoices) {
+                    await this.syncProducer.enqueueInvoiceSummarySynced(tx, inv);
+                }
+            }
             await tx.settlementPlan.updateMany({
                 where: { contractId: input.renewalContractId, status: "OPEN" },
                 data: { status: "CANCELLED" },

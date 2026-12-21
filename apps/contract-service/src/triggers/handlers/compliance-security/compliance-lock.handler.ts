@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { ContractSyncEventPatterns, hasActiveProjectionRoute } from '@app/common';
 import { RestrictionScopeType } from '@prisma/client-contract';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
@@ -38,6 +40,35 @@ export class ComplianceLockHandler implements ITriggerHandler {
       });
       restrictionCreated = true;
       restrictionId = r.id;
+
+      if (
+        hasActiveProjectionRoute(ContractSyncEventPatterns.RESTRICTION_SYNCED) &&
+        typeof (outboxService as any)?.enqueueEvent === 'function' &&
+        tx?.outboxMessage
+      ) {
+        await (outboxService as any).enqueueEvent(tx, {
+          eventType: ContractSyncEventPatterns.RESTRICTION_SYNCED,
+          aggregateType: 'Restriction',
+          aggregateId: r.id,
+          aggregateRevision: (r as any).revision ?? 1,
+          correlationId: randomUUID(),
+          providerId: r.providerId ?? providerId,
+          payload: {
+            id: r.id,
+            restrictionId: r.id,
+            scopeType: r.scopeType,
+            providerId: r.providerId ?? null,
+            customerId: (r as any).customerId ?? null,
+            serviceId: (r as any).serviceId ?? null,
+            reason: r.reason ?? null,
+            startAt: (r.startAt ?? now).toISOString(),
+            endAt: (r as any).endAt ? new Date((r as any).endAt).toISOString() : null,
+            isDeleted: Boolean(r.isDeleted),
+            revision: (r as any).revision ?? 1,
+            updatedAt: ((r as any).updatedAt ?? now).toISOString(),
+          },
+        });
+      }
     }
 
     // Phát sự kiện khóa quyền nhận đơn/tạo hợp đồng mới

@@ -98,7 +98,9 @@ model ContractFile {
   contractId   String   @map("contract_id") @db.Uuid
   pdfUrl       String   @map("pdf_url")
   hashContract String?  @map("hash_contract")
+  status       String?  @db.VarChar(32)
   revision     Int      @default(1)
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   contract     Contract @relation(fields: [contractId], references: [id])
 
   @@index([contractId])
@@ -133,6 +135,7 @@ model BillingPeriod {
   periodStart DateTime @map("period_start")
   periodEnd   DateTime @map("period_end")
   revision    Int      @default(1)
+  isDeleted   Boolean  @default(false) @map("is_deleted")
   createdAt   DateTime @map("created_at")
   updatedAt   DateTime @map("updated_at")
   contract    Contract @relation(fields: [contractId], references: [id])
@@ -736,4 +739,182 @@ enum ContractSettlementStatus {
   PENDING_SETTLEMENT
   /// Đã thanh toán
   SETTLED
+}
+
+model ProjectionSyncCheckpoint {
+  projectionName          String    @id @map("projection_name") @db.VarChar(100)
+  sourceService           String    @map("source_service") @db.VarChar(100)
+  snapshotId              String?   @map("snapshot_id") @db.VarChar(128)
+  snapshotStartedAt       DateTime? @map("snapshot_started_at") @db.Timestamptz(6)
+  snapshotCompletedAt     DateTime? @map("snapshot_completed_at") @db.Timestamptz(6)
+  snapshotCursor          String?   @map("snapshot_cursor") @db.VarChar(128)
+  status                  String    @default("IDLE") @db.VarChar(24)
+  lastReconciledAt        DateTime? @map("last_reconciled_at") @db.Timestamptz(6)
+  lastDriftCount          Int       @default(0) @map("last_drift_count")
+  projectionSchemaVersion Int       @default(1) @map("projection_schema_version")
+  updatedAt               DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("projection_sync_checkpoint")
+}
+
+model ContractProviderProjection {
+  id                 String   @id @db.Uuid
+  identityId         String   @map("identity_id") @db.Uuid
+  providerName       String   @map("provider_name") @db.VarChar(200)
+  status             String   @db.VarChar(32)
+  businessType       String?  @map("business_type") @db.VarChar(32)
+  providerType       String?  @map("provider_type") @db.VarChar(32)
+  companyName        String?  @map("company_name") @db.VarChar(255)
+  taxCode            String?  @map("tax_code") @db.VarChar(64)
+  address            String?
+  phone              String?  @db.VarChar(32)
+  representativeName String?  @map("representative_name") @db.VarChar(200)
+  logoUrl            String?  @map("logo_url")
+  sourceRevision     BigInt   @map("source_revision")
+  sourceUpdatedAt    DateTime @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId        String   @map("last_event_id") @db.VarChar(128)
+  syncedAt           DateTime @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted          Boolean  @default(false) @map("is_deleted")
+
+  @@index([identityId], map: "idx_contract_provider_proj_identity")
+  @@map("contract_provider_projection")
+}
+
+model ContractUserDisplayProjection {
+  id                   String    @id @db.Uuid
+  fullName             String    @map("full_name") @db.VarChar(200)
+  status               String    @default("ACTIVE") @db.VarChar(32)
+  isEkycVerified       Boolean   @default(false) @map("is_ekyc_verified")
+  hasRefundBankProfile Boolean   @default(false) @map("has_refund_bank_profile")
+  piiErasedAt          DateTime? @map("pii_erased_at") @db.Timestamptz(6)
+  sourceRevision       BigInt    @map("source_revision")
+  sourceUpdatedAt      DateTime  @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId          String    @map("last_event_id") @db.VarChar(128)
+  syncedAt             DateTime  @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted            Boolean   @default(false) @map("is_deleted")
+
+  @@map("contract_user_display_projection")
+}
+
+model ContractRoomProjection {
+  id              String   @id @db.Uuid
+  providerId      String   @map("provider_id") @db.Uuid
+  roomNumber      String   @map("room_number") @db.VarChar(80)
+  status          String   @db.VarChar(32)
+  roomTypeId      String   @map("room_type_id") @db.Uuid
+  roomTypeName    String?  @map("room_type_name") @db.VarChar(200)
+  floorId         String?  @map("floor_id") @db.Uuid
+  floorName       String?  @map("floor_name") @db.VarChar(200)
+  floorStatus     String?  @map("floor_status") @db.VarChar(32)
+  blockId         String?  @map("block_id") @db.Uuid
+  blockName       String?  @map("block_name") @db.VarChar(200)
+  blockStatus     String?  @map("block_status") @db.VarChar(32)
+  propertyId      String?  @map("property_id") @db.Uuid
+  propertyName    String?  @map("property_name") @db.VarChar(200)
+  propertyStatus  String?  @map("property_status") @db.VarChar(32)
+  sourceRevision  BigInt   @map("source_revision")
+  sourceUpdatedAt DateTime @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId     String   @map("last_event_id") @db.VarChar(128)
+  syncedAt        DateTime @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted       Boolean  @default(false) @map("is_deleted")
+
+  @@index([providerId, id], map: "idx_contract_room_proj_provider")
+  @@index([propertyId], map: "idx_contract_room_proj_property")
+  @@index([blockId], map: "idx_contract_room_proj_block")
+  @@index([floorId], map: "idx_contract_room_proj_floor")
+  @@index([roomTypeId], map: "idx_contract_room_proj_room_type")
+  @@map("contract_room_projection")
+}
+
+model ContractCatalogPriceProjection {
+  id                 String    @id @db.Uuid
+  serviceId          String    @map("service_id") @db.Uuid
+  providerId         String    @map("provider_id") @db.Uuid
+  serviceName        String    @map("service_name") @db.VarChar(255)
+  serviceType        String    @map("service_type") @db.VarChar(32)
+  serviceStatus      String    @map("service_status") @db.VarChar(32)
+  price              Decimal   @db.Decimal(18, 2)
+  unit               String    @db.VarChar(64)
+  effectiveFrom      DateTime  @map("effective_from") @db.Timestamptz(6)
+  effectiveTo        DateTime? @map("effective_to") @db.Timestamptz(6)
+  tiersJson          Json?     @map("tiers_json")
+  billingRuleJson    Json?     @map("billing_rule_json")
+  requirementsJson   Json?     @map("requirements_json")
+  roomTypeId         String?   @map("room_type_id") @db.Uuid
+  roomTypeName       String?   @map("room_type_name") @db.VarChar(200)
+  propertyId         String?   @map("property_id") @db.Uuid
+  contractTemplateId String?   @map("contract_template_id") @db.Uuid
+  requiresPrepayment Boolean   @default(true) @map("requires_prepayment")
+  requiresContract   Boolean   @default(true) @map("requires_contract")
+  categoryName       String?   @map("category_name") @db.VarChar(200)
+  thumbnailUrl       String?   @map("thumbnail_url")
+  sourceRevision     BigInt    @map("source_revision")
+  sourceUpdatedAt    DateTime  @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId        String    @map("last_event_id") @db.VarChar(128)
+  syncedAt           DateTime  @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted          Boolean   @default(false) @map("is_deleted")
+
+  @@index([providerId, id], map: "idx_contract_price_proj_provider")
+  @@index([serviceId, effectiveFrom(sort: Desc)], map: "idx_contract_price_proj_service_eff")
+  @@map("contract_catalog_price_projection")
+}
+
+model ContractInvoiceSummaryProjection {
+  id                    String    @id @db.Uuid
+  contractId            String    @map("contract_id") @db.Uuid
+  providerId            String    @map("provider_id") @db.Uuid
+  customerId            String?   @map("customer_id") @db.Uuid
+  purpose               String    @db.VarChar(48)
+  status                String    @db.VarChar(32)
+  total                 Decimal   @db.Decimal(18, 2)
+  paidAmount            Decimal   @default(0) @map("paid_amount") @db.Decimal(18, 2)
+  availableRefundAmount Decimal   @default(0) @map("available_refund_amount") @db.Decimal(18, 2)
+  dueAt                 DateTime? @map("due_at") @db.Timestamptz(6)
+  paidAt                DateTime? @map("paid_at") @db.Timestamptz(6)
+  sourceRevision        BigInt    @map("source_revision")
+  sourceUpdatedAt       DateTime  @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId           String    @map("last_event_id") @db.VarChar(128)
+  syncedAt              DateTime  @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted             Boolean   @default(false) @map("is_deleted")
+
+  @@index([contractId, status], map: "idx_contract_invoice_proj_contract_status")
+  @@index([customerId, status], map: "idx_contract_invoice_proj_customer_status")
+  @@map("contract_invoice_summary_projection")
+}
+
+model ContractIdentityKeyProjection {
+  identityId      String   @id @map("identity_id") @db.Uuid
+  activeKeyId     String?  @map("active_key_id") @db.VarChar(64)
+  keyStatus       String   @map("key_status") @db.VarChar(32)
+  fingerprint     String?  @db.VarChar(128)
+  sourceRevision  BigInt   @map("source_revision")
+  sourceUpdatedAt DateTime @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId     String   @map("last_event_id") @db.VarChar(128)
+  syncedAt        DateTime @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted       Boolean  @default(false) @map("is_deleted")
+
+  @@map("contract_identity_key_projection")
+}
+
+model ContractFileSignatureProjection {
+  id                 String    @id @db.Uuid
+  contractFileId     String    @map("contract_file_id") @db.Uuid
+  contractId         String    @map("contract_id") @db.Uuid
+  documentRevision   Int       @map("document_revision")
+  hashContract       String    @map("hash_contract") @db.VarChar(128)
+  signerIdentityId   String    @map("signer_identity_id") @db.Uuid
+  signerRole         String    @map("signer_role") @db.VarChar(32)
+  keyFingerprint     String    @map("key_fingerprint") @db.VarChar(128)
+  verificationStatus String    @map("verification_status") @db.VarChar(24)
+  signedAt           DateTime  @map("signed_at") @db.Timestamptz(6)
+  verifiedAt         DateTime? @map("verified_at") @db.Timestamptz(6)
+  sourceRevision     BigInt    @map("source_revision")
+  sourceUpdatedAt    DateTime  @map("source_updated_at") @db.Timestamptz(6)
+  lastEventId        String    @map("last_event_id") @db.VarChar(128)
+  syncedAt           DateTime  @default(now()) @map("synced_at") @db.Timestamptz(6)
+  isDeleted          Boolean   @default(false) @map("is_deleted")
+
+  @@unique([contractFileId, documentRevision, signerRole, signerIdentityId], map: "uq_contract_file_sig_proj_rev_role_signer")
+  @@index([contractFileId, documentRevision], map: "idx_contract_file_sig_proj_file_rev")
+  @@map("contract_file_signature_projection")
 }

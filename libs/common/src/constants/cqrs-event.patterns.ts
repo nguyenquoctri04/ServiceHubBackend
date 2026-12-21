@@ -29,12 +29,19 @@ export class IdentitySyncEventPatterns {
 export class ContractSyncEventPatterns {
   public static readonly RESTRICTION_SYNCED = 'contract.restriction.synced.v1';
   public static readonly FILE_SYNCED = 'contract.file_synced.v1';
+  public static readonly CONTRACT_SYNCED = 'contract.snapshot.synced.v1';
+  public static readonly PERIOD_SYNCED = 'contract.period.synced.v1';
+}
+
+export class BillingSyncEventPatterns {
+  public static readonly INVOICE_SUMMARY_SYNCED = 'billing.invoice_summary.synced.v1';
 }
 
 const CATALOG_CANONICAL_SOURCES = ['urn:servicehub:catalog-service'];
 const SIGNATURE_CANONICAL_SOURCES = ['urn:servicehub:signature-service'];
 const IDENTITY_CANONICAL_SOURCES = ['urn:servicehub:identity-service'];
 const CONTRACT_CANONICAL_SOURCES = ['urn:servicehub:contract-service'];
+const BILLING_CANONICAL_SOURCES = ['urn:servicehub:billing-service'];
 
 export const CQRS_ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [CatalogSyncEventPatterns.PROPERTY_SYNCED]: CATALOG_CANONICAL_SOURCES,
@@ -56,4 +63,8 @@ export const CQRS_ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
 
   [ContractSyncEventPatterns.RESTRICTION_SYNCED]: CONTRACT_CANONICAL_SOURCES,
   [ContractSyncEventPatterns.FILE_SYNCED]: CONTRACT_CANONICAL_SOURCES,
+  [ContractSyncEventPatterns.CONTRACT_SYNCED]: CONTRACT_CANONICAL_SOURCES,
+  [ContractSyncEventPatterns.PERIOD_SYNCED]: CONTRACT_CANONICAL_SOURCES,
+
+  [BillingSyncEventPatterns.INVOICE_SUMMARY_SYNCED]: BILLING_CANONICAL_SOURCES,
 };

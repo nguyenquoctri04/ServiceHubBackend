@@ -7,6 +7,7 @@ import { RedisService, SecureRpcService, releaseRedisLock, tryAcquireRedisLock }
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { NotificationPatterns } from "@app/common/constants/notification.patterns";
 import { PrismaService } from "../prisma/prisma.service";
+import { BillingProjectionProducerService } from "../projections/billing-projection-producer.service";
 
 // Tạm bật để test hóa đơn khi chưa có chỉ số. Đổi thành false để dùng dữ liệu thật.
 const isTest = true;
@@ -38,6 +39,7 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
         @Inject("NOTIFICATION_SERVICE") private readonly notificationClient: ClientProxy,
         private readonly secureRpc: SecureRpcService,
         @Optional() private readonly redisService?: RedisService,
+        @Optional() private readonly syncProducer?: BillingProjectionProducerService,
     ) {}
 
     onModuleInit() {
@@ -276,7 +278,7 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                                 const freshItems = items.filter((item) => !duplicateIds.has(item.servicePriceId));
                                 if (freshItems.length === 0) return false;
                                 const freshTotal = freshItems.reduce((sum, item) => sum + item.amount, 0);
-                                await tx.invoice.create({
+                                const created = await tx.invoice.create({
                                     data: {
                                         invoiceNumber,
                                         customerId: candidate.customerId,
@@ -299,6 +301,7 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                                         })) },
                                     },
                                 });
+                                await this.syncProducer?.enqueueInvoiceSummarySynced(tx, created);
                                 return true;
                             });
                             break;

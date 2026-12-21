@@ -4,6 +4,7 @@ import { MeteringEventPatterns } from '@app/common';
 describe('MetersService.createMeterReadingCore SPIKE_DETECTED Outbox Emission (Boundary & Faults)', () => {
   let service: MetersService;
   let mockPrisma: any;
+  let mockSecureRpc: any;
   let mockOutbox: any;
 
   const baseContext: any = {
@@ -20,12 +21,16 @@ describe('MetersService.createMeterReadingCore SPIKE_DETECTED Outbox Emission (B
         create: jest.fn().mockImplementation(async ({ data }) => ({ id: 'reading-new', ...data })),
       },
       outboxMessage: {},
+      $transaction: jest.fn((cb: any) => cb(mockPrisma)),
+    };
+    mockSecureRpc = {
+      send: jest.fn().mockResolvedValue(null),
     };
     mockOutbox = {
       publishLocal: jest.fn().mockResolvedValue({ id: 'outbox-spike-1' }),
     };
 
-    service = new MetersService(mockPrisma, {} as any, {} as any, {} as any, {} as any, mockOutbox);
+    service = new MetersService(mockPrisma, {} as any, {} as any, {} as any, mockSecureRpc, mockOutbox);
   });
 
   it('emits metering.spike_detected.v1 when currentConsumption >= 2x 3-period average', async () => {
@@ -95,7 +100,7 @@ describe('MetersService.createMeterReadingCore SPIKE_DETECTED Outbox Emission (B
     expect(mockOutbox.publishLocal).not.toHaveBeenCalled();
   });
 
-  it('keeps meter reading succeeding if outboxService.publishLocal throws', async () => {
+  it('aborts meter reading transaction if outboxService.publishLocal throws (W0-04a atomic TX)', async () => {
     mockPrisma.meterReading.findFirst.mockResolvedValueOnce({ value: 130 });
     mockPrisma.meterReading.findMany.mockResolvedValueOnce([
       { id: 'r-4', value: 130 },
@@ -105,14 +110,14 @@ describe('MetersService.createMeterReadingCore SPIKE_DETECTED Outbox Emission (B
     ]);
     mockOutbox.publishLocal.mockRejectedValueOnce(new Error('Outbox write error'));
 
-    const res = await service.createMeterReadingCore(
-      'prov-1',
-      { meterId: 'meter-1', contractId: 'c-1', value: 160 },
-      'prov-1',
-      'MANUAL',
-      baseContext,
-    );
-
-    expect(res.id).toBe('reading-new');
+    await expect(
+      service.createMeterReadingCore(
+        'prov-1',
+        { meterId: 'meter-1', contractId: 'c-1', value: 160 },
+        'prov-1',
+        'MANUAL',
+        baseContext,
+      ),
+    ).rejects.toThrow('Outbox write error');
   });
 });

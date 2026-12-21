@@ -102,11 +102,12 @@ describe('MetersService.createMeterReadingCore', () => {
   });
 
   it('creates reading when new value is strictly greater than previous valid reading', async () => {
-    const prisma = {
+    const prisma: any = {
       meterReading: {
         findFirst: jest.fn().mockResolvedValue({ value: 150 }),
         create: jest.fn().mockResolvedValue({ id: 'reading-1', value: 165 }),
       },
+      $transaction: jest.fn((cb: any) => cb(prisma)),
     };
     const service = new MetersService(prisma as any, {} as any, {} as any, {} as any, {} as any);
     const context = { meter: { id: 'meter-1' } as any, room: null, contract: null };

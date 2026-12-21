@@ -59,7 +59,26 @@ describe('ProviderContractsService (Direct Create & Trigger History)', () => {
   it('persists depositAmount and termsParameters when creating contract directly', async () => {
     mockSecureRpc.send
       .mockResolvedValueOnce({ id: 'cust-1', fullName: 'Test Customer' })
-      .mockResolvedValueOnce([{ id: 'price-1', service: { name: 'Room Rent', requirements: [] } }]);
+      .mockResolvedValueOnce([
+        {
+          id: 'price-1',
+          service: {
+            name: 'Room Rent',
+            billingRule: { billingFrequency: 'RECURRING' },
+            requirements: [],
+          },
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: 'price-1',
+          service: {
+            name: 'Room Rent',
+            billingRule: { billingFrequency: 'RECURRING' },
+            requirements: [],
+          },
+        },
+      ]);
 
     mockPrisma.$transaction.mockImplementation(async (cb: any) =>
       cb({

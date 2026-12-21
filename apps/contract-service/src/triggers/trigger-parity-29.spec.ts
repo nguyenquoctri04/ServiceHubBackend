@@ -37,6 +37,12 @@ const CANONICAL_29_TRIGGERS = [
   'TRIG_INTEGRITY_TAMPER',
 ] as const;
 
+const UNSCHEDULED_LEGACY_TRIGGERS = new Set<string>(['TRIG_DEPOSIT_REFUND_DUE']);
+
+const ACTIVE_28_TRIGGERS = CANONICAL_29_TRIGGERS.filter(
+  (code) => !UNSCHEDULED_LEGACY_TRIGGERS.has(code),
+);
+
 describe('Canonical 29 Triggers Cross-Verification (Handlers <-> TriggersModule <-> seed.ts <-> Scanner/Consumers)', () => {
   const rootDir = path.resolve(__dirname, '..', '..'); // apps/contract-service
   const triggersDir = __dirname;
@@ -69,12 +75,16 @@ describe('Canonical 29 Triggers Cross-Verification (Handlers <-> TriggersModule 
     expect(discoveredCodes.size).toBe(29);
   });
 
-  it('registers all 29 handler classes in TriggersModule and TriggerHandlerRegistry', () => {
+  it('registers all active trigger handler classes in TriggersModule and TriggerHandlerRegistry', () => {
     const moduleSrc = fs.readFileSync(path.join(triggersDir, 'triggers.module.ts'), 'utf8');
     const handlerFiles = walkHandlerFiles(path.join(triggersDir, 'handlers'));
 
     for (const file of handlerFiles) {
       const content = fs.readFileSync(file, 'utf8');
+      const codeMatch = content.match(/readonly\s+triggerCode\s*=\s*['"]([A-Z0-9_]+)['"]/);
+      if (codeMatch && UNSCHEDULED_LEGACY_TRIGGERS.has(codeMatch[1])) {
+        continue;
+      }
       const classMatch = content.match(/export\s+class\s+(\w+Handler)\b/);
       expect(classMatch).toBeTruthy();
       if (classMatch) {
@@ -108,7 +118,7 @@ describe('Canonical 29 Triggers Cross-Verification (Handlers <-> TriggersModule 
     );
 
     const combined = `${scannerSrc}\n${consumerSrc}\n${schedulerSrc}`;
-    for (const code of CANONICAL_29_TRIGGERS) {
+    for (const code of ACTIVE_28_TRIGGERS) {
       expect(combined).toContain(code);
     }
   });

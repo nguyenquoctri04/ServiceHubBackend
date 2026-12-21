@@ -36,7 +36,7 @@ describe('CustomerViolationsService Closed-Loop humanOverride', () => {
       actionType: ViolationActionType.FINE,
       amount: 500000,
       reason: 'Provider chịu trách nhiệm',
-    })).rejects.toThrow('Billing hiện chỉ hỗ trợ hóa đơn phạt khách hàng');
+    })).rejects.toThrow('Hoàn tiền cần chọn hóa đơn và cách tính.');
 
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });

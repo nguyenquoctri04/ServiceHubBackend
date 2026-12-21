@@ -742,16 +742,28 @@ describe('ViolationsService.adminHandleViolationAction', () => {
     }));
   });
 
-  it('blocks provider fines before creating an action or publishing an invoice event', async () => {
+  it('blocks provider fines without refund invoice details and converts valid provider penalty to REFUND', async () => {
     const { service, outbox, tx } = createService('PROVIDER');
 
     await expect(service.adminHandleViolationAction({
       violationCaseId: 'case-fine-1', action: 'FINE', reason: 'Provider vi phạm',
       amount: 250000, adminUserId: 'admin-1',
-    })).rejects.toThrow('Billing hiện chỉ hỗ trợ hóa đơn phạt khách hàng');
+    })).rejects.toThrow('Chọn hóa đơn đã thanh toán và cách tính tiền hoàn.');
 
     expect(tx.violationAction.create).not.toHaveBeenCalled();
     expect(outbox.publishLocal).not.toHaveBeenCalled();
+
+    await service.adminHandleViolationAction({
+      violationCaseId: 'case-fine-1', action: 'FINE', reason: 'Provider vi phạm',
+      amount: 200000, invoiceId: 'paid-invoice-1', refundMode: 'AMOUNT', adminUserId: 'admin-1',
+    });
+
+    expect(tx.violationAction.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ actionType: 'REFUND', invoiceId: 'paid-invoice-1', liablePartyType: 'PROVIDER' }),
+    }));
+    expect(outbox.publishLocal).toHaveBeenCalledWith(tx, expect.objectContaining({
+      eventType: 'billing.violation_refund_approved.v1',
+    }));
   });
 
   it('reuses Billing refund eligibility and publishes the existing refund-approved event', async () => {

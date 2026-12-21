@@ -43,7 +43,7 @@ describe('CustomerContractsService', () => {
   });
 
   describe('Option 3: Event-Driven Lifecycle on Customer Approval', () => {
-    it('does not emit Outbox event and transitions to PENDING_PAYMENT when prepayment is required', async () => {
+    it('does not emit Outbox event and transitions to PENDING_PAYMENT when services require payment', async () => {
       const mockContract = {
         id: 'contract-prepay-1',
         contractNumber: 'HD-PREPAY-001',
@@ -66,24 +66,30 @@ describe('CustomerContractsService', () => {
       expect(outboxService.publishLocal).not.toHaveBeenCalled();
     });
 
-    it('emits contract.activated.v1 into Outbox when no prepayment is required and transitions to ACTIVE', async () => {
+    it('emits contract.activated.v1 into Outbox on activateContractAfterPrepayment when required payments complete before deadline', async () => {
+      const now = new Date();
       const mockContract = {
         id: 'contract-postpay-1',
         contractNumber: 'HD-POSTPAY-001',
         customerId: 'customer-1',
         providerId: 'provider-1',
         roomId: 'room-101',
-        status: 'PENDING_SIGNATURE',
+        status: 'PENDING_PAYMENT',
         requireSignature: false,
-        services: [{ servicePriceId: 'sp-2', quantity: 1 }],
+        startDate: new Date(now.getTime() - 60_000),
+        signedAt: now,
+        revision: 1,
+        renewedFromContractId: null,
       };
       prisma.contract.findUnique.mockResolvedValue(mockContract);
-      // Mock catalog responses: postpay (MONTHLY)
-      secureRpc.send
-        .mockResolvedValueOnce([{ service: { billingRule: { billingFrequency: 'MONTHLY' } } }])
-        .mockResolvedValueOnce([{ unit: 'tháng', price: 50000 }]);
+      secureRpc.send.mockResolvedValueOnce({
+        complete: true,
+        completeBeforeDeadline: true,
+        invoiceCount: 1,
+        expectedCount: 1,
+      });
 
-      const result = await (service as any).transitionAfterCustomerApproval('contract-postpay-1');
+      const result = await service.activateContractAfterPrepayment('contract-postpay-1');
 
       expect(result.status).toBe('ACTIVE');
       expect(outboxService.publishLocal).toHaveBeenCalledTimes(1);

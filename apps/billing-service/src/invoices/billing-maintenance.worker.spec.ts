@@ -13,6 +13,8 @@ describe('BillingMaintenanceWorker', () => {
     prisma = {
       invoice: {
         findMany: jest.fn(),
+        aggregate: jest.fn().mockResolvedValue({ _max: { requiredPaymentCount: 1 } }),
+        count: jest.fn().mockResolvedValue(1),
         update: jest.fn(),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
@@ -91,11 +93,16 @@ describe('BillingMaintenanceWorker', () => {
         updatedAt: new Date('2026-11-07T03:00:00.000Z'),
       };
 
-      prisma.invoice.findMany.mockResolvedValueOnce([staleInvoice]);
+      prisma.invoice.findMany
+        .mockResolvedValueOnce([staleInvoice])
+        .mockResolvedValueOnce([
+          { payments: [{ paidAt: new Date('2026-11-07T02:15:00.000Z') }] },
+        ]);
       secureRpc.send.mockResolvedValueOnce({
         id: 'ctr-1',
         contractNumber: 'HD-2026-0001',
         status: 'PENDING_PAYMENT',
+        signedAt: new Date('2026-11-07T02:00:00.000Z'),
       });
 
       await worker.reconcileStaleInvoices();

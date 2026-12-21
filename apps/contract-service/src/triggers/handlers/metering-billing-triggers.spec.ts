@@ -243,6 +243,7 @@ describe('Subphase 4.2: Metering & Billing Triggers (6 Triggers)', () => {
   describe('TRIG_PAYMENT_SUCCESS', () => {
     it('should transition contract from PENDING_PAYMENT to ACTIVE upon payment success', async () => {
       const now = new Date();
+      const signedAt = new Date(now.getTime() - 30 * 60 * 1000);
 
       const result = await paymentSuccess.execute({
         executionId: 'exec-pay-succ-1',
@@ -253,10 +254,11 @@ describe('Subphase 4.2: Metering & Billing Triggers (6 Triggers)', () => {
           providerId: 'p-1',
           customerId: 'cust-1',
           roomId: 'r-101',
+          signedAt,
           revision: 1,
         } as any,
         triggerVersion: {} as any,
-        inputSnapshot: { invoiceId: 'inv-prepay', amount: 5000000 },
+        inputSnapshot: { invoiceId: 'inv-prepay', amount: 5000000, paidAt: now.toISOString() },
         tx: mockTx,
         now,
         outboxService: mockOutbox,

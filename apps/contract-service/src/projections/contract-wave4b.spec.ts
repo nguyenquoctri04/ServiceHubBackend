@@ -349,9 +349,9 @@ describe('ContractService Wave 4B Projections & Producers Scenarios', () => {
     });
     expect(stores.invoices.get(INVOICE_ID).status).toBe('PAID');
 
-    // Consumer-First boundary check: billing.invoice_cancelled.v1 NOT bound until Wave 5
+    // Consumer-First boundary check: billing.invoice_cancelled.v1 activated in Wave 5
     expect(PROJECTION_REGISTRY.contract_projections.status).toBe('ACTIVE');
-    expect(PROJECTION_REGISTRY.contract_projections.routingKeys).not.toContain('billing.invoice_cancelled.v1');
+    expect(PROJECTION_REGISTRY.contract_projections.routingKeys).toContain('billing.invoice_cancelled.v1');
 
     // Reconcile & Shadow Rebuild
     await service.backfillProviderSnapshots(async (cursor) =>

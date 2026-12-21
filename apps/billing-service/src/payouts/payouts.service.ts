@@ -8,9 +8,13 @@ import {
     Prisma,
 } from "@prisma/client-billing";
 import {
+    CommandPatterns,
+    DEFAULT_TENANT_SCOPE,
     NotificationPatterns,
+    OutboxService,
     RedisService,
     SecureRpcService,
+    deriveCommandIdempotencyKey,
 } from "@app/common";
 import { ProviderIdentityPatterns } from "@app/common/constants/provider.patterns";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
@@ -19,6 +23,7 @@ import { firstValueFrom, from, timeout } from "rxjs";
 import { PrismaService } from "../prisma/prisma.service";
 import { PAYOS_PAYOUT_CLIENT } from "../payos/payos.provider";
 import { BillingProjectionProducerService } from "../projections/billing-projection-producer.service";
+import { RefundReservationService } from "../commands/refund-reservation.service";
 
 const PAYOUT_RETRY_QUEUE_KEY = "payouts:retry:queue";
 const PAYOUT_RETRY_PROCESSING_KEY = "payouts:retry:processing";
@@ -85,6 +90,10 @@ export interface PayoutRetryJob {
             }>;
         }>
     >;
+    payoutDestinationMap?: Record<
+        string,
+        { payoutDestinationRef: string | null; payoutProfileVersion: number | null }
+    >;
     payoutId?: string;
     providerIds?: string[];
     attempt: number;
@@ -130,6 +139,8 @@ export class PayoutsService {
         private readonly notificationClient: ClientProxy,
         private readonly secureRpc: SecureRpcService,
         @Optional() private readonly syncProducer?: BillingProjectionProducerService,
+        @Optional() private readonly outboxService?: OutboxService,
+        @Optional() private readonly refundReservationService?: RefundReservationService,
     ) {}
 
     /** Mặc định cron kiểm tra mỗi 5 phút trong khung 09:00 vào thứ Hai và thứ Năm. */
@@ -252,6 +263,7 @@ export class PayoutsService {
         const invoiceMap: Record<string, string[]> = {};
         const invoiceAmounts: Record<string, Record<string, number>> = {};
         const trancheMap: NonNullable<PayoutRetryJob["trancheMap"]> = {};
+        const payoutDestinationMap: NonNullable<PayoutRetryJob["payoutDestinationMap"]> = {};
         const payoutItems: ProviderPayoutInstruction[] = [];
 
         for (const [providerId, providerTranches] of tranchesByProvider) {
@@ -268,6 +280,8 @@ export class PayoutsService {
                 );
                 continue;
             }
+
+            payoutDestinationMap[providerId] = await this.getProviderPayoutDestination(providerId);
 
             const amount = providerTranches.reduce(
                 (sum, tranche) => sum + tranche.amount,
@@ -327,6 +341,7 @@ export class PayoutsService {
             invoiceMap,
             invoiceAmounts,
             trancheMap,
+            payoutDestinationMap,
             attempt: 0,
         });
         // Tranche đã được giữ chỗ trước khi xếp job; xác thực lại phân bổ trước khi gọi PayOS.
@@ -426,6 +441,22 @@ export class PayoutsService {
             return null;
         });
 
+        let reservedDest: { payoutDestinationRef?: string | null; payoutProfileVersion?: number | null } | null = null;
+        if (
+            this.refundReservationService &&
+            (this.prisma as any)?.refundReservation?.findUnique
+        ) {
+            reservedDest = await this.refundReservationService.reserveRefund({
+                invoiceId: data.invoiceId,
+                violationCaseId: data.violationCaseId,
+                settlementPlanId: invoice.settlementPlan!.id,
+                providerId: data.providerId,
+                customerId: data.customerId,
+                amount: refundAmount,
+                idempotencyKey: referenceId,
+            });
+        }
+
         await this.prisma.$transaction(async (tx) => {
             await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${invoice.id}, 0)) IS NULL AS "lockResult"`;
             const duplicate = await tx.ledger.findUnique({
@@ -495,6 +526,12 @@ export class PayoutsService {
                     idempotencyKey: `customer-refund:${referenceId}:0`,
                     recipientBin: profile?.bin ?? null,
                     recipientAccountNumber: profile?.accountNumber ?? null,
+                    ...(reservedDest?.payoutDestinationRef
+                        ? {
+                              payoutDestinationRef: reservedDest.payoutDestinationRef,
+                              payoutProfileVersion: reservedDest.payoutProfileVersion ?? null,
+                          }
+                        : {}),
                     errorMessage: data.reason,
                 },
             });
@@ -1240,6 +1277,31 @@ export class PayoutsService {
         });
     }
 
+    private async getProviderPayoutDestination(
+        providerId: string,
+    ): Promise<{ payoutDestinationRef: string | null; payoutProfileVersion: number | null }> {
+        try {
+            const dest = await this.secureRpc.send<{
+                payoutDestinationRef?: string | null;
+                payoutProfileVersion?: number | null;
+            }>(
+                this.identityClient,
+                { cmd: ProviderIdentityPatterns.GET_PAYOUT_DESTINATION },
+                { providerId },
+                5_000,
+            );
+            return {
+                payoutDestinationRef: dest?.payoutDestinationRef ?? null,
+                payoutProfileVersion:
+                    typeof dest?.payoutProfileVersion === "number"
+                        ? dest.payoutProfileVersion
+                        : null,
+            };
+        } catch {
+            return { payoutDestinationRef: null, payoutProfileVersion: null };
+        }
+    }
+
     private async getCustomerRefundPayoutProfile(
         customerId: string,
     ): Promise<{ bin: string | null; accountNumber: string | null }> {
@@ -1759,17 +1821,38 @@ export class PayoutsService {
     ): Promise<string[]> {
         const failedProviderIds: string[] = [];
         for (const providerId of [...new Set(providerIds)]) {
+            const notifPayload = {
+                userId: providerId,
+                providerId,
+                title: "Đã chuyển doanh thu",
+                content: `Khoản doanh thu trong đợt chi ${batchId} đã được chuyển đến tài khoản ngân hàng của bạn.`,
+            };
             try {
-                await this.secureRpc.send(
-                    this.notificationClient,
-                    { cmd: NotificationPatterns.CREATE_IN_APP },
-                    {
-                        providerId,
-                        title: "Đã chuyển doanh thu",
-                        content: `Khoản doanh thu trong đợt chi ${batchId} đã được chuyển đến tài khoản ngân hàng của bạn.`,
-                    },
-                    5_000,
-                );
+                if (this.outboxService && (this.prisma as any)?.outboxMessage?.create) {
+                    await this.outboxService.enqueueCommand(this.prisma, {
+                        commandId: randomUUID(),
+                        commandType: CommandPatterns.DISPATCH_IN_APP_NOTIFICATION,
+                        targetService: "notification-service",
+                        idempotencyKey: deriveCommandIdempotencyKey({
+                            operationScope: "PAYOUT_NOTIFY_V1",
+                            commandType: CommandPatterns.DISPATCH_IN_APP_NOTIFICATION,
+                            actorId: providerId,
+                            tenantScope: DEFAULT_TENANT_SCOPE,
+                            rawKey: `${batchId}:${providerId}`,
+                        }),
+                        correlationId: randomUUID(),
+                        aggregateType: "PayoutBatch",
+                        aggregateId: batchId,
+                        payload: notifPayload,
+                    });
+                } else {
+                    await this.secureRpc.send(
+                        this.notificationClient,
+                        { cmd: NotificationPatterns.CREATE_IN_APP },
+                        notifPayload,
+                        5_000,
+                    );
+                }
             } catch (error) {
                 this.logger.warn(
                     `Provider payout notification failed for ${providerId}: ${this.errorMessage(error)}`,
@@ -2162,6 +2245,7 @@ export class PayoutsService {
                         }
                         continue;
                     }
+                    const destMeta = job.payoutDestinationMap?.[providerId];
                     await tx.ledger.create({
                         data: {
                             providerId,
@@ -2174,6 +2258,12 @@ export class PayoutsService {
                             status: "PENDING",
                             referenceId,
                             idempotencyKey: `${job.idempotencyKey}:${providerId}:${trancheItem.trancheId}`,
+                            ...(destMeta?.payoutDestinationRef
+                                ? {
+                                      payoutDestinationRef: destMeta.payoutDestinationRef,
+                                      payoutProfileVersion: destMeta.payoutProfileVersion ?? null,
+                                  }
+                                : {}),
                             createdAt: new Date(job.enqueuedAt),
                             updatedAt: new Date(),
                         },

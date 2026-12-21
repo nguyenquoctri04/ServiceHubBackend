@@ -36,21 +36,6 @@ export class CatalogProjectionController {
     await this.projectionService.handleRestrictionChanged(envelope);
   }
 
-  @EventPattern(ContractEventPatterns.ACTIVATED)
-  async onContractActivated(@Payload() envelope: any) {
-    await this.projectionService.handleContractLifecycleForPopularity(envelope);
-  }
-
-  @EventPattern(ContractEventPatterns.CANCELLED)
-  async onContractCancelled(@Payload() envelope: any) {
-    await this.projectionService.handleContractLifecycleForPopularity(envelope);
-  }
-
-  @EventPattern(ContractEventPatterns.TERMINATED)
-  async onContractTerminated(@Payload() envelope: any) {
-    await this.projectionService.handleContractLifecycleForPopularity(envelope);
-  }
-
   @EventPattern(ContractEventPatterns.EXPIRED)
   async onContractExpired(@Payload() envelope: any) {
     await this.projectionService.handleContractLifecycleForPopularity(envelope);

@@ -167,4 +167,9 @@ export class ProvidersController {
   ) {
     return this.providersService.adminReviewLegalDoc(payload);
   }
+
+  @MessagePattern({ cmd: ProviderIdentityPatterns.GET_PAYOUT_DESTINATION })
+  async getPayoutDestination(@Payload() payload: { providerId: string }) {
+    return this.providersService.getPayoutDestination(payload.providerId);
+  }
 }

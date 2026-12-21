@@ -571,7 +571,9 @@ export class ContractProjectionService {
             ? 'PAID'
             : meta.messageType === 'billing.invoice_marked_overdue.v1'
               ? 'OVERDUE'
-              : 'UNPAID';
+              : meta.messageType === 'billing.invoice_cancelled.v1'
+                ? 'CANCELLED'
+                : 'UNPAID';
 
         const resolvedTotal = meta.data.total ?? meta.data.totalAmount ?? meta.data.amount;
         const resolvedDueAt = meta.data.dueAt ?? meta.data.dueDate;

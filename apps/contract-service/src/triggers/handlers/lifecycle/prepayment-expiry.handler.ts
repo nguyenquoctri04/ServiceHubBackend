@@ -5,12 +5,14 @@ import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 import { ContractStatus } from '@prisma/client-contract';
 import { ContractEventPatterns } from '@app/common/constants/event.patterns';
+import { SagaOrchestratorService } from '../../../sagas/saga-orchestrator.service';
 
 @Injectable()
 export class PrepaymentExpiryHandler implements ITriggerHandler {
   constructor(
     @Optional() @Inject('BILLING_SERVICE') private readonly billingClient?: ClientProxy,
     @Optional() private readonly secureRpc?: SecureRpcService,
+    @Optional() private readonly sagaOrchestrator?: SagaOrchestratorService,
   ) {}
 
   readonly triggerCode = 'TRIG_PREPAYMENT_EXPIRY';
@@ -51,6 +53,24 @@ export class PrepaymentExpiryHandler implements ITriggerHandler {
       }
     }
 
+    // Wave 5: Delegate expiry cancellation through ContractExpiryVoidSaga (Billing soft-void first -> CANCELLED on reply)
+    if (this.sagaOrchestrator && (tx as any)?.sagaInstance && (tx as any)?.outboxMessage) {
+      const deadlineAt = (
+        contract.signedAt ? new Date(contract.signedAt.getTime() + 2 * 60 * 60 * 1000) : now
+      ).toISOString();
+      const sagaRes = await this.sagaOrchestrator.startContractExpiryVoidSaga({
+        contractId: contract.id,
+        providerId: contract.providerId,
+        deadlineAt,
+        reason: 'Hết hạn thanh toán trả trước (quá 2 giờ). Khởi tạo Expiry Void Saga.',
+      });
+      return {
+        success: true,
+        actionTaken: 'STARTED_EXPIRY_VOID_SAGA',
+        resultPayload: { sagaStarted: sagaRes.started, sagaId: sagaRes.saga?.id },
+      };
+    }
+
     await tx.contract.update({
       where: { id: contract.id },
       data: {
@@ -60,7 +80,7 @@ export class PrepaymentExpiryHandler implements ITriggerHandler {
       },
     });
 
-    // Phát Outbox Event yêu cầu Billing hủy hóa đơn trả trước với Idempotency Key
+    // Fallback when running isolated trigger tests without SagaInstance/OutboxMessage tables
     await outboxService.publishLocal(tx, {
       aggregateType: 'Contract',
       aggregateId: contract.id,

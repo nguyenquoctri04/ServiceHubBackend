@@ -97,4 +97,21 @@ describe('AuditEventsService (Audit Trail & PII Redaction)', () => {
     expect(res).toEqual({ deduplicated: true });
     expect(mockAuditLogs.createLog).not.toHaveBeenCalled();
   });
+
+  it('maps ContractEventPatterns.SIGNED to AuditAction.SIGN_CONTRACT', async () => {
+    await service.handleAuditEvent(
+      makeEnvelope('evt-audit-signed', ContractEventPatterns.SIGNED, {
+        contractId: 'c-1',
+        actorId: '22222222-2222-4222-8222-222222222222',
+        message: 'Both parties verified signatures',
+      }),
+    );
+
+    expect(mockAuditLogs.createLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: AuditAction.SIGN_CONTRACT,
+        userId: '22222222-2222-4222-8222-222222222222',
+      }),
+    );
+  });
 });

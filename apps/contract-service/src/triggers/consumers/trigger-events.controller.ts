@@ -1,6 +1,9 @@
-import { Controller, Logger } from '@nestjs/common';
+import { Controller, Logger, Optional } from '@nestjs/common';
 import { EventPattern, MessagePattern, Payload } from '@nestjs/microservices';
+import { TriggerRpcPatterns } from '@app/common';
 import { TriggerEventsService, EventEnvelope } from './trigger-events.service';
+import { ContractProjectionService } from '../../projections/contract-projection.service';
+import { SagaOrchestratorService } from '../../sagas/saga-orchestrator.service';
 import {
   BillingEventPatterns,
   ContractEventPatterns,
@@ -15,7 +18,11 @@ import {
 export class TriggerEventsController {
   private readonly logger = new Logger(TriggerEventsController.name);
 
-  constructor(private readonly service: TriggerEventsService) {}
+  constructor(
+    private readonly service: TriggerEventsService,
+    @Optional() private readonly projectionService?: ContractProjectionService,
+    @Optional() private readonly sagaOrchestrator?: SagaOrchestratorService,
+  ) {}
 
   @EventPattern(ContractEventPatterns.ACTIVATED)
   async onContractActivated(@Payload() envelope: EventEnvelope<any>) {
@@ -26,12 +33,24 @@ export class TriggerEventsController {
   @EventPattern(BillingEventPatterns.INVOICE_ISSUED)
   async onInvoiceIssued(@Payload() envelope: EventEnvelope<any>) {
     this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || BillingEventPatterns.INVOICE_ISSUED}`);
+    await this.projectionService?.handleInvoiceSummaryEvent(envelope);
     await this.service.handleInvoiceIssued(envelope);
+    const data = (envelope as any)?.data ?? envelope?.payload ?? {};
+    const sagaId = (envelope as any)?.sagaid || (envelope as any)?.sagaId || data?.sagaId;
+    if (sagaId && this.sagaOrchestrator) {
+      await this.sagaOrchestrator
+        .resolveInvoiceProvisioningReply({
+          sagaId,
+          invoiceId: data?.invoiceId || data?.id || null,
+        })
+        .catch(() => undefined);
+    }
   }
 
   @EventPattern(BillingEventPatterns.INVOICE_MARKED_OVERDUE)
   async onInvoiceMarkedOverdue(@Payload() envelope: EventEnvelope<any>) {
     this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || BillingEventPatterns.INVOICE_MARKED_OVERDUE}`);
+    await this.projectionService?.handleInvoiceSummaryEvent(envelope);
     await this.service.handleInvoiceMarkedOverdue(envelope);
   }
 
@@ -95,12 +114,7 @@ export class TriggerEventsController {
     await this.service.handleComplianceDocumentExpired(envelope);
   }
 
-  @MessagePattern({ cmd: 'triggers.compliance.checkPiiSafety' })
-  checkPiiPurgeSafety(@Payload() payload: { contractId: string; customerId?: string }) {
-    return this.service.checkPiiPurgeSafety(payload);
-  }
-
-  @MessagePattern({ cmd: 'triggers.security.listTamperAlerts' })
+  @MessagePattern({ cmd: TriggerRpcPatterns.LIST_TAMPER_ALERTS })
   listIntegrityTamperAlerts(
     @Payload()
     payload: {
@@ -112,7 +126,7 @@ export class TriggerEventsController {
     return this.service.listIntegrityTamperAlerts(payload);
   }
 
-  @MessagePattern({ cmd: 'triggers.security.resolveTamper' })
+  @MessagePattern({ cmd: TriggerRpcPatterns.RESOLVE_TAMPER })
   resolveIntegrityTamper(
     @Payload()
     payload: {

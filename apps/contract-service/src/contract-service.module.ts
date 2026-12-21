@@ -7,6 +7,7 @@ import { ViolationsModule } from "./violations/violations.module";
 import { TriggersModule } from "./triggers/triggers.module";
 import { AiDisputeModule } from "./ai-dispute/ai-dispute.module";
 import { ContractProjectionsModule } from "./projections/contract-projections.module";
+import { ContractSagasModule } from "./sagas/contract-sagas.module";
 import { CommonModule, ReliabilityModule } from "@app/common";
 
 @Module({
@@ -24,6 +25,7 @@ import { CommonModule, ReliabilityModule } from "@app/common";
     TriggersModule,
     AiDisputeModule,
     ContractProjectionsModule,
+    ContractSagasModule,
   ],
   controllers: [],
   providers: [],

@@ -46,6 +46,9 @@ export class AuditEventsService {
   ) {}
 
   private resolveAuditAction(eventType: string): AuditAction {
+    if (eventType === ContractEventPatterns.SIGNED) {
+      return AuditAction.SIGN_CONTRACT;
+    }
     if (eventType === ContractEventPatterns.TERMINATED || eventType === ContractEventPatterns.CANCELLED) {
       return AuditAction.TERMINATE_CONTRACT;
     }
@@ -173,6 +176,11 @@ export class AuditEventsController {
 
   @EventPattern(ComplianceEventPatterns.PII_PURGE_BLOCKED)
   onPiiPurgeBlocked(@Payload() envelope: EventEnvelope<any>) {
+    return this.service.handleAuditEvent(envelope);
+  }
+
+  @EventPattern(ContractEventPatterns.SIGNED)
+  onContractSigned(@Payload() envelope: EventEnvelope<any>) {
     return this.service.handleAuditEvent(envelope);
   }
 

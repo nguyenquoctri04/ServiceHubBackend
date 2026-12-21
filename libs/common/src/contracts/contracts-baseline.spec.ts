@@ -59,11 +59,18 @@ describe('C1 Platform Contracts & Registries Baseline', () => {
     expect(DOMAIN_EVENT_REGISTRY[NotificationPatterns.CREATE_IN_APP]).toBeUndefined();
   });
 
-  it('keeps RESERVED events (billing.invoice_cancelled.v1, contract.signed.v1) unbound', () => {
-    expect(DOMAIN_EVENT_REGISTRY[BillingEventPatterns.INVOICE_CANCELLED].status).toBe('RESERVED');
-    expect(DOMAIN_EVENT_REGISTRY[BillingEventPatterns.INVOICE_CANCELLED].bindings).toEqual([]);
-    expect(DOMAIN_EVENT_REGISTRY[ContractEventPatterns.SIGNED].status).toBe('RESERVED');
-    expect(DOMAIN_EVENT_REGISTRY[ContractEventPatterns.SIGNED].bindings).toEqual([]);
+  it('activates billing.invoice_cancelled.v1 and contract.signed.v1 in Wave 5 with explicit bindings', () => {
+    expect(DOMAIN_EVENT_REGISTRY[BillingEventPatterns.INVOICE_CANCELLED].status).toBe('ACTIVE');
+    expect(DOMAIN_EVENT_REGISTRY[BillingEventPatterns.INVOICE_CANCELLED].bindings).toEqual([
+      'contract_queue',
+      'notification_queue',
+    ]);
+    expect(DOMAIN_EVENT_REGISTRY[ContractEventPatterns.SIGNED].status).toBe('ACTIVE');
+    expect(DOMAIN_EVENT_REGISTRY[ContractEventPatterns.SIGNED].bindings).toEqual([
+      'contract_queue',
+      'notification_queue',
+      'audit_queue',
+    ]);
   });
 
   it('validates D-10 static operation owner allowlist and D-11 bigint streamSequence serialization', () => {

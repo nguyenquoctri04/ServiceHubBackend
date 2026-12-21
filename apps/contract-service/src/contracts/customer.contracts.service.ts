@@ -14,12 +14,13 @@ import { PrismaService } from "../prisma/prisma.service";
 import { CreateServiceBookingCommand } from "@app/common/dto/customer/contract";
 import { createHash, randomUUID } from "crypto";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
-import { SecureRpcService, OutboxService, ContractEventPatterns } from "@app/common";
+import { SecureRpcService, OutboxService, ContractEventPatterns, CommandPatterns } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { ContractRealtimeService } from "./contract-realtime.service";
 import { CONTRACT_PROJECTION_NAMES, ContractProjectionService } from "../projections/contract-projection.service";
 import { ContractProjectionProducerService } from "../projections/contract-projection-producer.service";
+import { SagaOrchestratorService } from "../sagas/saga-orchestrator.service";
 
 function addBillingInterval(start: Date, amount: number, unit: string): Date {
     const result = new Date(start);
@@ -88,6 +89,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         private readonly outboxService: OutboxService,
         @Optional() private readonly projectionService?: ContractProjectionService,
         @Optional() private readonly syncProducer?: ContractProjectionProducerService,
+        @Optional() private readonly sagaOrchestrator?: SagaOrchestratorService,
     ) { }
 
     private runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
@@ -1607,11 +1609,52 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
     async activateContractAfterCustomerSign(contractFileId: string) {
         const contractFile = await this.prisma.contractFile.findUnique({
             where: { id: contractFileId },
-            select: { contractId: true },
+            select: { contractId: true, revision: true, hashContract: true },
         });
         if (!contractFile) {
             throw new RpcException({ statusCode: 404, message: "Không tìm thấy file hợp đồng." });
         }
+
+        if (
+            this.sagaOrchestrator &&
+            (this.prisma as any)?.sagaInstance &&
+            (this.prisma as any)?.outboxMessage
+        ) {
+            const sagaRes = await this.sagaOrchestrator.executeSigningActivationSaga({
+                contractId: contractFile.contractId,
+                contractFileId,
+                documentRevision: (contractFile as any).revision,
+                hashContract: (contractFile as any).hashContract,
+            });
+            if (sagaRes.activated) {
+                const contract = await this.prisma.contract.findUnique({
+                    where: { id: contractFile.contractId },
+                    include: { services: true },
+                });
+                if (contract) {
+                    const hasDeposit = Number((contract as any).depositAmount ?? 0) > 0;
+                    if (sagaRes.status === "PENDING_PAYMENT") {
+                        await this.ensureContractPaymentInvoices(contract, true, hasDeposit).catch((err) => {
+                            console.warn(
+                                "[activateContractAfterCustomerSign] Billing chưa sẵn sàng (cron sẽ thử lại):",
+                                err?.message || err,
+                            );
+                        });
+                    }
+                    this.contractRealtime.emitStatusChanged({
+                        contractId: contract.id,
+                        status: sagaRes.status,
+                        recipientUserIds: [contract.providerId, contract.customerId],
+                    });
+                }
+                return {
+                    contractId: contractFile.contractId,
+                    status: sagaRes.status,
+                    sagaId: sagaRes.sagaId,
+                };
+            }
+        }
+
         return this.transitionAfterCustomerApproval(contractFile.contractId);
     }
 
@@ -1909,6 +1952,25 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         }
 
         if (nextStatus === "ACTIVE" && contract.renewedFromContractId) {
+            if (
+                this.sagaOrchestrator &&
+                (this.prisma as any)?.sagaInstance &&
+                (this.prisma as any)?.outboxMessage
+            ) {
+                await this.prisma.$transaction(async (tx) => {
+                    await tx.contract.updateMany({
+                        where: { id: contract.id, status: "PENDING_SIGNATURE" },
+                        data: { status: "WAIT", signedAt: now, updatedAt: now, revision: { increment: 1 } },
+                    });
+                });
+                await this.sagaOrchestrator.startContractRenewalFinalizationSaga({
+                    contractId: contract.id,
+                    renewalRequestId: contract.renewedFromContractId,
+                    providerId: contract.providerId,
+                    previousContractId: contract.renewedFromContractId,
+                });
+                return { contractId: contract.id, status: "WAIT" };
+            }
             const renewalCheck = await this.secureRpc.send<{
                 canActivate: boolean;
                 cancelled: boolean;
@@ -2082,6 +2144,25 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         const now = new Date();
         const nextStatus = this.getContractStartStatus(contract.startDate, now);
         if (nextStatus === "ACTIVE" && contract.renewedFromContractId) {
+            if (
+                this.sagaOrchestrator &&
+                (this.prisma as any)?.sagaInstance &&
+                (this.prisma as any)?.outboxMessage
+            ) {
+                await this.prisma.$transaction(async (tx) => {
+                    await tx.contract.updateMany({
+                        where: { id: contract.id, status: "PENDING_PAYMENT" },
+                        data: { status: "WAIT", updatedAt: now, revision: { increment: 1 } },
+                    });
+                });
+                await this.sagaOrchestrator.startContractRenewalFinalizationSaga({
+                    contractId: contract.id,
+                    renewalRequestId: contract.renewedFromContractId,
+                    providerId: contract.providerId,
+                    previousContractId: contract.renewedFromContractId,
+                });
+                return { contractId: contract.id, status: "WAIT" };
+            }
             const renewalCheck = await this.secureRpc.send<{
                 canActivate: boolean;
                 cancelled: boolean;
@@ -2211,21 +2292,38 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         requiresDeposit: boolean,
     ) {
         const requiredPaymentCount = Number(requiresPrepayment) + Number(requiresDeposit);
+        const useSaga = Boolean(
+            this.sagaOrchestrator &&
+            (this.prisma as any)?.sagaInstance &&
+            (this.prisma as any)?.outboxMessage,
+        );
         if (requiresDeposit) {
-            await this.secureRpc.send(
-                this.billingClient,
-                { cmd: CustomerPatterns.CREATE_CONTRACT_DEPOSIT_INVOICE },
-                {
+            if (useSaga) {
+                await this.sagaOrchestrator!.startInvoiceProvisioningSaga({
                     contractId: contract.id,
-                    customerId: contract.customerId,
                     providerId: contract.providerId,
-                    depositAmount: Number(contract.depositAmount),
+                    customerId: contract.customerId,
+                    commandType: CommandPatterns.ISSUE_DEPOSIT_INVOICE,
+                    amount: Number(contract.depositAmount),
                     requiredPaymentCount,
-                },
-            );
+                    idempotencyKey: `invoice-deposit:${contract.id}`,
+                });
+            } else {
+                await this.secureRpc.send(
+                    this.billingClient,
+                    { cmd: CustomerPatterns.CREATE_CONTRACT_DEPOSIT_INVOICE },
+                    {
+                        contractId: contract.id,
+                        customerId: contract.customerId,
+                        providerId: contract.providerId,
+                        depositAmount: Number(contract.depositAmount),
+                        requiredPaymentCount,
+                    },
+                );
+            }
         }
         if (requiresPrepayment) {
-            await this.createPrepaymentInvoice(contract, requiredPaymentCount);
+            await this.createPrepaymentInvoice(contract, requiredPaymentCount, useSaga);
         }
     }
 
@@ -2241,7 +2339,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             servicePriceId: string;
             quantity: Prisma.Decimal | null;
         }>;
-    }, requiredPaymentCount = 1) {
+    }, requiredPaymentCount = 1, useSaga = false) {
         const service = contract.services[0];
         if (!service) {
             throw new RpcException(new BadRequestException(
@@ -2344,6 +2442,24 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             });
             billingPeriodId = period.id;
         }
+        if (useSaga && this.sagaOrchestrator) {
+            const totalAmount = invoiceItems.reduce(
+                (sum, item) => sum + Number(item.unitPrice) * Number(item.quantity),
+                0,
+            );
+            await this.sagaOrchestrator.startInvoiceProvisioningSaga({
+                contractId: contract.id,
+                providerId: contract.providerId,
+                customerId: contract.customerId,
+                commandType: CommandPatterns.ISSUE_PREPAYMENT_INVOICE,
+                amount: totalAmount,
+                requiredPaymentCount,
+                billingPeriodId,
+                items: invoiceItems,
+                idempotencyKey: `invoice-prepayment:${contract.id}`,
+            });
+            return;
+        }
         await this.secureRpc.send(
             this.billingClient,
             { cmd: CustomerPatterns.CREATE_CONTRACT_PREPAYMENT_INVOICE },
@@ -2389,6 +2505,20 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             ).catch(() => ({ completeBeforeDeadline: false }));
             // Webhook/trigger processing may lag; don't cancel when all required invoices were paid in time.
             if (paymentCheck.completeBeforeDeadline) continue;
+
+            if (
+                this.sagaOrchestrator &&
+                (this.prisma as any)?.sagaInstance &&
+                (this.prisma as any)?.outboxMessage
+            ) {
+                await this.sagaOrchestrator.startContractExpiryVoidSaga({
+                    contractId: contract.id,
+                    providerId: contract.providerId,
+                    deadlineAt: paymentDeadlineAt.toISOString(),
+                    reason: "Hết hạn thanh toán trước hoặc tiền cọc (quá 2 giờ). Hợp đồng tự động hủy qua Saga.",
+                });
+                continue;
+            }
 
             await this.secureRpc.send(
                 this.billingClient,

@@ -83,6 +83,10 @@ model Invoice {
   requiredPaymentCount Int             @default(1) @map("required_payment_count")
   /// ID vụ vi phạm do Contract Service quản lý; liên kết hóa đơn phạt mà không tạo FK xuyên service.
   violationCaseId      String?         @map("violation_case_id") @db.Uuid
+  voidedAt             DateTime?       @map("voided_at") @db.Timestamptz(6)
+  voidReason           String?         @map("void_reason") @db.VarChar(255)
+  voidCommandId        String?         @map("void_command_id") @db.VarChar(128)
+  settledAfterCancelAt DateTime?       @map("settled_after_cancel_at") @db.Timestamptz(6)
   items                InvoiceItem[]
   ledgerEntries        Ledger[]
   payments             Payment[]
@@ -117,12 +121,15 @@ model InvoiceItem {
 }
 
 model Payment {
-  id             String          @id @default(uuid()) @db.Uuid
-  invoiceId      String          @map("invoice_id") @db.Uuid
-  paymentMethod  PaymentMethod   @map("payment_method")
-  paymentLinkId  String?         @unique @map("payment_link_id")
-  status         PaymentStatus
-  paidAt         DateTime?       @map("paid_at")
+  id                   String          @id @default(uuid()) @db.Uuid
+  invoiceId            String          @map("invoice_id") @db.Uuid
+  paymentMethod        PaymentMethod   @map("payment_method")
+  paymentLinkId        String?         @unique @map("payment_link_id")
+  status               PaymentStatus
+  externalTransactionId String?        @map("external_transaction_id") @db.VarChar(128)
+  cancelRequestedAt    DateTime?       @map("cancel_requested_at") @db.Timestamptz(6)
+  settledAfterCancelAt DateTime?       @map("settled_after_cancel_at") @db.Timestamptz(6)
+  paidAt               DateTime?       @map("paid_at")
   createdAt      DateTime        @map("created_at")
   qrCode         String?         @map("qr_code")
   checkOutUrl    String?         @map("check_out_url")
@@ -170,6 +177,8 @@ model Ledger {
   recipientBin           String?               @map("recipient_bin")
   /// ID vụ vi phạm liên quan đến khoản refund; Contract Service là service sở hữu dữ liệu vụ việc.
   violationCaseId        String?               @map("violation_case_id") @db.Uuid
+  payoutDestinationRef   String?               @map("payout_destination_ref") @db.VarChar(128)
+  payoutProfileVersion   Int?                  @map("payout_profile_version")
   invoice                Invoice?              @relation(fields: [invoiceId], references: [id])
   payoutBatch            PayoutBatch?          @relation(fields: [payoutBatchId], references: [id])
   settlementAdjustment   SettlementAdjustment? @relation(fields: [settlementAdjustmentId], references: [id])
@@ -499,6 +508,10 @@ enum PaymentStatus {
   PENDING
   SUCCESS
   FAILED
+  CANCEL_REQUESTED
+  CANCELLED
+  SETTLED_AFTER_CANCEL
+  UNKNOWN
 }
 
 enum PayoutBatchStatus {
@@ -740,4 +753,46 @@ model BillingCustomerDisplayProjection {
   isDeleted       Boolean   @default(false) @map("is_deleted")
 
   @@map("billing_customer_display_projection")
+}
+
+// =========================================================================
+// Wave 5: External Refund Reservation & Reconciliation (§4.0, §4.2, §4.3)
+// =========================================================================
+
+enum RefundReservationStatus {
+  RESERVED
+  SUBMITTED
+  COMMITTED
+  RELEASED
+  UNKNOWN
+  RECONCILIATION_REQUIRED
+}
+
+model RefundReservation {
+  id                    String                  @id @default(uuid()) @db.Uuid
+  invoiceId             String                  @map("invoice_id") @db.Uuid
+  paymentId             String?                 @map("payment_id") @db.Uuid
+  violationCaseId       String?                 @map("violation_case_id") @db.Uuid
+  settlementPlanId      String?                 @map("settlement_plan_id") @db.Uuid
+  providerId            String                  @map("provider_id") @db.Uuid
+  customerId            String?                 @map("customer_id") @db.Uuid
+  payoutDestinationRef  String?                 @map("payout_destination_ref") @db.VarChar(128)
+  payoutProfileVersion  Int?                    @map("payout_profile_version")
+  currency              String                  @default("VND") @db.VarChar(8)
+  amount                Decimal                 @db.Decimal(18, 2)
+  status                RefundReservationStatus @default(RESERVED)
+  approvalState         String                  @default("APPROVED") @map("approval_state") @db.VarChar(32)
+  transactionState      String?                 @map("transaction_state") @db.VarChar(32)
+  providerTransactionId String?                 @map("provider_transaction_id") @db.VarChar(128)
+  providerRefundId      String?                 @map("provider_refund_id") @db.VarChar(128)
+  idempotencyKey        String                  @unique @map("idempotency_key") @db.VarChar(128)
+  commandId             String?                 @unique @map("command_id") @db.VarChar(128)
+  lastProviderResponse  Json?                   @map("last_provider_response")
+  lastAttemptAt         DateTime?               @map("last_attempt_at") @db.Timestamptz(6)
+  createdAt             DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([invoiceId, status], map: "idx_refund_reservation_invoice_status")
+  @@index([status, lastAttemptAt], map: "idx_refund_reservation_reconcile")
+  @@map("refund_reservation")
 }

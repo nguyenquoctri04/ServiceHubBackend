@@ -1,9 +1,14 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { LegalHoldStatus } from '@prisma/client-contract';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
+import { PiiErasureOrchestratorService } from '../../../sagas/pii-erasure-orchestrator.service';
 
 @Injectable()
 export class PiiRetentionPurgeHandler implements ITriggerHandler {
+  constructor(
+    @Optional() private readonly piiErasureOrchestrator?: PiiErasureOrchestratorService,
+  ) {}
+
   readonly triggerCode = 'TRIG_PII_RETENTION_PURGE';
 
   canHandle(triggerCode: string): boolean {
@@ -14,6 +19,34 @@ export class PiiRetentionPurgeHandler implements ITriggerHandler {
     const { contract, tx, now, outboxService, executionId, inputSnapshot } = ctx;
 
     const retentionMonths = Number(inputSnapshot?.retentionMonths || 12);
+
+    // Wave 5 (D-05): Route through unified PiiErasureOrchestrator (PiiPurgeRequest -> ExecutePiiErasure command)
+    if (
+      this.piiErasureOrchestrator &&
+      (tx as any)?.piiPurgeRequest &&
+      (tx as any)?.outboxMessage &&
+      contract.customerId
+    ) {
+      const orchestrated = await this.piiErasureOrchestrator.requestPiiErasure({
+        identityId: contract.customerId,
+        contractId: contract.id,
+        requestedBy: executionId || 'TRIG_PII_RETENTION_PURGE',
+        legalBasis: 'Nghị định 13/2023/NĐ-CP về bảo vệ dữ liệu cá nhân',
+        targetServices: ['identity-service', 'contract-service'],
+      });
+      return {
+        success: true,
+        actionTaken: orchestrated.authorized ? 'PII_ERASURE_AUTHORIZED' : 'PURGE_BLOCKED_BY_LEGAL_HOLD',
+        resultPayload: {
+          contractId: contract.id,
+          retentionMonths,
+          authorized: orchestrated.authorized,
+          blocked: !orchestrated.authorized,
+          reason: orchestrated.reason ?? null,
+          sagaId: orchestrated.sagaId ?? null,
+        },
+      };
+    }
 
     // 1. Kiểm tra Lệnh bảo lưu chứng cứ pháp lý (Legal Hold Check)
     let activeLegalHold: any = null;

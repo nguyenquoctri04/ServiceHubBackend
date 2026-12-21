@@ -1,7 +1,7 @@
 import { ConfigService } from "@nestjs/config";
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
-import { SecureRpcService } from "@app/common";
+import { BillingEventPatterns, OutboxService, SecureRpcService } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { PrismaService } from "../prisma/prisma.service";
 import { CustomerInvoicesQueryDto } from "@app/common/dto/customer/billing";
@@ -28,6 +28,7 @@ export class CustomerInvoicesService {
         private readonly customerPayments: CustomerPaymentsService,
         private readonly configService: ConfigService,
         @Optional() private readonly syncProducer?: BillingProjectionProducerService,
+        @Optional() private readonly outboxService?: OutboxService,
     ) {}
 
     private runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
@@ -417,6 +418,7 @@ export class CustomerInvoicesService {
             },
             select: {
                 id: true,
+                invoiceNumber: true,
                 contractId: true,
                 providerId: true,
                 customerId: true,
@@ -428,21 +430,51 @@ export class CustomerInvoicesService {
         if (expired.length === 0) return { count: 0 };
 
         const ids = expired.map(({ id }) => id);
+        const now = new Date();
+        // Wave 5 (§4.1): Soft-void instead of hard-delete to preserve paymentLinkId for SETTLED_AFTER_CANCEL
         await this.prisma.$transaction(async (tx) => {
-            await tx.payment.deleteMany({
-                where: { invoiceId: { in: ids } },
+            await tx.payment.updateMany({
+                where: { invoiceId: { in: ids }, status: "PENDING" },
+                data: { status: "CANCELLED", cancelRequestedAt: now },
             });
-            await tx.invoiceItem.deleteMany({
-                where: { invoiceId: { in: ids } },
-            });
-            await tx.invoice.deleteMany({ where: { id: { in: ids } } });
-            for (const inv of expired) {
-                await this.syncProducer?.enqueueInvoiceSummarySynced(tx, {
-                    ...inv,
+            await tx.invoice.updateMany({
+                where: { id: { in: ids }, status: { in: ["UNPAID", "OVERDUE"] } },
+                data: {
                     status: "CANCELLED",
-                    revision: (inv.revision || 1) + 1,
-                    isDeleted: true,
-                });
+                    voidedAt: now,
+                    voidReason: "CONTRACT_PREPAYMENT_EXPIRED_OR_VOIDED",
+                    revision: { increment: 1 },
+                    updatedAt: now,
+                },
+            });
+            for (const inv of expired) {
+                if (this.outboxService && tx.outboxMessage) {
+                    await this.outboxService.publishLocal(tx, {
+                        eventType: BillingEventPatterns.INVOICE_CANCELLED,
+                        aggregateType: "Invoice",
+                        aggregateId: inv.id,
+                        aggregateRevision: (inv.revision || 1) + 1,
+                        orderingKey: inv.contractId || inv.id,
+                        payload: {
+                            invoiceId: inv.id,
+                            invoiceNumber: inv.invoiceNumber,
+                            contractId: inv.contractId,
+                            providerId: inv.providerId,
+                            customerId: inv.customerId,
+                            purpose: inv.purpose,
+                            status: "CANCELLED",
+                            total: Number(inv.total),
+                            voidedAt: now.toISOString(),
+                            voidReason: "CONTRACT_PREPAYMENT_EXPIRED_OR_VOIDED",
+                        },
+                    });
+                } else {
+                    await this.syncProducer?.enqueueInvoiceSummarySynced(tx, {
+                        ...inv,
+                        status: "CANCELLED",
+                        revision: (inv.revision || 1) + 1,
+                    });
+                }
             }
         });
         return { count: ids.length };
@@ -456,6 +488,7 @@ export class CustomerInvoicesService {
             },
             select: {
                 id: true,
+                invoiceNumber: true,
                 status: true,
                 contractId: true,
                 providerId: true,
@@ -477,21 +510,51 @@ export class CustomerInvoicesService {
         const ids = invoices.map(({ id }) => id);
         if (ids.length === 0) return { count: 0 };
 
+        const now = new Date();
+        // Wave 5 (§4.1): Soft-void instead of hard-delete to preserve Payment references
         await this.prisma.$transaction(async (tx) => {
-            await tx.payment.deleteMany({
-                where: { invoiceId: { in: ids } },
+            await tx.payment.updateMany({
+                where: { invoiceId: { in: ids }, status: "PENDING" },
+                data: { status: "CANCELLED", cancelRequestedAt: now },
             });
-            await tx.invoiceItem.deleteMany({
-                where: { invoiceId: { in: ids } },
-            });
-            await tx.invoice.deleteMany({ where: { id: { in: ids } } });
-            for (const inv of invoices) {
-                await this.syncProducer?.enqueueInvoiceSummarySynced(tx, {
-                    ...inv,
+            await tx.invoice.updateMany({
+                where: { id: { in: ids }, status: { in: ["UNPAID", "OVERDUE"] } },
+                data: {
                     status: "CANCELLED",
-                    revision: (inv.revision || 1) + 1,
-                    isDeleted: true,
-                });
+                    voidedAt: now,
+                    voidReason: "CONTRACT_SERVICE_CANCELLED",
+                    revision: { increment: 1 },
+                    updatedAt: now,
+                },
+            });
+            for (const inv of invoices) {
+                if (this.outboxService && tx.outboxMessage) {
+                    await this.outboxService.publishLocal(tx, {
+                        eventType: BillingEventPatterns.INVOICE_CANCELLED,
+                        aggregateType: "Invoice",
+                        aggregateId: inv.id,
+                        aggregateRevision: (inv.revision || 1) + 1,
+                        orderingKey: inv.contractId || inv.id,
+                        payload: {
+                            invoiceId: inv.id,
+                            invoiceNumber: inv.invoiceNumber,
+                            contractId: inv.contractId,
+                            providerId: inv.providerId,
+                            customerId: inv.customerId,
+                            purpose: inv.purpose,
+                            status: "CANCELLED",
+                            total: Number(inv.total),
+                            voidedAt: now.toISOString(),
+                            voidReason: "CONTRACT_SERVICE_CANCELLED",
+                        },
+                    });
+                } else {
+                    await this.syncProducer?.enqueueInvoiceSummarySynced(tx, {
+                        ...inv,
+                        status: "CANCELLED",
+                        revision: (inv.revision || 1) + 1,
+                    });
+                }
             }
         });
         return { count: ids.length };

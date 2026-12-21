@@ -537,9 +537,17 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
                 data: {
                     paymentMethod: "TRANSFER",
                     status: "SUCCESS",
+                    settledAfterCancelAt: payment.settledAfterCancelAt ?? paidAt,
                     paidAt: payment.paidAt ?? paidAt,
                 },
             });
+
+            if (typeof tx.invoice?.update === "function") {
+                await tx.invoice.update({
+                    where: { id: invoiceId },
+                    data: { settledAfterCancelAt: paidAt },
+                });
+            }
 
             if (!existingLateSettlement) {
                 const recordedAt = new Date();

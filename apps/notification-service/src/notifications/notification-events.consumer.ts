@@ -89,6 +89,12 @@ export const NOTIFICATION_EVENT_SPECS: Record<string, EventTemplateSpec> = {
     title: 'Nhắc nhở ký số hợp đồng',
     buildContent: (p) => `Hợp đồng ${p.contractNumber || ''} đã chờ ký hơn 48 giờ. Vui lòng hoàn tất ký số trước khi hết hạn.`,
   },
+  [ContractEventPatterns.SIGNED]: {
+    recipients: ['CUSTOMER', 'PROVIDER'],
+    entityType: 'CONTRACT',
+    title: 'Hợp đồng đã hoàn tất ký số',
+    buildContent: (p) => `Hợp đồng ${p.contractNumber || ''} đã được hai bên hoàn tất ký số xác nhận.`,
+  },
   [ContractEventPatterns.ACTIVATED]: {
     recipients: ['CUSTOMER', 'PROVIDER'],
     entityType: 'CONTRACT',
@@ -170,6 +176,12 @@ export const NOTIFICATION_EVENT_SPECS: Record<string, EventTemplateSpec> = {
     entityType: 'INVOICE',
     title: 'Hóa đơn mới cần thanh toán',
     buildContent: (p) => `Hóa đơn ${p.invoiceNumber || ''} trị giá ${formatVnd(p.totalAmount)} đã phát hành.`,
+  },
+  [BillingEventPatterns.INVOICE_CANCELLED]: {
+    recipients: ['CUSTOMER', 'PROVIDER'],
+    entityType: 'INVOICE',
+    title: 'Hóa đơn đã được hủy',
+    buildContent: (p) => `Hóa đơn ${p.invoiceNumber || ''} đã chuyển sang trạng thái hủy${p.voidReason ? `: ${p.voidReason}` : '.'}`,
   },
   [BillingEventPatterns.PAYMENT_REMIND]: {
     recipients: ['CUSTOMER'],
@@ -464,6 +476,9 @@ export class NotificationEventsController {
   @EventPattern(ContractEventPatterns.ACTIVATED)
   onActivated(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }
 
+  @EventPattern(ContractEventPatterns.SIGNED)
+  onSigned(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }
+
   @EventPattern(ContractEventPatterns.CANCELLED)
   onCancelled(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }
 
@@ -499,6 +514,9 @@ export class NotificationEventsController {
 
   @EventPattern(BillingEventPatterns.INVOICE_ISSUED)
   onInvoiceIssued(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }
+
+  @EventPattern(BillingEventPatterns.INVOICE_CANCELLED)
+  onInvoiceCancelled(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }
 
   @EventPattern(BillingEventPatterns.PAYMENT_REMIND)
   onPaymentRemind(@Payload() envelope: EventEnvelope<any>) { return this.eventsService.handleDomainEvent(envelope); }

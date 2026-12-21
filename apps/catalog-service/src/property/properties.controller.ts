@@ -1,6 +1,7 @@
-import { Controller } from '@nestjs/common';
+import { Controller, Optional } from '@nestjs/common';
 import { MessagePattern, EventPattern, Payload } from '@nestjs/microservices';
 import { PropertiesService } from './properties.service';
+import { CatalogProjectionService } from '../projections/catalog-projection.service';
 
 
 import { CatalogPatterns } from '@app/common/constants/catalog.patterns';
@@ -8,7 +9,10 @@ import { ContractEventPatterns, EventEnvelope } from '@app/common';
 
 @Controller()
 export class PropertiesController {
-  constructor(private readonly propertiesService: PropertiesService) { }
+  constructor(
+    private readonly propertiesService: PropertiesService,
+    @Optional() private readonly projectionService?: CatalogProjectionService,
+  ) { }
 
   @MessagePattern({ cmd: CatalogPatterns.PROPERTIES_FIND_BY_PROVIDER })
   async getProperties(@Payload() data: { providerId: string }) {
@@ -215,16 +219,19 @@ export class PropertiesController {
 
   @EventPattern(ContractEventPatterns.ACTIVATED)
   async handleContractActivated(@Payload() envelope: EventEnvelope<any>) {
+    await this.projectionService?.handleContractLifecycleForPopularity(envelope);
     await this.propertiesService.handleContractActivatedEvent(envelope);
   }
 
   @EventPattern(ContractEventPatterns.CANCELLED)
   async handleContractCancelled(@Payload() envelope: EventEnvelope<any>) {
+    await this.projectionService?.handleContractLifecycleForPopularity(envelope);
     await this.propertiesService.handleContractCancelledOrTerminatedEvent(envelope);
   }
 
   @EventPattern(ContractEventPatterns.TERMINATED)
   async handleContractTerminated(@Payload() envelope: EventEnvelope<any>) {
+    await this.projectionService?.handleContractLifecycleForPopularity(envelope);
     await this.propertiesService.handleContractCancelledOrTerminatedEvent(envelope);
   }
 }

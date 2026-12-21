@@ -191,6 +191,6 @@ describe('Wave 4A Shared Projection Framework', () => {
     expect(isAllowedEventSource(CatalogSyncEventPatterns.ROOM_SYNCED, 'urn:servicehub:contract-service')).toBe(false);
     expect(isAllowedEventSource(SignatureSyncEventPatterns.PARTY_SIGNED, 'urn:servicehub:signature-service')).toBe(true);
     expect(hasActiveProjectionRoute(CatalogSyncEventPatterns.ROOM_SYNCED)).toBe(true);
-    expect(hasActiveProjectionRoute('billing.invoice_cancelled.v1')).toBe(false);
+    expect(hasActiveProjectionRoute('billing.invoice_cancelled.v1')).toBe(true);
   });
 });

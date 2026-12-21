@@ -13,12 +13,14 @@ import { ProviderContractPatterns } from '@app/common/constants/provider.pattern
 import { ProviderBillingPatterns } from '@app/common/constants/provider.billing.patterns';
 import { BillingEventPatterns, EventEnvelope } from '@app/common';
 import { TriggerEventsService } from '../triggers/consumers/trigger-events.service';
+import { ContractProjectionService } from '../projections/contract-projection.service';
 
 @Controller()
 export class ProviderContractsController {
   constructor(
     private readonly providerContractsService: ProviderContractsService,
     @Optional() private readonly triggerEventsService?: TriggerEventsService,
+    @Optional() private readonly projectionService?: ContractProjectionService,
   ) { }
 
   @MessagePattern({ cmd: ProviderContractPatterns.CREATE })
@@ -199,6 +201,7 @@ export class ProviderContractsController {
 
   @EventPattern(BillingEventPatterns.INVOICE_PAID)
   async handleInvoicePaid(@Payload() envelope: EventEnvelope<any>) {
+    await this.projectionService?.handleInvoiceSummaryEvent(envelope);
     await this.providerContractsService.handleInvoicePaidEvent(envelope);
     if (this.triggerEventsService) {
       await this.triggerEventsService.handleInvoicePaid(envelope as any);

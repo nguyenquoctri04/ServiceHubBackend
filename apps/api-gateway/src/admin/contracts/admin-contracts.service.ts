@@ -1,6 +1,6 @@
 import { Inject, Injectable, HttpException, Logger } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
-import { SecureRpcService } from '@app/common';
+import { SecureRpcService, TriggerRpcPatterns } from '@app/common';
 import { ProviderIdentityPatterns } from '@app/common/constants/provider.patterns';
 import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
 import { AuditEmitterService } from '../../shared/audit-emitter.service';
@@ -22,7 +22,7 @@ export class AdminContractsService {
     const result = await this.proxy.send<{
       items: any[];
       meta: { total: number; page: number; limit: number; totalPages: number };
-    }>(this.contractClient, { cmd: 'triggers.security.listTamperAlerts' }, query);
+    }>(this.contractClient, { cmd: TriggerRpcPatterns.LIST_TAMPER_ALERTS }, query);
 
     const items = result?.items || [];
     if (items.length === 0) {
@@ -78,7 +78,7 @@ export class AdminContractsService {
       executionId?: string;
       contractId?: string;
       reason?: string;
-    }>(this.contractClient, { cmd: 'triggers.security.resolveTamper' }, {
+    }>(this.contractClient, { cmd: TriggerRpcPatterns.RESOLVE_TAMPER }, {
       contractId,
       executionId: dto.executionId,
       adminUserId,

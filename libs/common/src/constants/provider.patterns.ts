@@ -51,6 +51,7 @@ export class ProviderContractPatterns {
 export class ProviderIdentityPatterns {
   public static readonly GET_BY_ID_FOR_IDENTITY = 'providers.getByIdForIdentity';
   public static readonly GET_PROFILE = 'providers.getProfile';
+  public static readonly GET_PAYOUT_DESTINATION = 'providers.getPayoutDestination';
   public static readonly UPDATE_PROFILE = 'providers.updateProfile';
   public static readonly LOOKUP_BANK_ACCOUNT = 'providers.lookupBankAccount';
   public static readonly ADD_LEGAL_DOCUMENT = 'providers.addLegalDocument';

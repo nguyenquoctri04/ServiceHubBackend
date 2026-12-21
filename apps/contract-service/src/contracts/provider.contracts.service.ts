@@ -3,13 +3,14 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
 import { ContractStatus, Contract, ContractTemplate, Term, Prisma, RestrictionScopeType, RenewalRequestStatus } from '@prisma/client-contract';
-import { CatalogPatterns, NotificationPatterns, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, OutboxService, InboxService, ContractEventPatterns, EventEnvelope, RedisService, tryAcquireRedisLock, releaseRedisLock, canonicalizeJson } from '@app/common';
+import { CatalogPatterns, CommandPatterns, DEFAULT_TENANT_SCOPE, deriveCommandIdempotencyKey, NotificationPatterns, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, OutboxService, InboxService, ContractEventPatterns, EventEnvelope, RedisService, tryAcquireRedisLock, releaseRedisLock, canonicalizeJson } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { ContractPdfRendererService } from './contract-pdf-renderer.service';
 import { ContractRealtimeService } from './contract-realtime.service';
 import { ContractProjectionProducerService } from '../projections/contract-projection-producer.service';
 import { PenaltyCapValidatorService } from '../triggers/validators/penalty-cap-validator.service';
+import { SagaOrchestratorService } from '../sagas/saga-orchestrator.service';
 import {
   findTermOverlapWithTemplate,
   normalizeClauseText,
@@ -155,10 +156,49 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly redisService?: RedisService,
     @Optional() @Inject('BILLING_SERVICE') private readonly billingClient?: ClientProxy,
     @Optional() private readonly syncProducer?: ContractProjectionProducerService,
+    @Optional() private readonly sagaOrchestrator?: SagaOrchestratorService,
   ) { }
 
   private runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
     return this.syncProducer ? this.syncProducer.runInTx(fn) : fn(this.prisma);
+  }
+
+  private async dispatchInAppNotificationCommand(
+    contractId: string,
+    payload: { userId: string; providerId?: string; title: string; content: string; type?: string },
+    operationKey: string,
+  ): Promise<void> {
+    if (
+      typeof (this.outboxService as any)?.enqueueCommand === 'function' &&
+      (this.prisma as any)?.outboxMessage?.create &&
+      typeof (this.prisma as any)?.$transaction === 'function'
+    ) {
+      await this.prisma.$transaction(async (tx: any) => {
+        await this.outboxService.enqueueCommand(tx, {
+          commandId: randomUUID(),
+          commandType: CommandPatterns.DISPATCH_IN_APP_NOTIFICATION,
+          targetService: 'notification-service',
+          idempotencyKey: deriveCommandIdempotencyKey({
+            operationScope: 'CONTRACT_IN_APP_V1',
+            commandType: CommandPatterns.DISPATCH_IN_APP_NOTIFICATION,
+            actorId: payload.providerId || payload.userId,
+            tenantScope: DEFAULT_TENANT_SCOPE,
+            rawKey: operationKey,
+          }),
+          correlationId: randomUUID(),
+          aggregateType: 'Contract',
+          aggregateId: contractId,
+          payload,
+        });
+      });
+      return;
+    }
+
+    await this.secureRpc.send(
+      this.notificationClient,
+      { cmd: NotificationPatterns.CREATE_IN_APP },
+      payload,
+    );
   }
 
   async onModuleInit() {
@@ -1028,9 +1068,8 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       return updated;
     });
 
-    void this.secureRpc.send(
-      this.notificationClient,
-      { cmd: NotificationPatterns.CREATE_IN_APP },
+    void this.dispatchInAppNotificationCommand(
+      contractId,
       {
         userId: contract.customerId,
         providerId,
@@ -1041,6 +1080,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           ? `Nhà cung cấp đã hoàn thiện và ký hợp đồng. Số hợp đồng: ${contract.contractNumber}. Vui lòng kiểm tra và ký hợp đồng.`
           : `Nhà cung cấp đã hoàn thiện hợp đồng. Số hợp đồng: ${contract.contractNumber}. Vui lòng kiểm tra và xác nhận điều khoản hợp đồng.`,
       },
+      `send:${contractId}:${contract.revision ?? 1}`,
     ).catch((err) => {
       this.logger.warn(`Notification Service offline, bỏ qua thông báo in-app gửi hợp đồng: ${err?.message || err}`);
     });
@@ -1550,15 +1590,15 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
 
       return updated;
     });
-    void this.secureRpc.send(
-      this.notificationClient,
-      { cmd: NotificationPatterns.CREATE_IN_APP },
+    void this.dispatchInAppNotificationCommand(
+      contractId,
       {
         userId: contract.customerId,
         providerId,
         title: 'Nhà cung cấp từ chối cung cấp dịch vụ',
         content: `Yêu cầu dịch vụ ${contract.contractNumber} đã bị từ chối. Lý do: ${normalizedReason}`,
       },
+      `cancel:${contractId}:${contract.revision ?? 1}`,
     ).catch((err) => {
       this.logger.warn(`Notification Service offline, bỏ qua thông báo từ chối dịch vụ: ${err?.message || err}`);
     });
@@ -2668,6 +2708,26 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         : ContractStatus.ACTIVE;
 
       if (nextStatus === ContractStatus.ACTIVE && contract.renewedFromContractId) {
+        if (
+          this.sagaOrchestrator &&
+          (this.prisma as any)?.sagaInstance &&
+          (this.prisma as any)?.outboxMessage
+        ) {
+          await this.prisma.$transaction(async (tx) => {
+            await tx.contract.updateMany({
+              where: { id: contract.id, status: ContractStatus.PENDING_PAYMENT },
+              data: { status: ContractStatus.WAIT, updatedAt: now, revision: { increment: 1 } },
+            });
+          });
+          await this.sagaOrchestrator.startContractRenewalFinalizationSaga({
+            contractId: contract.id,
+            renewalRequestId: contract.renewedFromContractId,
+            providerId: contract.providerId,
+            previousContractId: contract.renewedFromContractId,
+          });
+          await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+          return;
+        }
         const renewalCheck = await this.secureRpc.send<{
           canActivate: boolean;
           cancelled: boolean;

@@ -36,5 +36,6 @@ const clientQueues: Record<string, string> = {
   ],
   controllers: [InvoicesController, CustomerInvoicesController],
   providers: [InvoicesService, CustomerInvoicesService, BillingOutboxWorker, BillingMaintenanceWorker, BillingDomainEventsConsumer, RecurringInvoiceWorker],
+  exports: [InvoicesService, CustomerInvoicesService],
 })
 export class InvoicesModule { }

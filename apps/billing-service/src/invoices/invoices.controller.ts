@@ -6,12 +6,14 @@ import { ProviderBillingPatterns } from '@app/common/constants/provider.billing.
 import { InvoiceQueryDto } from '@app/common/dto/billing/invoice-query.dto';
 import { PayInvoiceDto } from '@app/common/dto/billing/pay-invoice.dto';
 import { BillingEventPatterns, ContractEventPatterns, ViolationEventPatterns, EventEnvelope } from '@app/common';
+import { BillingProjectionService } from '../projections/billing-projection.service';
 
 @Controller()
 export class InvoicesController {
   constructor(
     private readonly service: InvoicesService,
     @Optional() private readonly domainEventsConsumer?: BillingDomainEventsConsumer,
+    @Optional() private readonly projectionService?: BillingProjectionService,
   ) { }
 
   // ── Provider patterns ──────────────────────────────────────────────────────
@@ -94,6 +96,7 @@ export class InvoicesController {
 
   @EventPattern(ContractEventPatterns.CANCELLED)
   async handleContractCancelled(@Payload() envelope: EventEnvelope<{ contractId: string }>) {
+    await this.projectionService?.handleContractEvent(envelope);
     await this.service.handleContractCancelledEvent(envelope);
   }
 
@@ -104,6 +107,7 @@ export class InvoicesController {
 
   @EventPattern(ContractEventPatterns.EXPIRED)
   async handleContractExpired(@Payload() envelope: EventEnvelope<any>) {
+    await this.projectionService?.handleContractEvent(envelope);
     await this.domainEventsConsumer?.handleContractExpiredForSettlement(envelope);
   }
 

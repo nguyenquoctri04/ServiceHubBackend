@@ -1,7 +1,7 @@
 import { Controller, Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { ClientProxy, EventPattern, Payload } from '@nestjs/microservices';
+import { ClientProxy, EventPattern, MessagePattern, Payload } from '@nestjs/microservices';
 import { Prisma, ProviderStatus } from '@prisma/client-identity';
-import { ComplianceEventPatterns, EventEnvelope, InboxService, SecureRpcService } from '@app/common';
+import { CommandPatterns, ComplianceEventPatterns, EventEnvelope, InboxService, SecureRpcService, TriggerRpcPatterns } from '@app/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { IdentityProjectionProducerService } from '../projections/identity-projection-producer.service';
 
@@ -157,7 +157,7 @@ export class IdentityComplianceService {
 
       const safetyCheck = await this.secureRpc.send<PiiSafetyCheckResult>(
         this.contractClient,
-        { cmd: 'triggers.compliance.checkPiiSafety' },
+        { cmd: TriggerRpcPatterns.CHECK_PII_SAFETY },
         { contractId: payload.contractId, customerId: payload.customerId },
         5000,
       );
@@ -276,6 +276,136 @@ export class IdentityComplianceService {
       throw err;
     }
   }
+
+  /**
+   * Durable Command consumer for `ExecutePiiErasure` (D-05 / §4.4):
+   * Checks D-15 expiration, deduplicates by commandId via InboxService, and verifies
+   * fail-closed safety + authorizationVersion against contract-service before redacting PII.
+   */
+  async handleExecutePiiErasureCommand(raw: any) {
+    if (raw?.expiresAt) {
+      const exp = new Date(raw.expiresAt).getTime();
+      if (Number.isFinite(exp) && exp <= Date.now()) {
+        return { purged: false, skipped: true, reason: 'COMMAND_EXPIRED' };
+      }
+    }
+
+    const commandId = raw?.commandId || raw?.id;
+    const source = raw?.source || 'servicehub.contract';
+    const payload = raw?.payload || raw?.data || raw || {};
+    const contractId = payload.contractId;
+    const identityId = payload.identityId || payload.customerId;
+    const authorizationVersion = payload.authorizationVersion;
+
+    if (!commandId || !contractId) {
+      return { purged: false, reason: 'MISSING_COMMAND_OR_CONTRACT' };
+    }
+
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName: 'identity-execute-pii-erasure-cmd',
+      eventId: commandId,
+      eventType: CommandPatterns.EXECUTE_PII_ERASURE,
+      producer: source,
+      orderingKey: identityId || contractId,
+    });
+    if (!claimed) {
+      return { deduplicated: true };
+    }
+
+    try {
+      if (!this.contractClient || !this.secureRpc) {
+        throw new Error('CONTRACT_SERVICE RPC unavailable — fail-closed for ExecutePiiErasure');
+      }
+
+      const safetyCheck = await this.secureRpc.send<PiiSafetyCheckResult>(
+        this.contractClient,
+        { cmd: TriggerRpcPatterns.CHECK_PII_SAFETY },
+        {
+          contractId,
+          identityId,
+          customerId: identityId,
+          authorizationVersion,
+        },
+        5000,
+      );
+
+      if (!safetyCheck?.safeToPurge) {
+        await this.inboxService.markProcessed(this.prisma, 'identity-execute-pii-erasure-cmd', commandId);
+        return { purged: false, blocked: true, reason: safetyCheck?.reason || 'UNSAFE' };
+      }
+
+      const targetIdentityId = identityId || safetyCheck.customerId;
+      if (!targetIdentityId) {
+        await this.inboxService.markProcessed(this.prisma, 'identity-execute-pii-erasure-cmd', commandId);
+        return { purged: false, reason: 'MISSING_IDENTITY_ID' };
+      }
+
+      const purgedDate = new Date();
+      const verifications = await this.prisma.identityVerification.findMany({
+        where: { identityId: targetIdentityId },
+        select: { id: true },
+      });
+      const verificationIds = verifications.map((v) => v.id);
+
+      await this.prisma.$transaction(async (tx) => {
+        if (verificationIds.length > 0) {
+          await tx.identityDocument.updateMany({
+            where: { verificationId: { in: verificationIds } },
+            data: {
+              documentNumber: '***REDACTED_ND13***',
+              fullName: 'REDACTED',
+              dateOfBirth: null,
+              gender: null,
+              nationality: null,
+              placeOfOrigin: null,
+              placeOfResidence: null,
+              issuingAuthority: null,
+              frontImageUrl: null,
+              backImageUrl: null,
+              selfieImageUrl: null,
+              frontImageHash: null,
+              backImageHash: null,
+            },
+          });
+          await tx.identityVerification.updateMany({
+            where: { id: { in: verificationIds } },
+            data: {
+              providerResponse: {
+                redacted: true,
+                purgedAt: purgedDate.toISOString(),
+                contractId,
+                authorizationVersion,
+              } as Prisma.InputJsonValue,
+            },
+          });
+        }
+        if (tx.identity?.update) {
+          const erasedIdentity = await tx.identity.update({
+            where: { id: targetIdentityId },
+            data: {
+              piiErasedAt: purgedDate,
+              revision: { increment: 1 },
+              updatedAt: purgedDate,
+            },
+          });
+          if (this.syncProducer && erasedIdentity) {
+            await this.syncProducer.enqueuePiiErased(
+              tx,
+              targetIdentityId,
+              erasedIdentity.revision ?? 1,
+              purgedDate,
+            );
+          }
+        }
+      });
+
+      await this.inboxService.markProcessed(this.prisma, 'identity-execute-pii-erasure-cmd', commandId);
+      return { purged: true, identityId: targetIdentityId, authorizationVersion };
+    } catch (err: any) {
+      await this.inboxService.markFailed(this.prisma, 'identity-execute-pii-erasure-cmd', commandId);
+      throw err;
+    }
+  }
 }
 
 @Controller()
@@ -290,5 +420,10 @@ export class IdentityComplianceController {
   @EventPattern(ComplianceEventPatterns.PII_PURGED)
   onPiiPurged(@Payload() envelope: EventEnvelope<any>) {
     return this.service.handlePiiPurged(envelope);
+  }
+
+  @MessagePattern(CommandPatterns.EXECUTE_PII_ERASURE)
+  onExecutePiiErasureCommand(@Payload() raw: any) {
+    return this.service.handleExecutePiiErasureCommand(raw);
   }
 }

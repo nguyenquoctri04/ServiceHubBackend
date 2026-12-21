@@ -815,4 +815,29 @@ export class ProvidersService {
 
     return updated;
   }
+
+  /**
+   * Bounded RPC endpoint (§4.3): returns versioned immutable payoutDestinationRef
+   * and payoutProfileVersion without exposing raw bank numbers into projections.
+   */
+  async getPayoutDestination(providerId: string) {
+    const provider = await this.prisma.provider.findUnique({
+      where: { id: providerId },
+      select: {
+        id: true,
+        status: true,
+        payoutDestinationRef: true,
+        payoutProfileVersion: true,
+      },
+    });
+    if (!provider) {
+      throw new RpcException({ statusCode: 404, message: 'Provider not found' });
+    }
+    return {
+      providerId: provider.id,
+      status: provider.status,
+      payoutDestinationRef: provider.payoutDestinationRef ?? null,
+      payoutProfileVersion: provider.payoutProfileVersion ?? 1,
+    };
+  }
 }

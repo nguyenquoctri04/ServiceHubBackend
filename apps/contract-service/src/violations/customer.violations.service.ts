@@ -1,7 +1,8 @@
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
+import { randomUUID } from "node:crypto";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
-import { BillingEventPatterns, ContractEventPatterns, NotificationPatterns, OutboxService, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, ViolationEventPatterns, scrubPiiPermanently } from "@app/common";
+import { BillingEventPatterns, CommandPatterns, ContractEventPatterns, DEFAULT_TENANT_SCOPE, deriveCommandIdempotencyKey, NotificationPatterns, OutboxService, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, ViolationEventPatterns, scrubPiiPermanently } from "@app/common";
 import { ContractProjectionProducerService } from "../projections/contract-projection-producer.service";
 import { AppealStatus, Prisma, RestrictionScopeType, ViolationActionType } from "@prisma/client-contract";
 import { PrismaService } from "../prisma/prisma.service";
@@ -28,6 +29,44 @@ export class CustomerViolationsService {
         private readonly outboxService: OutboxService,
         @Optional() private readonly syncProducer?: ContractProjectionProducerService,
     ) { }
+
+    private async dispatchNotificationOrDisputeCommand(
+        commandType:
+            | typeof CommandPatterns.DISPATCH_IN_APP_NOTIFICATION
+            | typeof CommandPatterns.OPEN_DISPUTE_CONVERSATION
+            | typeof CommandPatterns.CLOSE_DISPUTE_CONVERSATION,
+        rpcCmd: string,
+        aggregateId: string,
+        payload: Record<string, any>,
+        operationKey: string,
+    ): Promise<any> {
+        if (
+            typeof (this.outboxService as any)?.enqueueCommand === "function" &&
+            (this.prisma as any)?.outboxMessage?.create &&
+            typeof (this.prisma as any)?.$transaction === "function"
+        ) {
+            await this.prisma.$transaction(async (tx: any) => {
+                await this.outboxService.enqueueCommand(tx, {
+                    commandId: randomUUID(),
+                    commandType,
+                    targetService: "notification-service",
+                    idempotencyKey: deriveCommandIdempotencyKey({
+                        operationScope: "CUST_VIOLATION_CMD_V1",
+                        commandType,
+                        actorId: "system",
+                        tenantScope: DEFAULT_TENANT_SCOPE,
+                        rawKey: operationKey,
+                    }),
+                    correlationId: randomUUID(),
+                    aggregateType: "ViolationCase",
+                    aggregateId,
+                    payload,
+                });
+            });
+            return { queued: true, commandType };
+        }
+        return this.secureRpc.send(this.notificationClient, { cmd: rpcCmd }, payload);
+    }
 
     async getViolationRules() {
         const response = await this.prisma.violationRule.findMany({
@@ -880,7 +919,13 @@ export class CustomerViolationsService {
 
             let conversationClosed = true;
             try {
-                await this.secureRpc.send(this.notificationClient, { cmd: NotificationPatterns.CLOSE_DISPUTE_CONVERSATION }, { violationCaseId: item.id });
+                await this.dispatchNotificationOrDisputeCommand(
+                    CommandPatterns.CLOSE_DISPUTE_CONVERSATION,
+                    NotificationPatterns.CLOSE_DISPUTE_CONVERSATION,
+                    item.id,
+                    { violationCaseId: item.id },
+                    `close-dispute-res:${item.id}`,
+                );
             } catch (error: any) {
                 conversationClosed = false;
                 this.logger.warn("Không thể đóng nhóm tranh chấp " + item.id + ": " + (error?.message || error));
@@ -936,7 +981,13 @@ export class CustomerViolationsService {
 
         let conversationClosed = true;
         try {
-            await this.secureRpc.send(this.notificationClient, { cmd: NotificationPatterns.CLOSE_DISPUTE_CONVERSATION }, { violationCaseId: item.id });
+            await this.dispatchNotificationOrDisputeCommand(
+                CommandPatterns.CLOSE_DISPUTE_CONVERSATION,
+                NotificationPatterns.CLOSE_DISPUTE_CONVERSATION,
+                item.id,
+                { violationCaseId: item.id },
+                `close-dispute-finding:${item.id}`,
+            );
         } catch (error: any) {
             conversationClosed = false;
             this.logger.warn("Không thể đóng nhóm tranh chấp " + item.id + ": " + (error?.message || error));
@@ -1001,11 +1052,17 @@ export class CustomerViolationsService {
     }
 
     private notifyAppealRejected(userId: string, resolutionNote: string) {
-        return this.secureRpc.send(this.notificationClient, { cmd: NotificationPatterns.CREATE_IN_APP }, {
+        return this.dispatchNotificationOrDisputeCommand(
+            CommandPatterns.DISPATCH_IN_APP_NOTIFICATION,
+            NotificationPatterns.CREATE_IN_APP,
             userId,
-            title: "Yêu cầu giải quyết tranh chấp bị từ chối",
-            content: `Admin đã từ chối yêu cầu không đồng ý của bạn. Lý do: ${resolutionNote}`,
-        });
+            {
+                userId,
+                title: "Yêu cầu giải quyết tranh chấp bị từ chối",
+                content: `Admin đã từ chối yêu cầu không đồng ý của bạn. Lý do: ${resolutionNote}`,
+            },
+            `appeal-rejected:${userId}:${resolutionNote.slice(0, 32)}`,
+        );
     }
 
     private async openApprovedDispute(appeal: any, adminId: string) {
@@ -1032,17 +1089,23 @@ export class CustomerViolationsService {
         ]);
         const reporterRole = reporterUserId === provider.identityId ? "PROVIDER" : "CUSTOMER";
         const reportedRole = reportedUserId === provider.identityId ? "PROVIDER" : "CUSTOMER";
-        return this.secureRpc.send(this.notificationClient, { cmd: NotificationPatterns.OPEN_DISPUTE_CONVERSATION }, {
-            violationCaseId: appeal.violationCaseId,
-            createdByUserId: adminId,
-            adminUserId: adminId,
-            reporterUserId,
-            reportedUserId,
-            reporterRole,
-            reportedRole,
-            reporterName: names?.[reporterUserId] ?? "Người báo cáo",
-            reportedName: names?.[reportedUserId] ?? "Người bị báo cáo",
-        });
+        return this.dispatchNotificationOrDisputeCommand(
+            CommandPatterns.OPEN_DISPUTE_CONVERSATION,
+            NotificationPatterns.OPEN_DISPUTE_CONVERSATION,
+            appeal.violationCaseId,
+            {
+                violationCaseId: appeal.violationCaseId,
+                createdByUserId: adminId,
+                adminUserId: adminId,
+                reporterUserId,
+                reportedUserId,
+                reporterRole,
+                reportedRole,
+                reporterName: names?.[reporterUserId] ?? "Người báo cáo",
+                reportedName: names?.[reportedUserId] ?? "Người bị báo cáo",
+            },
+            `open-dispute:${appeal.violationCaseId}:${appeal.id}`,
+        );
     }
 
     private toCustomerReport(item: any, customerId: string) {

@@ -1,4 +1,4 @@
-import { Controller } from '@nestjs/common';
+import { Controller, Optional } from '@nestjs/common';
 import { EventPattern, Payload } from '@nestjs/microservices';
 import {
   BillingEventPatterns,
@@ -8,10 +8,16 @@ import {
   SignatureSyncEventPatterns,
 } from '@app/common';
 import { ContractProjectionService } from './contract-projection.service';
+import { SagaOrchestratorService } from '../sagas/saga-orchestrator.service';
+import { PiiErasureOrchestratorService } from '../sagas/pii-erasure-orchestrator.service';
 
 @Controller()
 export class ContractProjectionController {
-  constructor(private readonly projectionService: ContractProjectionService) {}
+  constructor(
+    private readonly projectionService: ContractProjectionService,
+    @Optional() private readonly sagaOrchestrator?: SagaOrchestratorService,
+    @Optional() private readonly piiErasureOrchestrator?: PiiErasureOrchestratorService,
+  ) {}
 
   @EventPattern(IdentitySyncEventPatterns.PROVIDER_SYNCED)
   async onProviderSynced(@Payload() envelope: any) {
@@ -26,6 +32,11 @@ export class ContractProjectionController {
   @EventPattern(IdentitySyncEventPatterns.PII_ERASED)
   async onPiiErased(@Payload() envelope: any) {
     await this.projectionService.handlePiiErased(envelope);
+    const data = envelope?.data ?? envelope?.payload ?? {};
+    const identityId = data?.identityId || envelope?.aggregateid || envelope?.aggregateId;
+    if (identityId && this.piiErasureOrchestrator) {
+      await this.piiErasureOrchestrator.confirmIdentityPiiErased(identityId).catch(() => undefined);
+    }
   }
 
   @EventPattern(IdentitySyncEventPatterns.KEY_SYNCED)
@@ -40,7 +51,21 @@ export class ContractProjectionController {
 
   @EventPattern(SignatureSyncEventPatterns.PARTY_SIGNED)
   async onPartySigned(@Payload() envelope: any) {
-    await this.projectionService.handlePartySignedEvent(envelope);
+    const res = await this.projectionService.handlePartySignedEvent(envelope);
+    if (res?.applied && this.sagaOrchestrator) {
+      const data = envelope?.data ?? envelope?.payload ?? {};
+      if (data.contractId && data.contractFileId) {
+        await this.sagaOrchestrator
+          .executeSigningActivationSaga({
+            contractId: data.contractId,
+            contractFileId: data.contractFileId,
+            documentRevision: data.documentRevision,
+            hashContract: data.hashContract,
+            correlationId: envelope?.correlationid || envelope?.correlationId,
+          })
+          .catch(() => undefined);
+      }
+    }
   }
 
   @EventPattern(CatalogSyncEventPatterns.ROOM_SYNCED)
@@ -83,19 +108,24 @@ export class ContractProjectionController {
     await this.projectionService.handleCatalogPriceEvent(envelope);
   }
 
-  @EventPattern(BillingEventPatterns.INVOICE_ISSUED)
-  async onInvoiceIssued(@Payload() envelope: any) {
+  @EventPattern(BillingEventPatterns.INVOICE_CANCELLED)
+  async onInvoiceCancelled(@Payload() envelope: any) {
     await this.projectionService.handleInvoiceSummaryEvent(envelope);
-  }
-
-  @EventPattern(BillingEventPatterns.INVOICE_PAID)
-  async onInvoicePaid(@Payload() envelope: any) {
-    await this.projectionService.handleInvoiceSummaryEvent(envelope);
-  }
-
-  @EventPattern(BillingEventPatterns.INVOICE_MARKED_OVERDUE)
-  async onInvoiceOverdue(@Payload() envelope: any) {
-    await this.projectionService.handleInvoiceSummaryEvent(envelope);
+    const data = envelope?.data ?? envelope?.payload ?? {};
+    const sagaId = envelope?.sagaid || envelope?.sagaId || data?.sagaId;
+    if (sagaId && this.sagaOrchestrator) {
+      const outcome =
+        data?.outcome === 'PREPAYMENT_ALREADY_PAID' || data?.outcome === 'UNKNOWN_PSP_STATE'
+          ? data.outcome
+          : 'PREPAYMENT_VOIDED';
+      await this.sagaOrchestrator
+        .resolveContractExpiryVoidReply({
+          sagaId,
+          outcome,
+          reason: data?.voidReason,
+        })
+        .catch(() => undefined);
+    }
   }
 
   @EventPattern(BillingSyncEventPatterns.INVOICE_SUMMARY_SYNCED)

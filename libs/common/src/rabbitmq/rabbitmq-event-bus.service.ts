@@ -139,8 +139,15 @@ export class RabbitMqEventBusService implements IReliablePublisher, OnModuleDest
     const ch = this.getChannel();
     const traceCarrier = injectTraceContextForHop();
 
+    // Durable commands route over COMMAND_EXCHANGE by service routingKey (e.g. billing-service.commands),
+    // while NestJS ServerRMQ dispatches @MessagePattern(...) handlers by envelope.commandType.
+    const packetPattern =
+      params.messageKind === 'COMMAND'
+        ? (params.envelope as DurableCommandEnvelope)?.commandType || params.routingKey
+        : params.routingKey;
+
     const packet = {
-      pattern: params.routingKey,
+      pattern: packetPattern,
       data: params.envelope,
     };
 

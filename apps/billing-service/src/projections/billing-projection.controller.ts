@@ -22,18 +22,8 @@ export class BillingProjectionController {
     await this.projectionService.handleContractEvent(envelope);
   }
 
-  @EventPattern(ContractEventPatterns.CANCELLED)
-  async onContractCancelled(@Payload() envelope: any) {
-    await this.projectionService.handleContractEvent(envelope);
-  }
-
   @EventPattern(ContractEventPatterns.TERMINATED)
   async onContractTerminated(@Payload() envelope: any) {
-    await this.projectionService.handleContractEvent(envelope);
-  }
-
-  @EventPattern(ContractEventPatterns.EXPIRED)
-  async onContractExpired(@Payload() envelope: any) {
     await this.projectionService.handleContractEvent(envelope);
   }
 

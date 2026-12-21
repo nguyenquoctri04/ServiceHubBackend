@@ -7,6 +7,7 @@ import { CommonModule, ReliabilityModule } from "@app/common";
 import { MetersModule } from "./meters/meters.module";
 import { ScheduleModule } from "@nestjs/schedule";
 import { BillingProjectionsModule } from "./projections/billing-projections.module";
+import { BillingCommandsModule } from "./commands/billing-commands.module";
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { BillingProjectionsModule } from "./projections/billing-projections.modu
     PaymentsModule,
     MetersModule,
     BillingProjectionsModule,
+    BillingCommandsModule,
   ],
   controllers: [],
   providers: [],

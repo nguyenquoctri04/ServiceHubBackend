@@ -1,9 +1,9 @@
 import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from "@nestjs/common";
 import { Cron } from "@nestjs/schedule";
 import { ClientProxy } from "@nestjs/microservices";
-import { randomInt } from "crypto";
+import { randomInt, randomUUID } from "crypto";
 import { Prisma, RecurringInvoiceRunStatus, RecurringInvoiceRunTrigger } from "@prisma/client-billing";
-import { RedisService, SecureRpcService, releaseRedisLock, tryAcquireRedisLock } from "@app/common";
+import { CommandPatterns, DEFAULT_TENANT_SCOPE, OutboxService, RedisService, SecureRpcService, deriveCommandIdempotencyKey, releaseRedisLock, tryAcquireRedisLock } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { NotificationPatterns } from "@app/common/constants/notification.patterns";
 import { PrismaService } from "../prisma/prisma.service";
@@ -40,6 +40,7 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
         private readonly secureRpc: SecureRpcService,
         @Optional() private readonly redisService?: RedisService,
         @Optional() private readonly syncProducer?: BillingProjectionProducerService,
+        @Optional() private readonly outboxService?: OutboxService,
     ) {}
 
     onModuleInit() {
@@ -400,18 +401,38 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                 }
             }
             if (!shouldSend) continue;
+            const notifPayload = {
+                userId: candidate.providerId,
+                title: "Cần bổ sung chỉ số dịch vụ",
+                content: `Hợp đồng ${candidate.contractNumber || candidate.contractId}, kỳ ${new Date(usagePeriod.periodStart).toLocaleDateString("vi-VN")} – ${new Date(usagePeriod.periodEnd).toLocaleDateString("vi-VN")}: chưa có đủ chỉ số cho ${service.serviceName}. Vui lòng bổ sung để hệ thống tính hóa đơn chính xác.`,
+                type: "WARNING",
+            };
             try {
-                await this.secureRpc.send(
-                    this.notificationClient,
-                    { cmd: NotificationPatterns.CREATE_IN_APP },
-                    {
-                        userId: candidate.providerId,
-                        title: "Cần bổ sung chỉ số dịch vụ",
-                        content: `Hợp đồng ${candidate.contractNumber || candidate.contractId}, kỳ ${new Date(usagePeriod.periodStart).toLocaleDateString("vi-VN")} – ${new Date(usagePeriod.periodEnd).toLocaleDateString("vi-VN")}: chưa có đủ chỉ số cho ${service.serviceName}. Vui lòng bổ sung để hệ thống tính hóa đơn chính xác.`,
-                        type: "WARNING",
-                    },
-                    5_000,
-                );
+                if (this.outboxService && (this.prisma as any)?.outboxMessage?.create) {
+                    await this.outboxService.enqueueCommand(this.prisma, {
+                        commandId: randomUUID(),
+                        commandType: CommandPatterns.DISPATCH_IN_APP_NOTIFICATION,
+                        targetService: "notification-service",
+                        idempotencyKey: deriveCommandIdempotencyKey({
+                            operationScope: "BILLING_MISSING_READING_REMINDER_V1",
+                            commandType: CommandPatterns.DISPATCH_IN_APP_NOTIFICATION,
+                            actorId: candidate.providerId,
+                            tenantScope: DEFAULT_TENANT_SCOPE,
+                            rawKey: key,
+                        }),
+                        correlationId: randomUUID(),
+                        aggregateType: "UsagePeriod",
+                        aggregateId: usagePeriodId,
+                        payload: notifPayload,
+                    });
+                } else {
+                    await this.secureRpc.send(
+                        this.notificationClient,
+                        { cmd: NotificationPatterns.CREATE_IN_APP },
+                        notifPayload,
+                        5_000,
+                    );
+                }
             } catch (error: any) {
                 this.localMissingReminderKeys.delete(key);
                 if (redis?.status === "ready") await redis.del(key).catch(() => undefined);

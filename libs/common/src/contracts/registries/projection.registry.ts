@@ -82,6 +82,7 @@ export const PROJECTION_REGISTRY: Record<string, ProjectionSubscriptionContract>
       BillingEventPatterns.INVOICE_ISSUED,
       BillingEventPatterns.INVOICE_PAID,
       BillingEventPatterns.INVOICE_MARKED_OVERDUE,
+      BillingEventPatterns.INVOICE_CANCELLED,
       BillingSyncEventPatterns.INVOICE_SUMMARY_SYNCED,
     ],
   },

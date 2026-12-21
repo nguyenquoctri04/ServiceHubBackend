@@ -8,6 +8,7 @@ import { InvoiceStatus, Prisma, type LedgerStatus, type LedgerType } from '@pris
 import { PaymentsService } from '../payments/payments.service';
 import { OutboxService, InboxService, BillingEventPatterns, EventEnvelope } from '@app/common';
 import { BillingProjectionProducerService } from '../projections/billing-projection-producer.service';
+import { RefundReservationService } from '../commands/refund-reservation.service';
 
 @Injectable()
 export class InvoicesService {
@@ -17,6 +18,7 @@ export class InvoicesService {
     private readonly inboxService: InboxService,
     @Optional() private readonly paymentsService?: PaymentsService,
     @Optional() private readonly syncProducer?: BillingProjectionProducerService,
+    @Optional() private readonly refundReservationService?: RefundReservationService,
   ) { }
 
   // ─── Provider: danh sách hóa đơn ─────────────────────────────────────────
@@ -679,10 +681,20 @@ export class InvoicesService {
       const contractId = envelope.payload?.contractId || envelope.aggregateId;
       if (contractId) {
         await this.prisma.$transaction(async (tx) => {
-          // W0-01: Không hard-delete Invoice/Payment/InvoiceItem để bảo toàn paymentLinkId cho webhook PayOS đến trễ.
+          // W0-01 + Wave 5: Soft-cancel Invoice (giữ paymentLinkId cho webhook PayOS đến trễ) và phát billing.invoice_cancelled.v1
+          const now = new Date();
           const invoices = await tx.invoice.findMany({
             where: { contractId, status: { in: ['UNPAID', 'OVERDUE'] } },
-            select: { id: true },
+            select: {
+              id: true,
+              invoiceNumber: true,
+              contractId: true,
+              providerId: true,
+              customerId: true,
+              purpose: true,
+              total: true,
+              revision: true,
+            },
           });
           const ids = invoices.map((invoice) => invoice.id);
           if (ids.length > 0) {
@@ -690,10 +702,33 @@ export class InvoicesService {
               where: { id: { in: ids }, status: { in: ['UNPAID', 'OVERDUE'] } },
               data: {
                 status: 'CANCELLED',
+                voidedAt: now,
+                voidReason: 'CONTRACT_CANCELLED',
                 revision: { increment: 1 },
-                updatedAt: new Date(),
+                updatedAt: now,
               },
             });
+            for (const inv of invoices) {
+              await this.outboxService.publishLocal(tx, {
+                eventType: BillingEventPatterns.INVOICE_CANCELLED,
+                aggregateType: 'Invoice',
+                aggregateId: inv.id,
+                aggregateRevision: (inv.revision || 1) + 1,
+                orderingKey: inv.contractId || inv.id,
+                payload: {
+                  invoiceId: inv.id,
+                  invoiceNumber: inv.invoiceNumber,
+                  contractId: inv.contractId,
+                  providerId: inv.providerId,
+                  customerId: inv.customerId,
+                  purpose: inv.purpose,
+                  status: 'CANCELLED',
+                  total: Number(inv.total),
+                  voidedAt: now.toISOString(),
+                  voidReason: 'CONTRACT_CANCELLED',
+                },
+              });
+            }
           }
 
           if (envelope.payload?.cancellationInitiator !== 'CUSTOMER') return;
@@ -1149,6 +1184,21 @@ export class InvoicesService {
       if (!payload?.violationCaseId || !payload?.invoiceId || !Number.isFinite(amount) || amount <= 0) {
         throw new Error('Dữ liệu yêu cầu hoàn tiền tranh chấp không hợp lệ.');
       }
+
+      let reservedDest: { payoutDestinationRef?: string | null; payoutProfileVersion?: number | null } | null = null;
+      if (
+        this.refundReservationService &&
+        (this.prisma as any)?.refundReservation?.findUnique
+      ) {
+        reservedDest = await this.refundReservationService.reserveRefund({
+          invoiceId: payload.invoiceId,
+          violationCaseId: payload.violationCaseId,
+          customerId: payload.customerId,
+          amount,
+          idempotencyKey: `DISPUTE-REFUND:${payload.violationCaseId}`,
+        });
+      }
+
       await this.prisma.$transaction(async (tx) => {
         const invoice = await tx.invoice.findFirst({
           where: {
@@ -1181,6 +1231,8 @@ export class InvoicesService {
             currency: 'VND',
             referenceId,
             idempotencyKey: referenceId,
+            payoutDestinationRef: reservedDest?.payoutDestinationRef ?? null,
+            payoutProfileVersion: reservedDest?.payoutProfileVersion ?? null,
             errorMessage: payload.reason,
             createdAt: now,
             updatedAt: now,

@@ -11,7 +11,16 @@ import { PrismaService } from '../prisma/prisma.service';
 import { IdentityProjectionProducerService } from '../projections/identity-projection-producer.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { IdentityStatus, ProviderStatus } from '@prisma/client-identity';
-import { NotificationPatterns, NotificationTargetTypeValue, SecureRpcService } from '@app/common';
+import {
+  CommandPatterns,
+  DEFAULT_TENANT_SCOPE,
+  deriveCommandIdempotencyKey,
+  NotificationPatterns,
+  NotificationTargetTypeValue,
+  OutboxService,
+  SecureRpcService,
+} from '@app/common';
+import { randomUUID } from 'node:crypto';
 
 @Injectable()
 export class IdentitiesService {
@@ -22,6 +31,7 @@ export class IdentitiesService {
     @Inject('NOTIFICATION_SERVICE') private readonly notificationClient: ClientProxy,
     private readonly secureRpc: SecureRpcService,
     @Optional() private readonly syncProducer?: IdentityProjectionProducerService,
+    @Optional() private readonly outboxService?: OutboxService,
   ) { }
 
   private runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
@@ -447,7 +457,14 @@ export class IdentitiesService {
     }
 
     const previousStatus = this.toAdminStatus(identity.status);
+    const title = status === 'SUSPENDED' ? 'Tài khoản bị khóa' : 'Tài khoản được mở khóa';
+    const notifType = status === 'SUSPENDED' ? 'ACCOUNT_LOCKED' : 'ACCOUNT_UNLOCKED';
+    const message =
+      status === 'SUSPENDED'
+        ? 'Tài khoản của bạn đã bị tạm khóa do vi phạm chính sách. Vui lòng liên hệ hỗ trợ để biết thêm chi tiết.'
+        : 'Tài khoản của bạn đã được mở khóa. Bạn có thể đăng nhập lại bình thường.';
 
+    let queuedDurableNotification = false;
     const updated = await this.runInTx(async (tx) => {
       const next = await tx.identity.update({
         where: { id },
@@ -460,29 +477,46 @@ export class IdentitiesService {
       if (this.syncProducer && next) {
         await this.syncProducer.enqueueUserDisplaySynced(tx, next);
       }
+      if (typeof (this.outboxService as any)?.enqueueCommand === 'function' && tx?.outboxMessage) {
+        const commandId = randomUUID();
+        await this.outboxService!.enqueueCommand(tx, {
+          commandId,
+          commandType: CommandPatterns.DISPATCH_IN_APP_NOTIFICATION,
+          targetService: 'notification-service',
+          idempotencyKey: deriveCommandIdempotencyKey({
+            operationScope: 'IDENTITY_STATUS_NOTIF_V1',
+            commandType: CommandPatterns.DISPATCH_IN_APP_NOTIFICATION,
+            actorId: actingAdminId || 'admin',
+            tenantScope: DEFAULT_TENANT_SCOPE,
+            rawKey: `${id}:${next.revision}:${notifType}`,
+          }),
+          correlationId: randomUUID(),
+          aggregateType: 'Identity',
+          aggregateId: id,
+          payload: { userId: id, title, content: message, type: notifType },
+        });
+        queuedDurableNotification = true;
+      }
       return next;
     });
 
     const { passwordHash, ...safe } = updated;
 
-    // Emit in-app notification via RabbitMQ (routing key = pattern string)
-    const message =
-      status === 'SUSPENDED'
-        ? 'Tài khoản của bạn đã bị tạm khóa do vi phạm chính sách. Vui lòng liên hệ hỗ trợ để biết thêm chi tiết.'
-        : 'Tài khoản của bạn đã được mở khóa. Bạn có thể đăng nhập lại bình thường.';
-
-    this.secureRpc.send(
-      this.notificationClient,
-      { cmd: NotificationPatterns.CREATE_IN_APP },
-      {
-        userId: id,
-        title: status === 'SUSPENDED' ? 'Tài khoản bị khóa' : 'Tài khoản được mở khóa',
-        content: message,
-        type: status === 'SUSPENDED' ? 'ACCOUNT_LOCKED' : 'ACCOUNT_UNLOCKED',
-      },
-    ).catch(() => {
-      this.logger.warn('[IdentitiesService] Failed to send in-app notification for account status change');
-    });
+    // Fallback to Sync RPC only when Outbox Command infrastructure is unavailable (e.g. isolated unit tests)
+    if (!queuedDurableNotification) {
+      this.secureRpc.send(
+        this.notificationClient,
+        { cmd: NotificationPatterns.CREATE_IN_APP },
+        {
+          userId: id,
+          title,
+          content: message,
+          type: notifType,
+        },
+      ).catch(() => {
+        this.logger.warn('[IdentitiesService] Failed to send in-app notification for account status change');
+      });
+    }
 
     return {
       ...safe,

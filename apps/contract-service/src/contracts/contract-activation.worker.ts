@@ -7,6 +7,7 @@ import { ContractEventPatterns, OutboxService, SecureRpcService } from '@app/com
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { ContractRealtimeService } from './contract-realtime.service';
 import { ContractProjectionProducerService } from '../projections/contract-projection-producer.service';
+import { SagaOrchestratorService } from '../sagas/saga-orchestrator.service';
 
 @Injectable()
 export class ContractActivationWorker {
@@ -19,6 +20,7 @@ export class ContractActivationWorker {
     private readonly contractRealtime: ContractRealtimeService,
     private readonly outboxService: OutboxService,
     @Optional() private readonly syncProducer?: ContractProjectionProducerService,
+    @Optional() private readonly sagaOrchestrator?: SagaOrchestratorService,
   ) {}
 
   @Cron('0 55 0 * * *', {
@@ -57,6 +59,19 @@ export class ContractActivationWorker {
       let cancelled = 0;
       for (const contract of waiting) {
         if (contract.renewedFromContractId) {
+          if (
+            this.sagaOrchestrator &&
+            (this.prisma as any)?.sagaInstance &&
+            (this.prisma as any)?.outboxMessage
+          ) {
+            await this.sagaOrchestrator.startContractRenewalFinalizationSaga({
+              contractId: contract.id,
+              renewalRequestId: contract.renewedFromContractId,
+              providerId: contract.providerId,
+              previousContractId: contract.renewedFromContractId,
+            });
+            continue;
+          }
           const result = await this.secureRpc.send<{
             canActivate: boolean;
             cancelled: boolean;

@@ -137,6 +137,40 @@ describeIfLiveRmq('RabbitMQ 4.4.2 Live Broker Integration Tests (T07 / T21 / T27
         pubRes.publishAttemptId,
       );
 
+      // Verify COMMAND messages keep routingKey for queue delivery while setting NestJS packet.pattern to commandType
+      const cmdQueue = `rmq442_cmd_${testSuffix}`;
+      const cmdRoutingKey = `billing-service.commands.${testSuffix}`;
+      await adminCh.assertQueue(cmdQueue, { durable: true, autoDelete: false });
+      await adminCh.bindQueue(cmdQueue, COMMAND_EXCHANGE, cmdRoutingKey);
+      const cmdPub = await bus.publishDurable({
+        exchange: COMMAND_EXCHANGE,
+        routingKey: cmdRoutingKey,
+        messageKind: 'COMMAND',
+        envelope: {
+          commandId: '44444444-4444-4444-8444-444444444444',
+          commandType: 'IssueDepositInvoice',
+          source: 'urn:servicehub:contract-service',
+          targetService: 'billing-service',
+          idempotencyKey: 'idem-cmd-1',
+          correlationId: '55555555-5555-4555-8555-555555555555',
+          aggregateType: 'Invoice',
+          aggregateId: '22222222-2222-4222-8222-222222222222',
+          orderingKey: 'Invoice:22222222-2222-4222-8222-222222222222',
+          streamName: null,
+          streamSequence: null,
+          issuedAt: new Date().toISOString(),
+          keyId: 'v2',
+          signature: 'sig',
+          payload: { contractId: '22222222-2222-4222-8222-222222222222', amount: 100000 },
+        },
+      });
+      expect(cmdPub.publishAttemptId).toBeTruthy();
+      const deliveredCmd = await adminCh.get(cmdQueue, { noAck: true });
+      expect(deliveredCmd).toBeTruthy();
+      const parsedCmd = JSON.parse((deliveredCmd as amqplib.GetMessage).content.toString('utf8'));
+      expect(parsedCmd.pattern).toBe('IssueDepositInvoice');
+      await adminCh.deleteQueue(cmdQueue).catch(() => undefined);
+
       // Unroutable routing key triggers mandatory basic.return -> UnroutableMessageError
       await expect(
         bus.publishDurable({

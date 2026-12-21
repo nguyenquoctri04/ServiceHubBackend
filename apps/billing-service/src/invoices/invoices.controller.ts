@@ -5,7 +5,7 @@ import { BillingDomainEventsConsumer } from './billing-domain-events.consumer';
 import { ProviderBillingPatterns } from '@app/common/constants/provider.billing.patterns';
 import { InvoiceQueryDto } from '@app/common/dto/billing/invoice-query.dto';
 import { PayInvoiceDto } from '@app/common/dto/billing/pay-invoice.dto';
-import { BillingEventPatterns, ContractEventPatterns, ViolationEventPatterns, EventEnvelope } from '@app/common';
+import { BillingEventPatterns, ContractEventPatterns, EventEnvelope, ViolationEventPatterns } from '@app/common';
 
 @Controller()
 export class InvoicesController {
@@ -110,11 +110,6 @@ export class InvoicesController {
   @EventPattern(ViolationEventPatterns.FINE_IMPOSED)
   async handleViolationFineImposed(@Payload() envelope: EventEnvelope<any>) {
     await this.service.handleViolationFineImposedEvent(envelope);
-  }
-
-  @EventPattern(ViolationEventPatterns.REFUND_REQUESTED)
-  async handleViolationRefundRequested(@Payload() envelope: EventEnvelope<any>) {
-    await this.service.handleViolationRefundRequestedEvent(envelope);
   }
 
   @EventPattern(BillingEventPatterns.PENALTY_IMPOSED)

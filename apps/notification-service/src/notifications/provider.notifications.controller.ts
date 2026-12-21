@@ -49,12 +49,14 @@ export class ProviderNotificationsController {
       providerId?: string;
       title?: string;
       content?: string;
+      type?: string;
       createdBy?: string;
       data?: {
         userId?: string;
         providerId?: string;
         title?: string;
         content?: string;
+        type?: string;
         createdBy?: string;
       };
     }>(raw);
@@ -86,6 +88,7 @@ export class ProviderNotificationsController {
       userId: targetUserId,
       title: data.title,
       content: data.content,
+      type: data.type,
       createdBy,
     });
   }

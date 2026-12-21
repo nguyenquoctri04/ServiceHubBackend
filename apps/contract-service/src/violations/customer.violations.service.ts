@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
-import { BillingEventPatterns, ContractEventPatterns, NotificationPatterns, OutboxService, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, ViolationEventPatterns, scrubPiiPermanently } from "@app/common";
+import { BillingEventPatterns, ComplianceEventPatterns, ContractEventPatterns, NotificationPatterns, OutboxService, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, ViolationEventPatterns, scrubPiiPermanently } from "@app/common";
 import { AppealStatus, Prisma, RestrictionScopeType, ViolationActionType } from "@prisma/client-contract";
 import { PrismaService } from "../prisma/prisma.service";
 
@@ -312,7 +312,7 @@ export class CustomerViolationsService {
     async cancelViolationReport(data: { customerId: string; violationCaseId: string }) {
         const item = await this.prisma.violationCase.findFirst({
             where: { id: data.violationCaseId, reportedBy: data.customerId },
-            select: { id: true, status: true },
+            select: { id: true, status: true, contractId: true },
         });
         if (!item) throw new RpcException({ statusCode: 404, message: "Không tìm thấy báo cáo do bạn gửi." });
 
@@ -334,7 +334,7 @@ export class CustomerViolationsService {
                     aggregateId: item.id,
                     aggregateRevision: 1,
                     eventType: ViolationEventPatterns.CASE_RESOLVED,
-                    payload: { violationCaseId: item.id, status: "CANCELLED" },
+                    payload: { violationCaseId: item.id, contractId: item.contractId, status: "CANCELLED" },
                 });
             });
         } else if (item.status !== "CANCELLED") {
@@ -762,7 +762,7 @@ export class CustomerViolationsService {
                         throw new RpcException({ statusCode: 400, message: "Không thể hạn chế theo dịch vụ vì báo cáo không gắn với dịch vụ cụ thể." });
                     }
 
-                    await tx.restriction.create({
+                    const restriction = await tx.restriction.create({
                         data: {
                             violationActionId: action.id,
                             providerId: resolvedLiableParty === "PROVIDER" ? item.providerId :
@@ -778,6 +778,27 @@ export class CustomerViolationsService {
                             updatedAt: now,
                         },
                     });
+                    if (
+                        resolvedLiableParty === "PROVIDER" &&
+                        (scopeType === RestrictionScopeType.PLATFORM || scopeType === RestrictionScopeType.PROVIDER)
+                    ) {
+                        await this.outboxService.publishLocal(tx, {
+                            aggregateType: "ViolationCase",
+                            aggregateId: item.id,
+                            aggregateRevision: 1,
+                            eventType: ComplianceEventPatterns.PROVIDER_LOCK_APPROVED,
+                            payload: {
+                                decisionId: action.id,
+                                approvedBy: data.adminId,
+                                approvedAt: now.toISOString(),
+                                contractId: item.contractId,
+                                providerId: item.providerId,
+                                violationCaseId: item.id,
+                                restrictionId: restriction.id,
+                                reason,
+                            },
+                        });
+                    }
                 }
 
                 const nextStatus = actionType === ViolationActionType.NO_ACTION ? "REJECTED" : "RESOLVED";

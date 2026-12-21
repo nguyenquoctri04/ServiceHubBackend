@@ -3,7 +3,6 @@ import {
   BillingEventPatterns,
   ComplianceEventPatterns,
   ContractEventPatterns,
-  DisputeEventPatterns,
   MeteringEventPatterns,
   SecurityEventPatterns,
   ServicesEventPatterns,
@@ -49,7 +48,7 @@ const SOURCES: Record<ServiceSourceName, string[]> = {
 };
 
 /**
- * Single Source of Truth cho 66 Domain Events (KHÔNG bao gồm Operational Events hay RPC patterns).
+ * Single Source of Truth cho 67 Domain Events (KHÔNG bao gồm Operational Events hay RPC patterns).
  * Track B (Event Audit) cập nhật registry này sau C3.
  */
 export const DOMAIN_EVENT_REGISTRY: Record<string, DomainEventContract> = {
@@ -159,14 +158,6 @@ export const DOMAIN_EVENT_REGISTRY: Record<string, DomainEventContract> = {
     allowedSources: SOURCES['contract-service'],
     status: 'ACTIVE',
     bindings: [Q.NOTIFICATION],
-  },
-  [ContractEventPatterns.SERVICE_COMPLETED]: {
-    eventType: ContractEventPatterns.SERVICE_COMPLETED,
-    owner: 'contract-service',
-    allowedSources: SOURCES['contract-service'],
-    status: 'DEPRECATED',
-    bindings: [Q.CONTRACT],
-    note: 'D-03: Gỡ hoàn toàn ở Wave 3 sau khi drain backlog',
   },
   [ContractEventPatterns.SERVICE_AUTO_ACCEPTED]: {
     eventType: ContractEventPatterns.SERVICE_AUTO_ACCEPTED,
@@ -288,7 +279,7 @@ export const DOMAIN_EVENT_REGISTRY: Record<string, DomainEventContract> = {
     owner: 'contract-service',
     allowedSources: SOURCES['contract-service'],
     status: 'ACTIVE',
-    bindings: [Q.BILLING],
+    bindings: [Q.BILLING, Q.AUDIT],
   },
   [BillingEventPatterns.FINE_INVOICE_CREATED]: {
     eventType: BillingEventPatterns.FINE_INVOICE_CREATED,
@@ -310,14 +301,6 @@ export const DOMAIN_EVENT_REGISTRY: Record<string, DomainEventContract> = {
     allowedSources: [...SOURCES['contract-service'], ...SOURCES['billing-service']],
     status: 'ACTIVE',
     bindings: [Q.NOTIFICATION],
-  },
-  [BillingEventPatterns.PAYMENT_RECONCILED]: {
-    eventType: BillingEventPatterns.PAYMENT_RECONCILED,
-    owner: 'contract-service',
-    allowedSources: SOURCES['contract-service'],
-    status: 'DEPRECATED',
-    bindings: [],
-    note: 'D-04: Xóa hoàn toàn ở Wave 3 (trigger.executed_safe.v1 đã đảm nhiệm)',
   },
   [BillingEventPatterns.CURE_PERIOD_ACTIVATED]: {
     eventType: BillingEventPatterns.CURE_PERIOD_ACTIVATED,
@@ -353,14 +336,6 @@ export const DOMAIN_EVENT_REGISTRY: Record<string, DomainEventContract> = {
     allowedSources: SOURCES['contract-service'],
     status: 'ACTIVE',
     bindings: [Q.BILLING, Q.AUDIT],
-  },
-  [BillingEventPatterns.DEPOSIT_REFUND_REQUESTED]: {
-    eventType: BillingEventPatterns.DEPOSIT_REFUND_REQUESTED,
-    owner: 'contract-service',
-    allowedSources: SOURCES['contract-service'],
-    status: 'DEPRECATED',
-    bindings: [Q.BILLING],
-    note: 'Gỡ ở Wave 3 sau drain-before-unbind',
   },
 
   // === Metering Domain Events (4) ===
@@ -401,20 +376,6 @@ export const DOMAIN_EVENT_REGISTRY: Record<string, DomainEventContract> = {
     status: 'ACTIVE',
     bindings: [Q.NOTIFICATION],
   },
-  [ServicesEventPatterns.BOOKING_COMPLETED]: {
-    eventType: ServicesEventPatterns.BOOKING_COMPLETED,
-    owner: 'catalog-service',
-    allowedSources: [...SOURCES['catalog-service'], ...SOURCES['contract-service']],
-    status: 'DEPRECATED',
-    bindings: [Q.CONTRACT],
-  },
-  [ServicesEventPatterns.BOOKING_CANCELLED]: {
-    eventType: ServicesEventPatterns.BOOKING_CANCELLED,
-    owner: 'catalog-service',
-    allowedSources: [...SOURCES['catalog-service'], ...SOURCES['contract-service']],
-    status: 'DEPRECATED',
-    bindings: [Q.CONTRACT],
-  },
 
   // === Violation Domain Events (5) ===
   [ViolationEventPatterns.FINE_IMPOSED]: {
@@ -423,14 +384,6 @@ export const DOMAIN_EVENT_REGISTRY: Record<string, DomainEventContract> = {
     allowedSources: SOURCES['contract-service'],
     status: 'ACTIVE',
     bindings: [Q.BILLING],
-  },
-  [ViolationEventPatterns.REFUND_REQUESTED]: {
-    eventType: ViolationEventPatterns.REFUND_REQUESTED,
-    owner: 'contract-service',
-    allowedSources: SOURCES['contract-service'],
-    status: 'DEPRECATED',
-    bindings: [Q.BILLING],
-    note: 'Gỡ ở Wave 3 sau khi chuyển hoàn toàn sang billing.violation_refund_approved.v1',
   },
   [ViolationEventPatterns.CASE_CREATED]: {
     eventType: ViolationEventPatterns.CASE_CREATED,
@@ -451,32 +404,18 @@ export const DOMAIN_EVENT_REGISTRY: Record<string, DomainEventContract> = {
     owner: 'contract-service',
     allowedSources: SOURCES['contract-service'],
     status: 'ACTIVE',
-    bindings: [Q.NOTIFICATION],
+    bindings: [Q.NOTIFICATION, Q.CONTRACT],
   },
 
   // === Dispute Domain Events (2) ===
-  [DisputeEventPatterns.OPENED]: {
-    eventType: DisputeEventPatterns.OPENED,
-    owner: 'contract-service',
-    allowedSources: SOURCES['contract-service'],
-    status: 'DEPRECATED',
-    bindings: [Q.CONTRACT],
-  },
-  [DisputeEventPatterns.RESOLVED]: {
-    eventType: DisputeEventPatterns.RESOLVED,
-    owner: 'contract-service',
-    allowedSources: SOURCES['contract-service'],
-    status: 'DEPRECATED',
-    bindings: [Q.CONTRACT],
-  },
 
   // === Compliance Domain Events (5) ===
   [ComplianceEventPatterns.DOCUMENT_EXPIRING]: {
     eventType: ComplianceEventPatterns.DOCUMENT_EXPIRING,
     owner: 'identity-service',
-    allowedSources: [...SOURCES['identity-service'], ...SOURCES['contract-service']],
+    allowedSources: SOURCES['identity-service'],
     status: 'ACTIVE',
-    bindings: [Q.CONTRACT, Q.NOTIFICATION, Q.AUDIT],
+    bindings: [Q.NOTIFICATION, Q.AUDIT],
   },
   [ComplianceEventPatterns.DOCUMENT_EXPIRED]: {
     eventType: ComplianceEventPatterns.DOCUMENT_EXPIRED,
@@ -487,10 +426,17 @@ export const DOMAIN_EVENT_REGISTRY: Record<string, DomainEventContract> = {
   },
   [ComplianceEventPatterns.PROVIDER_LOCKED]: {
     eventType: ComplianceEventPatterns.PROVIDER_LOCKED,
+    owner: 'identity-service',
+    allowedSources: SOURCES['identity-service'],
+    status: 'ACTIVE',
+    bindings: [Q.NOTIFICATION, Q.AUDIT],
+  },
+  [ComplianceEventPatterns.PROVIDER_LOCK_APPROVED]: {
+    eventType: ComplianceEventPatterns.PROVIDER_LOCK_APPROVED,
     owner: 'contract-service',
     allowedSources: SOURCES['contract-service'],
     status: 'ACTIVE',
-    bindings: [Q.NOTIFICATION, Q.IDENTITY, Q.AUDIT],
+    bindings: [Q.IDENTITY, Q.AUDIT],
   },
   [ComplianceEventPatterns.PII_PURGED]: {
     eventType: ComplianceEventPatterns.PII_PURGED,

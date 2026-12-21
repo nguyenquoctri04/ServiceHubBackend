@@ -1,5 +1,4 @@
 ﻿import { Injectable } from '@nestjs/common';
-import { BillingEventPatterns } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -33,34 +32,15 @@ export class DepositRefundDueHandler implements ITriggerHandler {
         customerId: contract.customerId,
         refundDays,
         notifiedAt: now.toISOString(),
-        message: `Sau ${refundDays} ngày hết hạn và không có biên bản hư hại. Mở khóa nghĩa vụ hoàn trả 100% tiền cọc cho khách hàng.`,
+        message: `Hợp đồng đã hết hạn ${refundDays} ngày. Vui lòng rà soát biên bản bàn giao, hư hại và công nợ để tiếp tục xử lý tiền cọc. Thông báo này không tự phê duyệt hoặc tạo giao dịch hoàn tiền.`,
         executionId,
-      },
-    });
-
-    // Gửi yêu cầu hoàn cọc sang billing; ledger được tạo idempotent theo contractId.
-    await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
-      aggregateId: contract.id,
-      aggregateRevision: contract.revision,
-      orderingKey: contract.id,
-      eventType: BillingEventPatterns.DEPOSIT_REFUND_REQUESTED,
-      payload: {
-        contractId: contract.id,
-        contractNumber: contract.contractNumber,
-        providerId: contract.providerId,
-        customerId: contract.customerId,
-        depositAmount,
-        executionId,
-        reason: `Hoàn tiền cọc sau ${refundDays} ngày kể từ khi hết hạn hợp đồng.`,
-        requestedAt: now.toISOString(),
       },
     });
 
     return {
       success: true,
       actionTaken: 'DEPOSIT_REFUND_REMINDER_SENT',
-      resultPayload: { refundDueNotified: true, depositRefundRequested: true },
+      resultPayload: { refundDueNotified: true, depositRefundRequested: false },
     };
   }
 }

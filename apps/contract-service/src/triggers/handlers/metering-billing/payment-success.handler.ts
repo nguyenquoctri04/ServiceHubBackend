@@ -23,7 +23,6 @@ export class PaymentSuccessHandler implements ITriggerHandler {
     const amount = Number(inputSnapshot?.amount || 0);
 
     let contractActivated = false;
-    let contractStatusChanged = false;
     const nextStatus = resolveContractActivationStatus(contract.startDate, now);
 
     // Nếu hợp đồng đang chờ thanh toán trả trước (PENDING_PAYMENT) -> Chuyển sang ACTIVE
@@ -50,7 +49,6 @@ export class PaymentSuccessHandler implements ITriggerHandler {
             revision: { increment: 1 },
           },
         });
-        contractStatusChanged = true;
         contractActivated = nextStatus === ContractStatus.ACTIVE;
       }
 
@@ -73,23 +71,6 @@ export class PaymentSuccessHandler implements ITriggerHandler {
       });
 
     }
-
-    // Phát sự kiện đối soát gạch nợ thành công
-    await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
-      aggregateId: contract.id,
-      aggregateRevision: contract.revision + (contractStatusChanged ? 1 : 0),
-      orderingKey: contract.id,
-      eventType: 'billing.payment_reconciled.v1',
-      payload: {
-        contractId: contract.id,
-        contractNumber: contract.contractNumber,
-        invoiceId,
-        amount,
-        reconciledAt: now.toISOString(),
-        executionId,
-      },
-    });
 
     return {
       success: true,

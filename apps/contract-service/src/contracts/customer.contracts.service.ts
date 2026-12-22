@@ -128,7 +128,9 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                         contractTemplateId: row.contractTemplateId,
                         requiresPrepayment: row.requiresPrepayment,
                         requiresContract: row.requiresContract,
-                        category: row.categoryName ? { name: row.categoryName } : null,
+                        category: row.categoryName ? { name: row.categoryName } : { name: "" },
+                        address: "",
+                        images: row.thumbnailUrl ? [{ imageUrl: row.thumbnailUrl, displayOrder: 0 }] : [],
                         thumbnailUrl: row.thumbnailUrl,
                     },
                 });

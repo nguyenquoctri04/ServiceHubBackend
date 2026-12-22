@@ -203,7 +203,7 @@ export class InboxService implements IInboxService {
       batchSize: number;
       leaseSeconds: number;
     },
-  ): Promise<Array<LeasedWorkKey & { payload?: unknown; durableRef?: string }>> {
+  ): Promise<Array<LeasedWorkKey & { payload?: unknown; durableRef?: string; attemptCount?: number }>> {
     const worker = params.workerId || this.instanceId;
     const rows = await prisma.$queryRaw<
       Array<{
@@ -211,6 +211,7 @@ export class InboxService implements IInboxService {
         source: string;
         message_id: string;
         claim_generation: bigint | number | string;
+        processing_attempt_count: number;
         payload: unknown;
         durable_ref: string | null;
       }>
@@ -254,6 +255,7 @@ export class InboxService implements IInboxService {
         l.source,
         l.message_id,
         l.claim_generation,
+        l.processing_attempt_count,
         l.payload,
         l.durable_ref;
     `;
@@ -263,6 +265,7 @@ export class InboxService implements IInboxService {
       source: r.source,
       messageId: r.message_id,
       claimGeneration: BigInt(r.claim_generation),
+      attemptCount: Number(r.processing_attempt_count ?? 0),
       payload: r.payload,
       durableRef: r.durable_ref ?? undefined,
     }));
@@ -295,11 +298,12 @@ export class InboxService implements IInboxService {
   async scheduleRetryLeased(
     prisma: PrismaClientLike,
     key: LeasedWorkKey,
-    params: { nextRetryAt: Date; lastError: string },
+    params: { nextRetryAt: Date; lastError: string; maxAttempts?: number },
   ): Promise<boolean> {
-    const updated = await prisma.$executeRaw`
+    const maxAttempts = params.maxAttempts ?? 5;
+    const rows = await prisma.$queryRaw<Array<{ status: string }>>`
       UPDATE leased_work_item
-      SET status = 'RETRY',
+      SET status = CASE WHEN processing_attempt_count + 1 >= ${maxAttempts} THEN 'QUARANTINED' ELSE 'RETRY' END,
           processing_attempt_count = processing_attempt_count + 1,
           next_retry_at = ${params.nextRetryAt},
           last_error = ${redactString(params.lastError).slice(0, 500)},
@@ -307,9 +311,20 @@ export class InboxService implements IInboxService {
       WHERE consumer_name = ${key.consumerName}
         AND source = ${key.source}
         AND message_id = ${key.messageId}
-        AND claim_generation = ${key.claimGeneration};
+        AND claim_generation = ${key.claimGeneration}
+      RETURNING status;
     `;
-    return Number(updated || 0) > 0;
+    const nextStatus = rows?.[0]?.status;
+    if (nextStatus === 'QUARANTINED') {
+      await prisma.$executeRaw`
+        UPDATE inbox_message
+        SET status = 'QUARANTINED'
+        WHERE consumer_name = ${key.consumerName}
+          AND source = ${key.source}
+          AND message_id = ${key.messageId};
+      `;
+    }
+    return Boolean(nextStatus);
   }
 
   async failLeased(
@@ -429,7 +444,10 @@ export class InboxService implements IInboxService {
           WHERE consumer_name = ${options.consumerName}
             AND source = ${source}
             AND message_id = ${options.eventId}
-            AND status IN ('FAILED', 'QUARANTINED');
+            AND (
+              status IN ('FAILED', 'QUARANTINED')
+              OR (status = 'PROCESSING' AND received_at < NOW() - INTERVAL '5 minutes')
+            );
         `;
         return Number(reclaimed || 0) === 1;
       }

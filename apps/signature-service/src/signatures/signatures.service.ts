@@ -481,7 +481,13 @@ export class SignaturesService {
             });
         }
 
-        // Fail-closed: FAILED / REVOKED or unverified revision-tracked signatures (PENDING) cannot validate
+        // Fail-closed: FAILED / REVOKED, unverified revision-tracked signatures (PENDING),
+        // or signatures backed by a REVOKED/expired GPG key cannot validate
+        const isKeyInvalid =
+            !signature.gnupgKey ||
+            signature.gnupgKey.status === "REVOKED" ||
+            signature.gnupgKey.status === "EXPIRED" ||
+            (signature.gnupgKey.expiresAt && signature.gnupgKey.expiresAt.getTime() <= Date.now());
         const isPendingBlocked =
             !options?.allowPendingSelfCheck &&
             Boolean(signature.signerIdentityId) &&
@@ -489,6 +495,7 @@ export class SignaturesService {
         if (
             signature.verificationStatus === "FAILED" ||
             signature.verificationStatus === "REVOKED" ||
+            isKeyInvalid ||
             isPendingBlocked
         ) {
             return {

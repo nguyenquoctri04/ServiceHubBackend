@@ -53,7 +53,7 @@ export class BillingCommandsController {
           providerId: payload.providerId,
           depositAmount: payload.amount,
           requiredPaymentCount: payload.requiredPaymentCount ?? 1,
-        });
+        }, tx as any);
         if (sagaId && result?.id && (tx as any)?.outboxMessage) {
           const totalAmount = Number(result.total ?? payload.amount ?? 0);
           const dueDate = new Date(
@@ -126,7 +126,7 @@ export class BillingCommandsController {
                   unitPrice: Number(payload.amount),
                 },
               ],
-        });
+        }, tx as any);
         if (sagaId && result?.id && (tx as any)?.outboxMessage) {
           const totalAmount = Number(result.total ?? payload.amount ?? 0);
           const dueDate = new Date(

@@ -524,6 +524,23 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
                 ORDER BY id
                 FOR UPDATE
             `;
+        } else {
+            // Lock individual invoice row to prevent CANCELLED/PAID race on SETTLED_AFTER_CANCEL
+            await tx.$queryRaw<Array<{ id: string }>>`
+                SELECT id::text AS id
+                FROM invoice
+                WHERE id = ${invoiceId}::uuid
+                FOR UPDATE
+            `;
+        }
+
+        if (typeof tx.invoice?.findUnique === "function") {
+            const freshInvoice = await tx.invoice.findUnique({
+                where: { id: invoiceId },
+            });
+            if (freshInvoice) {
+                payment.invoice = { ...payment.invoice, ...freshInvoice };
+            }
         }
 
         if (payment.invoice.status === "CANCELLED") {

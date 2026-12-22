@@ -10,7 +10,7 @@ import { ThrottlerGuard } from "@nestjs/throttler";
 import {
   CommonModule,
   RateLimitModule,
-  SERVICE_QUEUES,
+  SERVICE_RPC_QUEUES,
   getRabbitMqClientOptions,
 } from "@app/common";
 import { AuthModule } from "./auth/auth.module";
@@ -26,13 +26,13 @@ import { HealthController } from "./health.controller";
 import { OperationsController } from './operations/operations.controller';
 
 const microserviceQueueMap: Record<string, string> = {
-  IDENTITY_SERVICE: SERVICE_QUEUES.IDENTITY,
-  CATALOG_SERVICE: SERVICE_QUEUES.CATALOG,
-  CONTRACT_SERVICE: SERVICE_QUEUES.CONTRACT,
-  SIGNATURE_SERVICE: SERVICE_QUEUES.SIGNATURE,
-  BILLING_SERVICE: SERVICE_QUEUES.BILLING,
-  NOTIFICATION_SERVICE: SERVICE_QUEUES.NOTIFICATION,
-  AUDIT_SERVICE: SERVICE_QUEUES.AUDIT,
+  IDENTITY_SERVICE: SERVICE_RPC_QUEUES.IDENTITY,
+  CATALOG_SERVICE: SERVICE_RPC_QUEUES.CATALOG,
+  CONTRACT_SERVICE: SERVICE_RPC_QUEUES.CONTRACT,
+  SIGNATURE_SERVICE: SERVICE_RPC_QUEUES.SIGNATURE,
+  BILLING_SERVICE: SERVICE_RPC_QUEUES.BILLING,
+  NOTIFICATION_SERVICE: SERVICE_RPC_QUEUES.NOTIFICATION,
+  AUDIT_SERVICE: SERVICE_RPC_QUEUES.AUDIT,
 };
 
 const clientProviders: ClientsModuleAsyncOptions = Object.entries(microserviceQueueMap).map(

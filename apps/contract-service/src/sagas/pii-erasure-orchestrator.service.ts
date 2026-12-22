@@ -23,12 +23,11 @@ export interface RequestPiiErasureInput {
   requestJobId?: string | null;
 }
 
+// Authoritative PII & contract/saga states live in identity-service & contract-service;
+// catalog/billing/notification reconcile display tombstones via identity.pii_erased.v1 projection fan-out.
 const DEFAULT_ERASURE_SERVICES = [
   'identity-service',
   'contract-service',
-  'catalog-service',
-  'billing-service',
-  'notification-service',
 ];
 
 @Injectable()

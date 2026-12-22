@@ -19,9 +19,9 @@ export class ResponseInterceptor<T> implements NestInterceptor<T, ApiResponse<T>
         if (ctxType === 'http') {
           const response = context.switchToHttp().getResponse();
           const meta = data && typeof data === 'object' ? (data as any)._meta : undefined;
-          if (meta?.degraded === true) {
-            response.setHeader('X-ServiceHub-Degraded', 'true');
-            if (Array.isArray(meta.unavailableDependencies) && meta.unavailableDependencies.length > 0) {
+          if (meta && typeof meta.degraded === 'boolean') {
+            response.setHeader('X-ServiceHub-Degraded', meta.degraded ? 'true' : 'false');
+            if (meta.degraded && Array.isArray(meta.unavailableDependencies) && meta.unavailableDependencies.length > 0) {
               response.setHeader('X-ServiceHub-Degraded-Dependencies', meta.unavailableDependencies.join(','));
             }
           }

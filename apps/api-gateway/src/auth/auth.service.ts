@@ -121,6 +121,12 @@ export class AuthService {
       throw new HttpException(message, status);
     }
 
+    await Promise.all([
+      this.redisService.del(`access_token:${userId}`),
+      this.redisService.del(`refresh_token:${userId}`),
+      this.redisService.del(`user_active:${userId}`),
+    ]);
+
     this.auditEmitter.emit({
       userId,
       serviceName: 'identity-service',

@@ -247,7 +247,7 @@ export class CustomerInvoicesService {
             unitPrice: number;
         }>;
         requiredPaymentCount: number;
-    }) {
+    }, externalTx?: Prisma.TransactionClient) {
         const rawItems = input.items.map((item) => {
             const quantity = Number(item.quantity);
             const unitPrice = Number(item.unitPrice);
@@ -277,7 +277,7 @@ export class CustomerInvoicesService {
         if (!finalizedLines.length || !Number.isSafeInteger(amount) || amount <= 0) {
             throw new RpcException({ statusCode: 400, message: "Hóa đơn trả trước phải có ít nhất một dịch vụ có giá trị hợp lệ." });
         }
-        const existing = await this.prisma.invoice.findFirst({
+        const existing = await (externalTx ?? this.prisma).invoice.findFirst({
             where: {
                 contractId: input.contractId,
                 purpose: "CONTRACT_PREPAYMENT",
@@ -295,7 +295,7 @@ export class CustomerInvoicesService {
         });
         if (existing) {
             if (input.billingPeriodId && !existing.billingPeriodId) {
-                await this.prisma.invoice.update({
+                await (externalTx ?? this.prisma).invoice.update({
                     where: { id: existing.id },
                     data: { billingPeriodId: input.billingPeriodId },
                 });
@@ -316,7 +316,7 @@ export class CustomerInvoicesService {
         for (let attempt = 0; attempt < 5; attempt += 1) {
             const invoiceNumber = `HDTT-${month}-${String(randomInt(1, 100000)).padStart(5, "0")}`;
             try {
-                return await this.runInTx(async (tx) => {
+                const runCreate = async (tx: Prisma.TransactionClient) => {
                     const created = await tx.invoice.create({
                         data: {
                             invoiceNumber,
@@ -353,7 +353,8 @@ export class CustomerInvoicesService {
                         total: Number(created.total),
                         revision: created.revision,
                     };
-                });
+                };
+                return externalTx ? await runCreate(externalTx) : await this.runInTx(runCreate);
             } catch (error) {
                 const duplicate = await this.prisma.invoice.findFirst({
                     where: {
@@ -404,13 +405,13 @@ export class CustomerInvoicesService {
         providerId: string;
         depositAmount: number;
         requiredPaymentCount: number;
-    }) {
+    }, externalTx?: Prisma.TransactionClient) {
         const amount = Math.round(Number(input.depositAmount));
         if (!Number.isSafeInteger(amount) || amount <= 0) {
             throw new RpcException({ statusCode: 400, message: "Số tiền đặt cọc không hợp lệ." });
         }
 
-        const existing = await this.prisma.invoice.findFirst({
+        const existing = await (externalTx ?? this.prisma).invoice.findFirst({
             where: {
                 contractId: input.contractId,
                 purpose: "CONTRACT_DEPOSIT",
@@ -441,7 +442,7 @@ export class CustomerInvoicesService {
         for (let attempt = 0; attempt < 5; attempt += 1) {
             const invoiceNumber = `HDCOC-${month}-${String(randomInt(1, 100000)).padStart(5, "0")}`;
             try {
-                return await this.runInTx(async (tx) => {
+                const runCreate = async (tx: Prisma.TransactionClient) => {
                     const created = await tx.invoice.create({
                         data: {
                             invoiceNumber,
@@ -485,7 +486,8 @@ export class CustomerInvoicesService {
                         total: Number(created.total),
                         revision: created.revision,
                     };
-                });
+                };
+                return externalTx ? await runCreate(externalTx) : await this.runInTx(runCreate);
             } catch (error) {
                 const duplicate = await this.prisma.invoice.findFirst({
                     where: {

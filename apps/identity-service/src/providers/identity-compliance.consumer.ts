@@ -474,6 +474,13 @@ export class IdentityComplianceService {
               selfieImageUrl: null,
               frontImageHash: null,
               backImageHash: null,
+              ocrRawData: {
+                redacted: true,
+                purgedAt: purgedDate.toISOString(),
+                contractId,
+                authorizationVersion,
+                legalBasis: payload.legalBasis || 'ND13/2023/ND-CP',
+              } as Prisma.InputJsonValue,
             },
           });
           await tx.identityVerification.updateMany({

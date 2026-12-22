@@ -217,8 +217,13 @@ export class KeysService {
         let operationCommitted = false;
         let externalEffectStarted = false;
 
+        const now = new Date();
         const activeKey = await this.prisma.gnupgKey.findFirst({
-            where: { identityId, status: "ACTIVE" },
+            where: {
+                identityId,
+                status: "ACTIVE",
+                OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+            },
             select: { id: true },
         });
         if (activeKey) {
@@ -332,10 +337,22 @@ export class KeysService {
              * -------------------------------------------------
              */
             const key = await this.prisma.$transaction(async (tx) => {
+                const txNow = new Date();
+                // Retire expired ACTIVE keys so user is never deadlocked unable to sign or recreate a key
+                await tx.gnupgKey.updateMany({
+                    where: {
+                        identityId,
+                        status: "ACTIVE",
+                        expiresAt: { lte: txNow },
+                    },
+                    data: { status: "EXPIRED" },
+                });
+
                 const existingKey = await tx.gnupgKey.findFirst({
                     where: {
                         identityId,
                         status: "ACTIVE",
+                        OR: [{ expiresAt: null }, { expiresAt: { gt: txNow } }],
                     },
                     select: {
                         id: true,

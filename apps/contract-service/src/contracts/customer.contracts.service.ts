@@ -1834,6 +1834,12 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 termsParameters: true,
                 revision: true,
                 contractNumber: true,
+                services: {
+                    select: {
+                        servicePriceId: true,
+                        quantity: true,
+                    },
+                },
             },
         });
         if (!contract) {
@@ -1859,6 +1865,28 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 ),
             );
         }
+
+        let resolvedServiceValue = Number(
+            (contract.termsParameters as any)?.serviceValue ??
+            (contract.termsParameters as any)?.contractValue ??
+            0,
+        );
+        if ((!Number.isFinite(resolvedServiceValue) || resolvedServiceValue <= 0) && contract.services?.length) {
+            const servicePriceIds = contract.services
+                .map((s) => s.servicePriceId)
+                .filter((id): id is string => Boolean(id));
+            if (servicePriceIds.length > 0) {
+                const prices = await this.resolveServicePriceDetails(servicePriceIds).catch(() => []);
+                const priceById = new Map(prices.map((p: any) => [p.servicePriceId, Number(p.price ?? 0)]));
+                resolvedServiceValue = contract.services.reduce((sum, item) => {
+                    const unit = priceById.get(item.servicePriceId) ?? 0;
+                    const qty = Number(item.quantity ?? 1);
+                    return sum + unit * (Number.isFinite(qty) && qty > 0 ? qty : 1);
+                }, 0);
+            }
+        }
+        const isB2B = Boolean((contract.termsParameters as any)?.isB2B);
+        const penaltyRate = (contract.termsParameters as any)?.penaltyRate;
 
         const cancelledAt = new Date();
         const result = await this.idempotency.executeShortAtomicTx({
@@ -1919,6 +1947,9 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                                     contractId: contract.id,
                                     appointmentTime: contract.startDate.toISOString(),
                                     cancelledAt: cancelledAt.toISOString(),
+                                    serviceValue: resolvedServiceValue,
+                                    isB2B,
+                                    ...(penaltyRate !== undefined ? { penaltyRate: Number(penaltyRate) } : {}),
                                     bypassBusinessHours: true,
                                 },
                             },

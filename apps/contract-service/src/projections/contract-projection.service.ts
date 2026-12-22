@@ -545,6 +545,15 @@ export class ContractProjectionService {
       aggregateType: 'Invoice',
     });
 
+    // Skip Contract-level void completion sentinels (no real invoiceId) so ContractInvoiceSummaryProjection stays clean
+    if (
+      !meta.data.invoiceId &&
+      !meta.data.id &&
+      (meta.aggregateType === 'Contract' || meta.data.voidedCount === 0)
+    ) {
+      return { duplicate: false, applied: false };
+    }
+
     const invoiceId = meta.data.invoiceId || meta.data.id || meta.aggregateId;
     return this.inboxService.executeAtomic({
       prisma: this.prisma,

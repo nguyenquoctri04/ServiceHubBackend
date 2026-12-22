@@ -150,7 +150,6 @@ export class PayoutsService {
         timeZone: "Asia/Ho_Chi_Minh",
     })
     async checkScheduledRun(): Promise<void> {
-        console.log("abcd abcd abcd");
         const date = new Intl.DateTimeFormat("en-CA", {
             timeZone: "Asia/Ho_Chi_Minh",
             year: "numeric",
@@ -827,7 +826,6 @@ export class PayoutsService {
         timeZone: "Asia/Ho_Chi_Minh",
     })
     async processCustomerRefundsDaily(): Promise<void> {
-        console.log("Refund hoat dong");
         const token = randomUUID();
         const client = this.redis.getClient();
         const acquired = await client.set(

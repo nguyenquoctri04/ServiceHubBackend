@@ -608,18 +608,16 @@ describe('CQRS Wave 5 — Sagas & PII Erasure Orchestrator (Chaos #14, #15, #16)
     expect(resolvedInv.sagaStatus).toBe('COMPLETED');
     expect(stores.sagas.get(invSaga.saga.id).status).toBe('COMPLETED');
 
-    // 2. PII Erasure loop via identity.pii_erased.v1 confirmation + idempotent re-request
+    // 2. PII Erasure loop via identity.pii_erased.v1 confirmation (default targetServices) + idempotent re-request
     const piiAuth = await piiOrch.requestPiiErasure({
       identityId: CUSTOMER_ID,
       contractId: CONTRACT_ID,
       requestedBy: CUSTOMER_ID,
-      targetServices: ['identity-service', 'contract-service'],
     });
     const dupPiiAuth = await piiOrch.requestPiiErasure({
       identityId: CUSTOMER_ID,
       contractId: CONTRACT_ID,
       requestedBy: CUSTOMER_ID,
-      targetServices: ['identity-service', 'contract-service'],
     });
     expect((dupPiiAuth as any).duplicate).toBe(true);
     expect(dupPiiAuth.request.id).toBe(piiAuth.request.id);

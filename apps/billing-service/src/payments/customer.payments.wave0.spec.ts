@@ -163,4 +163,49 @@ describe('Wave 0 Hotfix Gate (W0-01 PayOS Late Settlement & W0-02a SecureRpc)', 
       3_000,
     );
   });
+
+  it('re-reads invoice after FOR UPDATE on standard invoices and records SETTLED_AFTER_CANCEL if cancelled concurrently', async () => {
+    const { service, tx, outboxService } = makeService();
+    tx.payment.findUnique.mockResolvedValue({
+      id: 'pay-3',
+      invoiceId: 'inv-3',
+      paymentLinkId: 'link-3',
+      paidAt: null,
+      settledAfterCancelAt: null,
+      invoice: {
+        id: 'inv-3',
+        invoiceNumber: 'INV-003',
+        contractId: null,
+        customerId: 'cust-3',
+        providerId: 'prov-3',
+        purpose: 'SERVICE',
+        status: 'UNPAID',
+        revision: 1,
+        total: 400_000,
+      },
+    });
+    tx.invoice.findUnique.mockResolvedValue({
+      id: 'inv-3',
+      status: 'CANCELLED',
+      revision: 2,
+    });
+
+    const transitionedToPaid = await service.markInvoicePaidInTransaction(
+      tx,
+      'inv-3',
+      'link-3',
+      new Date('2026-12-20T10:00:00.000Z'),
+      400_000,
+    );
+
+    expect(transitionedToPaid).toBe(false);
+    expect(tx.$queryRaw).toHaveBeenCalled();
+    expect(outboxService.publishLocal).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        eventType: BillingEventPatterns.REFUND_REQUESTED,
+        payload: expect.objectContaining({ status: 'SETTLED_AFTER_CANCEL' }),
+      }),
+    );
+  });
 });

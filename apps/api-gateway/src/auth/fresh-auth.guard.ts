@@ -9,7 +9,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { Inject } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
-import { RedisService, SecureRpcService } from '@app/common';
+import { RedisService, SecureRpcService, ServiceHubErrorCode } from '@app/common';
 import { Patterns } from '@app/common/constants/patterns';
 import { REQUIRE_FRESH_AUTH_KEY } from '@app/common/security/decorators/require-fresh-auth.decorator';
 
@@ -54,7 +54,7 @@ export class FreshAuthGuard implements CanActivate {
       if (error instanceof UnauthorizedException || error instanceof ForbiddenException) throw error;
       throw new ServiceUnavailableException({
         statusCode: 503,
-        errorCode: 'FRESH_AUTH_UNAVAILABLE',
+        errorCode: ServiceHubErrorCode.AUTH_FRESHNESS_UNAVAILABLE,
         message: 'Unable to verify the current account and session. Retry when identity service is available.',
         outcome: 'NOT_EXECUTED',
         retryable: true,

@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
 import { ContractStatus, Contract, ContractTemplate, Term, Prisma, RestrictionScopeType, RenewalRequestStatus } from '@prisma/client-contract';
-import { CatalogPatterns, CommandPatterns, DEFAULT_TENANT_SCOPE, deriveCommandIdempotencyKey, NotificationPatterns, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, OutboxService, InboxService, ContractEventPatterns, EventEnvelope, RedisService, tryAcquireRedisLock, releaseRedisLock, canonicalizeJson } from '@app/common';
+import { BillingEventPatterns, CatalogPatterns, CommandPatterns, DEFAULT_TENANT_SCOPE, deriveCommandIdempotencyKey, InboxConsumerNames, NotificationPatterns, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, ServiceEventSources, OutboxService, InboxService, ContractEventPatterns, EventEnvelope, RedisService, tryAcquireRedisLock, releaseRedisLock, canonicalizeJson, normalizeEventEnvelope } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { createHash, randomUUID } from 'node:crypto';
 import { ContractPdfRendererService } from './contract-pdf-renderer.service';
@@ -2718,13 +2718,14 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
    * Consumer xử lý sự kiện billing.invoice_paid.v1 từ Billing Service theo Saga Choreography
    * Đảm bảo Idempotency qua Inbox Pattern và tự động chuyển hợp đồng sang ACTIVE khi đủ điều kiện chữ ký
    */
-  async handleInvoicePaidEvent(envelope: EventEnvelope<any>) {
-    const consumerName = 'contract-invoice-paid-consumer';
+  async handleInvoicePaidEvent(rawEnvelope: EventEnvelope<any>) {
+    const envelope = normalizeEventEnvelope<any>(rawEnvelope);
+    const consumerName = InboxConsumerNames.CONTRACT_INVOICE_PAID;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || BillingEventPatterns.INVOICE_PAID,
+      producer: envelope.source || ServiceEventSources.BILLING,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) {

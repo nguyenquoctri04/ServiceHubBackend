@@ -22,9 +22,15 @@ export class TriggerEventsController {
     @Optional() private readonly sagaOrchestrator?: SagaOrchestratorService,
   ) {}
 
+  @EventPattern(ContractEventPatterns.SIGNED)
+  async onContractSigned(@Payload() envelope: EventEnvelope<any>) {
+    this.logger.debug(`[TriggerEventsController] Received ${ContractEventPatterns.SIGNED}`);
+    await this.service.handleContractSigned(envelope);
+  }
+
   @EventPattern(ContractEventPatterns.ACTIVATED)
   async onContractActivated(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || 'contract.activated.v1'}`);
+    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || (envelope as any)?.type || ContractEventPatterns.ACTIVATED}`);
     await this.service.handleContractActivated(envelope);
   }
 

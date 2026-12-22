@@ -1,4 +1,5 @@
 import { Injectable, Optional } from '@nestjs/common';
+import { ComplianceEventPatterns, EventAggregateTypes } from '@app/common';
 import { LegalHoldStatus } from '@prisma/client-contract';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 import { PiiErasureOrchestratorService } from '../../../sagas/pii-erasure-orchestrator.service';
@@ -62,11 +63,11 @@ export class PiiRetentionPurgeHandler implements ITriggerHandler {
     // Nếu đang có Lệnh bảo lưu pháp lý ACTIVE -> Tuyệt đối CHẶN việc tẩy xóa / làm mờ dữ liệu
     if (activeLegalHold) {
       await outboxService.publishLocal(tx, {
-        aggregateType: 'Contract',
+        aggregateType: EventAggregateTypes.CONTRACT,
         aggregateId: contract.id,
         aggregateRevision: contract.revision,
         orderingKey: contract.id,
-        eventType: 'compliance.pii_purge_blocked.v1',
+        eventType: ComplianceEventPatterns.PII_PURGE_BLOCKED,
         payload: {
           contractId: contract.id,
           contractNumber: contract.contractNumber,
@@ -91,11 +92,11 @@ export class PiiRetentionPurgeHandler implements ITriggerHandler {
 
     // 2. Không có Legal Hold: Thực hiện làm mờ / tẩy xóa thông tin định danh cá nhân nhạy cảm theo NĐ 13/2023/NĐ-CP
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'compliance.pii_purged.v1',
+      eventType: ComplianceEventPatterns.PII_PURGED,
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,

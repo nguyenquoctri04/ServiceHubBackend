@@ -452,10 +452,77 @@ describe('TriggerEventsService', () => {
         expect.anything(),
         expect.objectContaining({ eventType: 'compliance.provider_locked.v1' }),
       );
+      expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
+        mockPrisma,
+        expect.objectContaining({ eventType: 'trigger.awaiting_approval.v1' }),
+      );
       expect(mockInbox.markProcessed).toHaveBeenCalledWith(
         mockPrisma,
         'trigger-compliance-expired-consumer',
         'evt-comp-lock-1',
+      );
+    });
+  });
+
+  describe('handleContractSigned & CloudEvents v2 support', () => {
+    it('cancels pending TRIG_SIGN_EXPIRY when contract.signed.v1 arrives', async () => {
+      mockPrisma.triggerExecution = {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+
+      await service.handleContractSigned({
+        specversion: '1.0',
+        id: 'evt-signed-v2',
+        type: 'contract.signed.v1',
+        source: 'urn:servicehub:contract-service',
+        aggregateid: 'cont-signed-1',
+        data: { contractId: 'cont-signed-1', signedAt: '2026-12-22T00:00:00.000Z' },
+      } as any);
+
+      expect(mockPrisma.triggerExecution.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            contractId: 'cont-signed-1',
+            status: TriggerExecutionStatus.SCHEDULED,
+          }),
+          data: expect.objectContaining({
+            status: TriggerExecutionStatus.CANCELLED,
+          }),
+        }),
+      );
+      expect(mockInbox.markProcessed).toHaveBeenCalledWith(
+        mockPrisma,
+        'trigger-contract-signed-consumer',
+        'evt-signed-v2',
+      );
+    });
+
+    it('processes CloudEvents v2 envelope on handleInvoicePaid', async () => {
+      mockPrisma.triggerDefinition.findUnique.mockResolvedValue({
+        id: 'trig-pay-success',
+        code: 'TRIG_PAYMENT_SUCCESS',
+        versions: [{ id: 'ver-1', status: 'EFFECTIVE' }],
+      });
+
+      await service.handleInvoicePaid({
+        specversion: '1.0',
+        id: 'evt-paid-v2',
+        type: 'billing.invoice_paid.v1',
+        source: 'urn:servicehub:billing-service',
+        orderingkey: 'Invoice:inv-v2',
+        data: { contractId: 'cont-v2', invoiceId: 'inv-v2', amount: 1500000 },
+      } as any);
+
+      expect(mockLedger.recordOrGetExecution).toHaveBeenCalledWith(
+        expect.objectContaining({
+          contractId: 'cont-v2',
+          idempotencyKey: 'idemp_paid_evt-paid-v2',
+        }),
+      );
+      expect(mockInbox.markProcessed).toHaveBeenCalledWith(
+        mockPrisma,
+        'trigger-invoice-paid-consumer',
+        'evt-paid-v2',
       );
     });
   });

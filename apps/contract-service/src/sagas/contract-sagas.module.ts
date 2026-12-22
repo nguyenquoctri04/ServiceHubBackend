@@ -5,7 +5,7 @@ import { getRabbitMqClientOptions, SERVICE_QUEUES } from '@app/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import { SagaOrchestratorService } from './saga-orchestrator.service';
 import { PiiErasureOrchestratorService } from './pii-erasure-orchestrator.service';
-import { ContractWave5Controller } from './contract-wave5.controller';
+import { ContractSagaCommandsController } from './contract-saga-commands.controller';
 
 @Global()
 @Module({
@@ -24,7 +24,7 @@ import { ContractWave5Controller } from './contract-wave5.controller';
       },
     ]),
   ],
-  controllers: [ContractWave5Controller],
+  controllers: [ContractSagaCommandsController],
   providers: [SagaOrchestratorService, PiiErasureOrchestratorService],
   exports: [SagaOrchestratorService, PiiErasureOrchestratorService],
 })

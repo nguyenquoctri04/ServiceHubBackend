@@ -3,9 +3,11 @@ import { ClientProxy } from '@nestjs/microservices';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client-contract';
 import {
+  AiDisputeEventPatterns,
   canonicalJson,
   createEntityVault,
   EntityVault,
+  EventAggregateTypes,
   EventEnvelope,
   extractGeminiCandidateText,
   GeminiSharedClientService,
@@ -17,6 +19,7 @@ import {
   preSeedEntityVault,
   ProviderIdentityPatterns,
   SecureRpcService,
+  ServiceEventSources,
   StructuredLogger,
   tokenizeAndPseudonymizeWithVault,
 } from '@app/common';
@@ -164,7 +167,7 @@ export class AiDisputeWorker {
     envelope: EventEnvelope<AiDisputeRequestedPayload>,
   ): Promise<void> {
     const consumerName = AI_DISPUTE_LEASED_CONSUMER;
-    const eventType = envelope?.eventType || (envelope as any)?.type || 'ai.dispute.requested.v1';
+    const eventType = envelope?.eventType || (envelope as any)?.type || AiDisputeEventPatterns.REQUESTED;
 
     // Model B (Leased Processing) in PostgreSQL runtime: accept in short TX & ACK RMQ immediately
     if (
@@ -178,12 +181,12 @@ export class AiDisputeWorker {
       const acceptFn = async (tx: any) =>
         this.inboxService.acceptLeased(tx, {
           consumerName,
-          source: envelope.source || 'servicehub.contract',
+          source: envelope.source || ServiceEventSources.CONTRACT,
           messageId: envelope.id,
           messageKind: 'EVENT',
           messageType: eventType,
           payloadHash,
-          aggregateType: envelope.aggregateType || 'ViolationCase',
+          aggregateType: envelope.aggregateType || EventAggregateTypes.VIOLATION_CASE,
           aggregateId,
           streamName: envelope.streamName ?? null,
           streamSequence:
@@ -209,7 +212,7 @@ export class AiDisputeWorker {
       consumerName,
       eventId: envelope.id,
       eventType,
-      producer: envelope.source || 'servicehub.contract',
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
 

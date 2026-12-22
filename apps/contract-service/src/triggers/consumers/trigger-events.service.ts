@@ -1,4 +1,18 @@
 import { Injectable, Logger } from '@nestjs/common';
+import {
+  BillingEventPatterns,
+  ComplianceEventPatterns,
+  ContractEventPatterns,
+  EventAggregateTypes,
+  InboxConsumerNames,
+  isIdentityEventSource,
+  LegacyEventPatterns,
+  MeteringEventPatterns,
+  normalizeEventEnvelope,
+  ServiceEventSources,
+  TriggerEventPatterns,
+  ViolationEventPatterns,
+} from '@app/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { InboxService } from '@app/common/reliability/inbox.service';
 import { OutboxService } from '@app/common/reliability/outbox.service';
@@ -56,13 +70,14 @@ export class TriggerEventsService {
    * Fact tức thời: Hóa đơn đã thanh toán thành công (billing.invoice_paid.v1)
    * Kích hoạt TRIG_PAYMENT_SUCCESS: Gạch nợ, chuyển PENDING_PAYMENT sang ACTIVE nếu đủ điều kiện
    */
-  async handleInvoicePaid(envelope: EventEnvelope<{ contractId: string; invoiceId: string; amount?: number; isPrepayment?: boolean; paidAt?: string | null }>) {
-    const consumerName = 'trigger-invoice-paid-consumer';
+  async handleInvoicePaid(rawEnvelope: EventEnvelope<{ contractId: string; invoiceId: string; amount?: number; isPrepayment?: boolean; paidAt?: string | null }>) {
+    const envelope = normalizeEventEnvelope<{ contractId: string; invoiceId: string; amount?: number; isPrepayment?: boolean; paidAt?: string | null }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.TRIGGER_INVOICE_PAID;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || BillingEventPatterns.INVOICE_PAID,
+      producer: envelope.source || ServiceEventSources.BILLING,
       orderingKey: envelope.orderingKey,
     });
 
@@ -141,16 +156,59 @@ export class TriggerEventsService {
   }
 
   /**
-   * Fact kích hoạt hợp đồng thành công (contract.activated.v1)
-   * Kích hoạt TRIG_CONTRACT_ACTIVATE & ghi nhận Sổ cái Ledger an toàn
+   * Fact hoàn tất ký số hợp đồng (contract.signed.v1)
+   * Hủy các trigger TRIG_SIGN_EXPIRY còn đang chờ (nếu có) để tránh hủy nhầm hợp đồng đã ký.
    */
-  async handleContractActivated(envelope: EventEnvelope<{ contractId: string; contractNumber?: string; providerId?: string; customerId?: string; roomId?: string; activatedAt?: string }>) {
-    const consumerName = 'trigger-contract-activated-consumer';
+  async handleContractSigned(rawEnvelope: EventEnvelope<{ contractId: string; contractNumber?: string; signedAt?: string }>) {
+    const envelope = normalizeEventEnvelope<{ contractId: string; contractNumber?: string; signedAt?: string }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.TRIGGER_CONTRACT_SIGNED;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || ContractEventPatterns.SIGNED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
+      orderingKey: envelope.orderingKey,
+    });
+    if (!claimed) return;
+
+    const contractId = envelope.payload?.contractId || envelope.aggregateId;
+    try {
+      if (contractId && (this.prisma as any).triggerExecution?.updateMany) {
+        await (this.prisma as any).triggerExecution.updateMany({
+          where: {
+            contractId,
+            status: TriggerExecutionStatus.SCHEDULED,
+            triggerVersion: { triggerDefinition: { code: 'TRIG_SIGN_EXPIRY' } },
+          },
+          data: {
+            status: TriggerExecutionStatus.CANCELLED,
+            resultPayload: {
+              cancelledReason: 'CONTRACT_SIGNED',
+              signedAt: envelope.payload?.signedAt || new Date().toISOString(),
+            },
+          },
+        });
+      }
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+    } catch (err: any) {
+      this.logger.error(`[handleContractSigned] Failed to process event ${envelope.id}: ${err?.message || err}`);
+      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
+      throw err;
+    }
+  }
+
+  /**
+   * Fact kích hoạt hợp đồng thành công (contract.activated.v1)
+   * Kích hoạt TRIG_CONTRACT_ACTIVATE & ghi nhận Sổ cái Ledger an toàn
+   */
+  async handleContractActivated(rawEnvelope: EventEnvelope<{ contractId: string; contractNumber?: string; providerId?: string; customerId?: string; roomId?: string; activatedAt?: string }>) {
+    const envelope = normalizeEventEnvelope<{ contractId: string; contractNumber?: string; providerId?: string; customerId?: string; roomId?: string; activatedAt?: string }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.TRIGGER_CONTRACT_ACTIVATED;
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId: envelope.id,
+      eventType: envelope.eventType || ContractEventPatterns.ACTIVATED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
 
@@ -209,7 +267,7 @@ export class TriggerEventsService {
             resultPayload: {
               contractNumber,
               activatedAt: activatedAt || new Date().toISOString(),
-              recordedVia: 'contract.activated.v1',
+              recordedVia: ContractEventPatterns.ACTIVATED,
             },
           });
         }
@@ -227,19 +285,24 @@ export class TriggerEventsService {
    * Fact tức thời: Hóa đơn mới phát hành (billing.invoice_issued.v1)
    * Lập lịch nhắc cước trước hạn 3 ngày và 1 ngày (TRIG_PAYMENT_REMIND)
    */
-  async handleInvoiceIssued(envelope: EventEnvelope<{ contractId: string; invoiceId: string; dueDate: string; totalAmount: number }>) {
-    const consumerName = 'trigger-invoice-issued-consumer';
+  async handleInvoiceIssued(rawEnvelope: EventEnvelope<{ contractId: string; invoiceId: string; dueDate: string; totalAmount: number }>) {
+    const envelope = normalizeEventEnvelope<{ contractId: string; invoiceId: string; dueDate?: string; dueAt?: string; totalAmount?: number; total?: number }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.TRIGGER_INVOICE_ISSUED;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || BillingEventPatterns.INVOICE_ISSUED,
+      producer: envelope.source || ServiceEventSources.BILLING,
       orderingKey: envelope.orderingKey,
     });
 
     if (!claimed) return;
 
-    const { contractId, invoiceId, dueDate, totalAmount } = envelope.payload || {};
+    const payload = envelope.payload || ({} as { contractId?: string; invoiceId?: string; dueDate?: string; dueAt?: string; totalAmount?: number; total?: number });
+    const contractId = payload.contractId;
+    const invoiceId = payload.invoiceId;
+    const dueDate = payload.dueDate || payload.dueAt;
+    const totalAmount = payload.totalAmount ?? payload.total ?? 0;
     if (!contractId || !dueDate) {
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
       return;
@@ -318,13 +381,14 @@ export class TriggerEventsService {
    * Lắng nghe sự kiện mở tranh chấp (dispute.opened.v1 hoặc violation.case_created.v1)
    * Kích hoạt Dispute Freeze Hook: Đóng băng toàn bộ trigger của hợp đồng
    */
-  async handleDisputeOpened(envelope: EventEnvelope<{ contractId: string; reason?: string; disputeId?: string; violationCaseId?: string }>) {
-    const consumerName = 'trigger-dispute-opened-consumer';
+  async handleDisputeOpened(rawEnvelope: EventEnvelope<{ contractId: string; reason?: string; disputeId?: string; violationCaseId?: string }>) {
+    const envelope = normalizeEventEnvelope<{ contractId: string; reason?: string; disputeId?: string; violationCaseId?: string }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.TRIGGER_DISPUTE_OPENED;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || ViolationEventPatterns.CASE_CREATED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
 
@@ -337,7 +401,7 @@ export class TriggerEventsService {
     }
 
     try {
-      const isViolation = envelope.eventType === 'violation.case_created.v1';
+      const isViolation = envelope.eventType === ViolationEventPatterns.CASE_CREATED;
       await this.disputeFreezeService.freezeContractTriggers(
         contractId,
         reason || 'Tranh chấp hợp đồng',
@@ -356,36 +420,56 @@ export class TriggerEventsService {
    * Lắng nghe sự kiện giải quyết tranh chấp (dispute.resolved.v1 hoặc violation.appeal_resolved.v1)
    * Kích hoạt giải tỏa đóng băng và lập lịch TRIG_APPEAL_RESOLVED nếu khiếu nại được chấp thuận.
    */
-  async handleViolationCaseResolved(envelope: EventEnvelope<{ contractId?: string; violationCaseId?: string; resolvedBy?: string; status?: string }>) {
-    const { contractId, resolvedBy, status, violationCaseId } = envelope.payload || {};
-    if (!contractId || !['RESOLVED', 'REJECTED', 'CANCELLED'].includes(status || '')) return;
-
-    const remaining = await this.prisma.violationCase.count({
-      where: { contractId, status: 'REPORTED' },
-    });
-    if (remaining > 0) return;
-
-    const contract = await this.prisma.contract.findUnique({
-      where: { id: contractId },
-      select: { isExecutionPaused: true },
-    });
-    if (contract?.isExecutionPaused) {
-      await this.disputeFreezeService.unfreezeContractTriggers(
-        contractId,
-        resolvedBy || 'system',
-        undefined,
-        ContractFreezeReasonType.COMPLIANCE,
-      );
-    }
-  }
-
-  async handleDisputeResolved(envelope: EventEnvelope<{ contractId: string; resolvedBy: string; notes?: string; disputeId?: string; appealId?: string; violationCaseId?: string; outcome?: string; decision?: string }>) {
-    const consumerName = 'trigger-dispute-resolved-consumer';
+  async handleViolationCaseResolved(rawEnvelope: EventEnvelope<{ contractId?: string; violationCaseId?: string; resolvedBy?: string; status?: string }>) {
+    const envelope = normalizeEventEnvelope<{ contractId?: string; violationCaseId?: string; resolvedBy?: string; status?: string }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.TRIGGER_VIOLATION_CASE_RESOLVED;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || ViolationEventPatterns.CASE_RESOLVED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
+      orderingKey: envelope.orderingKey,
+    });
+    if (!claimed) return;
+
+    try {
+      const { contractId, resolvedBy, status, violationCaseId } = envelope.payload || {};
+      if (contractId && ['RESOLVED', 'REJECTED', 'CANCELLED'].includes(status || '')) {
+        const remaining = await this.prisma.violationCase.count({
+          where: { contractId, status: 'REPORTED' },
+        });
+        if (remaining === 0) {
+          const contract = await this.prisma.contract.findUnique({
+            where: { id: contractId },
+            select: { isExecutionPaused: true },
+          });
+          if (contract?.isExecutionPaused) {
+            await this.disputeFreezeService.unfreezeContractTriggers(
+              contractId,
+              resolvedBy || 'system',
+              undefined,
+              ContractFreezeReasonType.COMPLIANCE,
+              violationCaseId,
+            );
+          }
+        }
+      }
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+    } catch (err: any) {
+      this.logger.error(`[handleViolationCaseResolved] Failed for event ${envelope.id}: ${err?.message || err}`);
+      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
+      throw err;
+    }
+  }
+
+  async handleDisputeResolved(rawEnvelope: EventEnvelope<{ contractId: string; resolvedBy: string; notes?: string; disputeId?: string; appealId?: string; violationCaseId?: string; outcome?: string; decision?: string }>) {
+    const envelope = normalizeEventEnvelope<{ contractId: string; resolvedBy: string; notes?: string; disputeId?: string; appealId?: string; violationCaseId?: string; outcome?: string; decision?: string }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.TRIGGER_DISPUTE_RESOLVED;
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId: envelope.id,
+      eventType: envelope.eventType || ViolationEventPatterns.APPEAL_RESOLVED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
 
@@ -447,13 +531,14 @@ export class TriggerEventsService {
    * Lắng nghe hóa đơn chuyển quá hạn (billing.invoice_marked_overdue.v1)
    * Lập lịch TRIG_PAYMENT_GRACE_EXCEED (Cure Period 10 ngày) và TRIG_PAYMENT_CRITICAL (sau khi hết Cure Period).
    */
-  async handleInvoiceMarkedOverdue(envelope: EventEnvelope<{ invoiceId: string; contractId?: string; total?: number; overdueAt?: string; paymentDueDays?: number }>) {
-    const consumerName = 'trigger-invoice-overdue-consumer';
+  async handleInvoiceMarkedOverdue(rawEnvelope: EventEnvelope<{ invoiceId: string; contractId?: string; total?: number; overdueAt?: string; paymentDueDays?: number }>) {
+    const envelope = normalizeEventEnvelope<{ invoiceId: string; contractId?: string; total?: number; overdueAt?: string; paymentDueDays?: number }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.TRIGGER_INVOICE_OVERDUE;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || BillingEventPatterns.INVOICE_MARKED_OVERDUE,
+      producer: envelope.source || ServiceEventSources.BILLING,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) return;
@@ -530,13 +615,14 @@ export class TriggerEventsService {
   /**
    * Lắng nghe đột biến sản lượng công tơ (metering.spike_detected.v1) -> lập lịch TRIG_METER_SPIKE_ALERT
    */
-  async handleMeteringSpikeDetected(envelope: EventEnvelope<{ contractId: string; readingId: string; meterId?: string; currentConsumption: number; averageConsumption: number; ratioPercent?: number }>) {
-    const consumerName = 'trigger-metering-spike-consumer';
+  async handleMeteringSpikeDetected(rawEnvelope: EventEnvelope<{ contractId: string; readingId: string; meterId?: string; currentConsumption: number; averageConsumption: number; ratioPercent?: number }>) {
+    const envelope = normalizeEventEnvelope<{ contractId: string; readingId: string; meterId?: string; currentConsumption: number; averageConsumption: number; ratioPercent?: number }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.TRIGGER_METERING_SPIKE;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || MeteringEventPatterns.SPIKE_DETECTED,
+      producer: envelope.source || ServiceEventSources.BILLING,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) return;
@@ -584,13 +670,14 @@ export class TriggerEventsService {
    * Lắng nghe sự kiện bàn giao / hoàn tất cung ứng dịch vụ (contract.service_completed.v1)
    * Lập lịch TRIG_SILENT_ACCEPTANCE sau thời hạn nghiệm thu mặc định (ví dụ 48h)
    */
-  async handleServiceCompleted(envelope: EventEnvelope<{ contractId: string; bookingId?: string; completedAt?: string; acceptanceDays?: number }>) {
-    const consumerName = 'trigger-service-completed-consumer';
+  async handleServiceCompleted(rawEnvelope: EventEnvelope<{ contractId: string; bookingId?: string; completedAt?: string; acceptanceDays?: number }>) {
+    const envelope = normalizeEventEnvelope<{ contractId: string; bookingId?: string; completedAt?: string; acceptanceDays?: number }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.TRIGGER_SERVICE_COMPLETED;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || LegacyEventPatterns.CONTRACT_SERVICE_COMPLETED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
 
@@ -626,9 +713,9 @@ export class TriggerEventsService {
 
         const contract = this.prisma.contract?.findUnique
           ? await this.prisma.contract.findUnique({
-              where: { id: contractId },
-              select: { id: true, termsParameters: true },
-            })
+            where: { id: contractId },
+            select: { id: true, termsParameters: true },
+          })
           : null;
         const customHours = (contract?.termsParameters as any)?.silentAcceptanceHours;
         const durationHours = acceptanceDays ? acceptanceDays * 24 : (customHours || 48);
@@ -662,7 +749,7 @@ export class TriggerEventsService {
    * Kích hoạt hoặc lập lịch TRIG_COMPLIANCE_WARN
    */
   async handleComplianceDocumentExpiring(
-    envelope: EventEnvelope<{
+    rawEnvelope: EventEnvelope<{
       providerId: string;
       providerName?: string;
       documentId: string;
@@ -673,12 +760,22 @@ export class TriggerEventsService {
       daysRemaining: number;
     }>,
   ) {
-    const consumerName = 'trigger-compliance-expiring-consumer';
+    const envelope = normalizeEventEnvelope<{
+      providerId: string;
+      providerName?: string;
+      documentId: string;
+      documentType: string;
+      documentName?: string;
+      documentNumber?: string;
+      expiryDate: string;
+      daysRemaining: number;
+    }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.TRIGGER_COMPLIANCE_EXPIRING;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || ComplianceEventPatterns.DOCUMENT_EXPIRING,
+      producer: envelope.source || ServiceEventSources.IDENTITY,
       orderingKey: envelope.orderingKey,
     });
 
@@ -687,9 +784,7 @@ export class TriggerEventsService {
     const payload = envelope.payload;
     if (
       !payload?.providerId ||
-      (envelope.source &&
-        envelope.source !== 'identity-service' &&
-        envelope.source !== 'urn:servicehub:identity-service')
+      (envelope.source && !isIdentityEventSource(envelope.source))
     ) {
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
       return;
@@ -788,7 +883,7 @@ export class TriggerEventsService {
    * Kích hoạt TRIG_COMPLIANCE_LOCK (High Risk -> Human Approval Gate / Violation Case)
    */
   async handleComplianceDocumentExpired(
-    envelope: EventEnvelope<{
+    rawEnvelope: EventEnvelope<{
       providerId: string;
       providerName?: string;
       documentId: string;
@@ -799,12 +894,22 @@ export class TriggerEventsService {
       daysExpired: number;
     }>,
   ) {
-    const consumerName = 'trigger-compliance-expired-consumer';
+    const envelope = normalizeEventEnvelope<{
+      providerId: string;
+      providerName?: string;
+      documentId: string;
+      documentType: string;
+      documentName?: string;
+      documentNumber?: string;
+      expiryDate: string;
+      daysExpired: number;
+    }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.TRIGGER_COMPLIANCE_EXPIRED;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || ComplianceEventPatterns.DOCUMENT_EXPIRED,
+      producer: envelope.source || ServiceEventSources.IDENTITY,
       orderingKey: envelope.orderingKey,
     });
 
@@ -813,9 +918,7 @@ export class TriggerEventsService {
     const payload = envelope.payload;
     if (
       !payload?.providerId ||
-      (envelope.source &&
-        envelope.source !== 'identity-service' &&
-        envelope.source !== 'urn:servicehub:identity-service')
+      (envelope.source && !isIdentityEventSource(envelope.source))
     ) {
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
       return;
@@ -929,6 +1032,21 @@ export class TriggerEventsService {
               },
             });
 
+            await this.outboxService.publishLocal(tx, {
+              aggregateType: EventAggregateTypes.CONTRACT,
+              aggregateId: contract.id,
+              aggregateRevision: contract.revision,
+              orderingKey: contract.id,
+              eventType: TriggerEventPatterns.AWAITING_APPROVAL,
+              payload: {
+                executionId: execution.id,
+                triggerCode: 'TRIG_COMPLIANCE_LOCK',
+                providerId: payload.providerId,
+                documentType: payload.documentType,
+                documentName: payload.documentName,
+                evaluatedAt: new Date().toISOString(),
+              },
+            });
           });
         }
       }
@@ -976,19 +1094,19 @@ export class TriggerEventsService {
       }),
       customerId
         ? this.prisma.contract.count({
-            where: {
-              customerId,
-              id: { not: contract.id },
-              status: {
-                in: [
-                  ContractStatus.DRAFT,
-                  ContractStatus.PENDING_SIGNATURE,
-                  ContractStatus.PENDING_PAYMENT,
-                  ContractStatus.ACTIVE,
-                ],
-              },
+          where: {
+            customerId,
+            id: { not: contract.id },
+            status: {
+              in: [
+                ContractStatus.DRAFT,
+                ContractStatus.PENDING_SIGNATURE,
+                ContractStatus.PENDING_PAYMENT,
+                ContractStatus.ACTIVE,
+              ],
             },
-          })
+          },
+        })
         : Promise.resolve(0),
     ]);
 
@@ -1119,13 +1237,13 @@ export class TriggerEventsService {
     const execution = payload.executionId
       ? await this.prisma.triggerExecution.findUnique({ where: { id: payload.executionId } })
       : await this.prisma.triggerExecution.findFirst({
-          where: {
-            contractId: payload.contractId,
-            triggerVersion: { triggerDefinition: { code: 'TRIG_INTEGRITY_TAMPER' } },
-            status: TriggerExecutionStatus.AWAITING_APPROVAL,
-          },
-          orderBy: { createdAt: 'desc' },
-        });
+        where: {
+          contractId: payload.contractId,
+          triggerVersion: { triggerDefinition: { code: 'TRIG_INTEGRITY_TAMPER' } },
+          status: TriggerExecutionStatus.AWAITING_APPROVAL,
+        },
+        orderBy: { createdAt: 'desc' },
+      });
 
     if (!execution || execution.contractId !== payload.contractId) {
       return {
@@ -1179,11 +1297,11 @@ export class TriggerEventsService {
         );
 
         await this.outboxService.publishLocal(tx, {
-          aggregateType: 'Contract',
+          aggregateType: EventAggregateTypes.CONTRACT,
           aggregateId: contract.id,
           aggregateRevision: contract.revision,
           orderingKey: contract.id,
-          eventType: 'contract.terminated.v1',
+          eventType: ContractEventPatterns.TERMINATED,
           payload: {
             contractId: contract.id,
             contractNumber: contract.contractNumber,
@@ -1236,7 +1354,7 @@ export class TriggerEventsService {
    * Lập lịch đánh giá TRIG_LATE_CANCELLATION nếu khách hủy sát giờ hẹn (< 2 giờ).
    */
   async handleBookingCancelled(
-    envelope: EventEnvelope<{
+    rawEnvelope: EventEnvelope<{
       contractId: string;
       bookingId?: string;
       appointmentTime?: string;
@@ -1245,12 +1363,20 @@ export class TriggerEventsService {
       feeRate?: number;
     }>,
   ) {
-    const consumerName = 'trigger-booking-cancelled-consumer';
+    const envelope = normalizeEventEnvelope<{
+      contractId: string;
+      bookingId?: string;
+      appointmentTime?: string;
+      cancelledAt?: string;
+      hoursBeforeAppointment?: number;
+      feeRate?: number;
+    }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.TRIGGER_BOOKING_CANCELLED;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || LegacyEventPatterns.CATALOG_BOOKING_CANCELLED,
+      producer: envelope.source || ServiceEventSources.CATALOG,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) return;

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { ContractSyncEventPatterns, hasActiveProjectionRoute } from '@app/common';
+import { ContractEventPatterns, ContractSyncEventPatterns, EventAggregateTypes, hasActiveProjectionRoute } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -79,11 +79,11 @@ export class AppealResolvedHandler implements ITriggerHandler {
 
     // Phát sự kiện giải tỏa chế tài và hoàn tiền phạt (nếu có)
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'contract.appeal_remedied.v1',
+      eventType: ContractEventPatterns.APPEAL_REMEDIED,
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,

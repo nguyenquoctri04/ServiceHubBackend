@@ -86,6 +86,95 @@ export class AiDisputeEventPatterns {
   public static readonly REQUESTED = 'ai.dispute.requested.v1';
 }
 
+export class ServiceEventSources {
+  public static readonly CONTRACT = 'urn:servicehub:contract-service';
+  public static readonly BILLING = 'urn:servicehub:billing-service';
+  public static readonly CATALOG = 'urn:servicehub:catalog-service';
+  public static readonly IDENTITY = 'urn:servicehub:identity-service';
+  public static readonly SIGNATURE = 'urn:servicehub:signature-service';
+  public static readonly NOTIFICATION = 'urn:servicehub:notification-service';
+  public static readonly AUDIT = 'urn:servicehub:audit-service';
+  public static readonly API_GATEWAY = 'urn:servicehub:api-gateway';
+  public static readonly BROKER = 'urn:servicehub:broker';
+  public static readonly UNKNOWN = 'urn:servicehub:unknown-service';
+}
+
+export const LEGACY_IDENTITY_SERVICE_NAME = 'identity-service';
+
+export function isIdentityEventSource(source?: string | null): boolean {
+  return source === ServiceEventSources.IDENTITY || source === LEGACY_IDENTITY_SERVICE_NAME;
+}
+
+export class EventAggregateTypes {
+  public static readonly CONTRACT = 'Contract';
+  public static readonly INVOICE = 'Invoice';
+  public static readonly METER_READING = 'MeterReading';
+  public static readonly PROVIDER = 'Provider';
+  public static readonly IDENTITY = 'Identity';
+  public static readonly PROVIDER_LEGAL_DOCUMENT = 'ProviderLegalDocument';
+  public static readonly ROOM = 'Room';
+  public static readonly RESTRICTION = 'Restriction';
+  public static readonly VIOLATION_CASE = 'ViolationCase';
+  public static readonly NOTIFICATION = 'Notification';
+  public static readonly CONTRACT_FILE = 'ContractFile';
+  public static readonly CONTRACT_SIGNATURE = 'ContractSignature';
+  public static readonly GNUPG_KEY = 'GnupgKey';
+  public static readonly PAYOUT_BATCH = 'PayoutBatch';
+  public static readonly USAGE_PERIOD = 'UsagePeriod';
+}
+
+export class LegacyEventPatterns {
+  public static readonly CONTRACT_SERVICE_COMPLETED = 'contract.service_completed.v1';
+  public static readonly CATALOG_BOOKING_CANCELLED = 'catalog.booking.cancelled.v1';
+  public static readonly CONTRACT_LIFECYCLE_ACK = 'contract.lifecycle.ack.v1';
+}
+
+export class InboxConsumerNames {
+  public static readonly AUDIT_EVENT_PREFIX = 'audit-event-consumer';
+  public static auditEventConsumer(eventType: string): string {
+    return `${InboxConsumerNames.AUDIT_EVENT_PREFIX}:${eventType}`;
+  }
+
+  public static readonly BILLING_ISSUE_DEPOSIT_CMD = 'billing-issue-deposit-cmd';
+  public static readonly BILLING_ISSUE_PREPAYMENT_CMD = 'billing-issue-prepayment-cmd';
+  public static readonly BILLING_VOID_PREPAYMENT_CMD = 'billing-void-prepayment-cmd';
+  public static readonly BILLING_RESERVE_VIOLATION_REFUND_CMD = 'billing-reserve-violation-refund-cmd';
+  public static readonly BILLING_CONTRACT_EXPIRED_SETTLEMENT = 'billing-contract-expired-settlement-consumer';
+  public static readonly BILLING_PENALTY_IMPOSED = 'billing-penalty-imposed-consumer';
+  public static readonly BILLING_B2C_COMPENSATION = 'billing-b2c-compensation-consumer';
+  public static readonly BILLING_RELEASE_SETTLEMENT = 'billing-release-settlement-consumer';
+  public static readonly BILLING_CONTRACT_SETTLEMENT_ACK = 'billing-contract-settlement-ack-consumer';
+  public static readonly BILLING_CONTRACT_CANCELLED = 'billing-contract-cancelled-consumer';
+  public static readonly BILLING_CONTRACT_ACTIVATION_FAILED = 'billing-contract-activation-failed-consumer';
+  public static readonly BILLING_VIOLATION_FINE = 'billing-violation-fine-consumer';
+  public static readonly BILLING_VIOLATION_REFUND_APPROVED = 'billing-violation-refund-approved-consumer';
+
+  public static readonly CATALOG_CONTRACT = 'catalog-contract-consumer';
+
+  public static readonly CONTRACT_FINALIZE_RENEWAL_CMD = 'contract-finalize-renewal-cmd';
+  public static readonly CONTRACT_INVOICE_PAID = 'contract-invoice-paid-consumer';
+  public static readonly CONTRACT_AI_DISPUTE_REQUESTED = 'contract-ai-dispute-consumer';
+
+  public static readonly TRIGGER_INVOICE_PAID = 'trigger-invoice-paid-consumer';
+  public static readonly TRIGGER_CONTRACT_SIGNED = 'trigger-contract-signed-consumer';
+  public static readonly TRIGGER_CONTRACT_ACTIVATED = 'trigger-contract-activated-consumer';
+  public static readonly TRIGGER_INVOICE_ISSUED = 'trigger-invoice-issued-consumer';
+  public static readonly TRIGGER_DISPUTE_OPENED = 'trigger-dispute-opened-consumer';
+  public static readonly TRIGGER_VIOLATION_CASE_RESOLVED = 'trigger-violation-case-resolved-consumer';
+  public static readonly TRIGGER_DISPUTE_RESOLVED = 'trigger-dispute-resolved-consumer';
+  public static readonly TRIGGER_INVOICE_OVERDUE = 'trigger-invoice-overdue-consumer';
+  public static readonly TRIGGER_METERING_SPIKE = 'trigger-metering-spike-consumer';
+  public static readonly TRIGGER_SERVICE_COMPLETED = 'trigger-service-completed-consumer';
+  public static readonly TRIGGER_COMPLIANCE_EXPIRING = 'trigger-compliance-expiring-consumer';
+  public static readonly TRIGGER_COMPLIANCE_EXPIRED = 'trigger-compliance-expired-consumer';
+  public static readonly TRIGGER_BOOKING_CANCELLED = 'trigger-booking-cancelled-consumer';
+
+  public static readonly IDENTITY_PROVIDER_LOCK_APPROVED = 'identity-provider-lock-approved-consumer';
+  public static readonly IDENTITY_PROVIDER_LOCK = 'identity-provider-lock-consumer';
+  public static readonly IDENTITY_PII_PURGE = 'identity-pii-purge-consumer';
+  public static readonly IDENTITY_EXECUTE_PII_ERASURE_CMD = 'identity-execute-pii-erasure-cmd';
+}
+
 /**
  * Set true only after legacy Outbox rows and broker messages have been drained
  * or quarantined. Kept as a compatibility alias for the former combined switch.

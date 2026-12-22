@@ -1,7 +1,7 @@
 import { Controller, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ClientProxy, EventPattern, MessagePattern, Payload } from '@nestjs/microservices';
 import { Prisma, ProviderStatus } from '@prisma/client-identity';
-import { CommandPatterns, ComplianceEventPatterns, EventEnvelope, InboxService, OutboxService, SecureRpcService, TriggerRpcPatterns } from '@app/common';
+import { CommandPatterns, ComplianceEventPatterns, EventAggregateTypes, EventEnvelope, InboxConsumerNames, InboxService, normalizeEventEnvelope, OutboxService, SecureRpcService, ServiceEventSources, TriggerRpcPatterns } from '@app/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { IdentityProjectionProducerService } from '../projections/identity-projection-producer.service';
 
@@ -28,7 +28,7 @@ export class IdentityComplianceService {
     @Optional() private readonly syncProducer?: IdentityProjectionProducerService,
   ) { }
 
-  async handleProviderLockApproved(envelope: EventEnvelope<{
+  async handleProviderLockApproved(rawEnvelope: EventEnvelope<{
     decisionId: string;
     approvedBy: string;
     approvedAt?: string;
@@ -38,12 +38,22 @@ export class IdentityComplianceService {
     restrictionId?: string;
     reason?: string;
   }>) {
-    const consumerName = 'identity-provider-lock-approved-consumer';
+    const envelope = normalizeEventEnvelope<{
+      decisionId: string;
+      approvedBy: string;
+      approvedAt?: string;
+      contractId: string;
+      providerId: string;
+      violationCaseId?: string;
+      restrictionId?: string;
+      reason?: string;
+    }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.IDENTITY_PROVIDER_LOCK_APPROVED;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: ComplianceEventPatterns.PROVIDER_LOCK_APPROVED,
-      producer: envelope.source,
+      eventType: envelope.eventType || ComplianceEventPatterns.PROVIDER_LOCK_APPROVED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) return { deduplicated: true };
@@ -77,7 +87,7 @@ export class IdentityComplianceService {
         // Always enqueue by decision id. This repairs a pre-existing suspended state
         // if the provider update succeeded before an older publisher emitted its event.
         await outboxService.publishLocal(tx, {
-          aggregateType: 'Provider',
+          aggregateType: EventAggregateTypes.PROVIDER,
           aggregateId: updated.id,
           aggregateRevision: updated.revision,
           orderingKey: updated.id,
@@ -113,7 +123,7 @@ export class IdentityComplianceService {
    * Tuân thủ Human Gate invariant: chỉ chuyển ProviderStatus.SUSPENDED khi Admin đã duyệt (adminApproved / enforced).
    */
   async handleProviderLocked(
-    envelope: EventEnvelope<{
+    rawEnvelope: EventEnvelope<{
       providerId: string;
       contractId?: string;
       reason?: string;
@@ -123,12 +133,21 @@ export class IdentityComplianceService {
       approvedBy?: string;
     }>,
   ) {
-    const consumerName = 'identity-provider-lock-consumer';
+    const envelope = normalizeEventEnvelope<{
+      providerId: string;
+      contractId?: string;
+      reason?: string;
+      adminApproved?: boolean;
+      enforced?: boolean;
+      humanGateApproved?: boolean;
+      approvedBy?: string;
+    }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.IDENTITY_PROVIDER_LOCK;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
       eventType: envelope.eventType || ComplianceEventPatterns.PROVIDER_LOCKED,
-      producer: envelope.source || 'contract-service',
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) {
@@ -204,7 +223,7 @@ export class IdentityComplianceService {
    * trước khi làm mờ ảnh và số giấy tờ trên IdentityDocument & IdentityVerification.
    */
   async handlePiiPurged(
-    envelope: EventEnvelope<{
+    rawEnvelope: EventEnvelope<{
       contractId: string;
       contractNumber?: string;
       customerId?: string;
@@ -213,12 +232,20 @@ export class IdentityComplianceService {
       executionId?: string;
     }>,
   ) {
-    const consumerName = 'identity-pii-purge-consumer';
+    const envelope = normalizeEventEnvelope<{
+      contractId: string;
+      contractNumber?: string;
+      customerId?: string;
+      purgedAt?: string;
+      legalBasis?: string;
+      executionId?: string;
+    }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.IDENTITY_PII_PURGE;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
       eventType: envelope.eventType || ComplianceEventPatterns.PII_PURGED,
-      producer: envelope.source || 'contract-service',
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) {
@@ -372,7 +399,7 @@ export class IdentityComplianceService {
     }
 
     const commandId = raw?.commandId || raw?.id;
-    const source = raw?.source || 'servicehub.contract';
+    const source = raw?.source || ServiceEventSources.CONTRACT;
     const payload = raw?.payload || raw?.data || raw || {};
     const contractId = payload.contractId;
     const identityId = payload.identityId || payload.customerId;
@@ -383,7 +410,7 @@ export class IdentityComplianceService {
     }
 
     const claimed = await this.inboxService.claim(this.prisma, {
-      consumerName: 'identity-execute-pii-erasure-cmd',
+      consumerName: InboxConsumerNames.IDENTITY_EXECUTE_PII_ERASURE_CMD,
       eventId: commandId,
       eventType: CommandPatterns.EXECUTE_PII_ERASURE,
       producer: source,
@@ -492,11 +519,6 @@ export class IdentityComplianceService {
 @Controller()
 export class IdentityComplianceController {
   constructor(private readonly service: IdentityComplianceService) { }
-
-  @EventPattern(ComplianceEventPatterns.PROVIDER_LOCKED)
-  onProviderLocked(@Payload() envelope: EventEnvelope<any>) {
-    return this.service.handleProviderLocked(envelope);
-  }
 
   @EventPattern(ComplianceEventPatterns.PROVIDER_LOCK_APPROVED)
   onProviderLockApproved(@Payload() envelope: EventEnvelope<any>) {

@@ -3,6 +3,7 @@ import { EventPattern, MessagePattern, Payload } from '@nestjs/microservices';
 import {
   AiDisputeEventPatterns,
   AiDisputePatterns,
+  CommandPatterns,
   EventEnvelope,
 } from '@app/common';
 import { AiDisputeService } from './ai-dispute.service';
@@ -79,5 +80,17 @@ export class AiDisputeController {
     @Payload() envelope: EventEnvelope<AiDisputeRequestedPayload>,
   ) {
     await this.aiDisputeWorker.handleRequestedEvent(envelope);
+  }
+
+  @MessagePattern(CommandPatterns.GENERATE_DISPUTE_AI_DOSSIER)
+  async onGenerateDisputeAiDossierCommand(@Payload() raw: any) {
+    if (raw?.expiresAt) {
+      const exp = new Date(raw.expiresAt).getTime();
+      if (Number.isFinite(exp) && exp <= Date.now()) {
+        return { skipped: true, reason: 'COMMAND_EXPIRED' };
+      }
+    }
+    await this.aiDisputeWorker.handleRequestedEvent(raw);
+    return { accepted: true };
   }
 }

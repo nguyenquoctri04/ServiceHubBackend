@@ -5,10 +5,14 @@ import { PrismaService } from '../prisma/prisma.service';
 import { LocationService } from '../location/location.service';
 import {
   CatalogSyncEventPatterns,
+  ContractEventPatterns,
   EventEnvelope,
   hasActiveProjectionRoute,
+  InboxConsumerNames,
   InboxService,
+  normalizeEventEnvelope,
   OutboxService,
+  ServiceEventSources,
 } from '@app/common';
 
 @Injectable()
@@ -1226,13 +1230,14 @@ export class PropertiesService {
   /**
    * Consumer xử lý sự kiện contract.activated.v1 từ Contract Service
    */
-  async handleContractActivatedEvent(envelope: EventEnvelope<any>) {
-    const consumerName = 'catalog-contract-consumer';
+  async handleContractActivatedEvent(rawEnvelope: EventEnvelope<any>) {
+    const envelope = normalizeEventEnvelope<any>(rawEnvelope);
+    const consumerName = InboxConsumerNames.CATALOG_CONTRACT;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || ContractEventPatterns.ACTIVATED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) {
@@ -1290,13 +1295,14 @@ export class PropertiesService {
   /**
    * Consumer xử lý sự kiện contract.cancelled.v1 hoặc contract.terminated.v1
    */
-  async handleContractCancelledOrTerminatedEvent(envelope: EventEnvelope<any>) {
-    const consumerName = 'catalog-contract-consumer';
+  async handleContractCancelledOrTerminatedEvent(rawEnvelope: EventEnvelope<any>) {
+    const envelope = normalizeEventEnvelope<any>(rawEnvelope);
+    const consumerName = InboxConsumerNames.CATALOG_CONTRACT;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || ContractEventPatterns.CANCELLED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) {

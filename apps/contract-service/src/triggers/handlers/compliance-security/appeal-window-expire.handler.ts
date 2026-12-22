@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { ContractEventPatterns, EventAggregateTypes } from '@app/common';
 import { AppealStatus } from '@prisma/client-contract';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
@@ -43,11 +44,11 @@ export class AppealWindowExpireHandler implements ITriggerHandler {
 
     // Không có khiếu nại sau 7 ngày: Chốt hiệu lực thi hành quyết định xử phạt vi phạm
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'contract.penalty_enforced.v1',
+      eventType: ContractEventPatterns.PENALTY_ENFORCED,
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,

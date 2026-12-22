@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { BillingEventPatterns, EventAggregateTypes } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -18,11 +19,11 @@ export class PaymentRemindHandler implements ITriggerHandler {
     const daysBeforeDue = Number(inputSnapshot?.daysBeforeDue || 3);
 
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'billing.payment_remind.v1',
+      eventType: BillingEventPatterns.PAYMENT_REMIND,
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,

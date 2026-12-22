@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { BillingEventPatterns, ContractEventPatterns, EventAggregateTypes } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -21,11 +22,11 @@ export class WarrantyExpiryHandler implements ITriggerHandler {
 
     // Phát sự kiện hết hạn bảo hành
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'contract.warranty_expired.v1',
+      eventType: ContractEventPatterns.WARRANTY_EXPIRED,
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,
@@ -42,11 +43,11 @@ export class WarrantyExpiryHandler implements ITriggerHandler {
     // Nếu có tiền bảo lãnh bảo hành được tạm giữ (retained warranty deposit) -> phát yêu cầu giải tỏa hoàn trả cho Provider
     if (retainedDepositAmount > 0) {
       await outboxService.publishLocal(tx, {
-        aggregateType: 'Contract',
+        aggregateType: EventAggregateTypes.CONTRACT,
         aggregateId: contract.id,
         aggregateRevision: contract.revision,
         orderingKey: contract.id,
-        eventType: 'billing.warranty_deposit_released.v1',
+        eventType: BillingEventPatterns.WARRANTY_DEPOSIT_RELEASED,
         payload: {
           contractId: contract.id,
           providerId: contract.providerId,

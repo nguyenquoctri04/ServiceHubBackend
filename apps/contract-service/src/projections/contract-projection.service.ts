@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import {
+  BillingEventPatterns,
   canonicalProjectionHash,
   CatalogSyncEventPatterns,
   compareShadowBuckets,
@@ -567,11 +568,11 @@ export class ContractProjectionService {
         }
 
         const defaultStatus =
-          meta.messageType === 'billing.invoice_paid.v1'
+          meta.messageType === BillingEventPatterns.INVOICE_PAID
             ? 'PAID'
-            : meta.messageType === 'billing.invoice_marked_overdue.v1'
+            : meta.messageType === BillingEventPatterns.INVOICE_MARKED_OVERDUE
               ? 'OVERDUE'
-              : meta.messageType === 'billing.invoice_cancelled.v1'
+              : meta.messageType === BillingEventPatterns.INVOICE_CANCELLED
                 ? 'CANCELLED'
                 : 'UNPAID';
 

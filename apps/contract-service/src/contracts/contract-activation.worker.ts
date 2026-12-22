@@ -3,7 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { ClientProxy } from '@nestjs/microservices';
 import { ContractStatus } from '@prisma/client-contract';
 import { PrismaService } from '../prisma/prisma.service';
-import { ContractEventPatterns, OutboxService, SecureRpcService } from '@app/common';
+import { ContractEventPatterns, EventAggregateTypes, OutboxService, SecureRpcService } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { ContractRealtimeService } from './contract-realtime.service';
 import { ContractProjectionProducerService } from '../projections/contract-projection-producer.service';
@@ -120,7 +120,7 @@ export class ContractActivationWorker {
           if (updated.count > 0) {
             await this.outboxService.publishLocal(tx, {
               eventType: ContractEventPatterns.ACTIVATED,
-              aggregateType: 'Contract',
+              aggregateType: EventAggregateTypes.CONTRACT,
               aggregateId: contract.id,
               aggregateRevision: contract.revision + 1,
               orderingKey: contract.id,
@@ -185,7 +185,14 @@ export class ContractActivationWorker {
           },
           startDate: { lt: todayStart },
         },
-        select: { id: true },
+        select: {
+          id: true,
+          contractNumber: true,
+          providerId: true,
+          customerId: true,
+          roomId: true,
+          revision: true,
+        },
       });
       if (pendingToCancel.length === 0) {
         return;
@@ -211,7 +218,7 @@ export class ContractActivationWorker {
           },
         });
 
-        if (result.count > 0 && this.syncProducer && tx.contract?.findMany) {
+        if (result.count > 0 && tx.contract?.findMany) {
           const updatedContracts = await tx.contract.findMany({
             where: {
               id: { in: pendingToCancel.map((c) => c.id) },
@@ -220,7 +227,25 @@ export class ContractActivationWorker {
             include: { services: { select: { servicePriceId: true, quantity: true } } },
           });
           for (const item of updatedContracts) {
-            await this.syncProducer.enqueueContractSynced(tx, item, item.services);
+            await this.outboxService.publishLocal(tx, {
+              eventType: ContractEventPatterns.CANCELLED,
+              aggregateType: EventAggregateTypes.CONTRACT,
+              aggregateId: item.id,
+              aggregateRevision: item.revision,
+              orderingKey: item.id,
+              payload: {
+                contractId: item.id,
+                contractNumber: item.contractNumber,
+                providerId: item.providerId,
+                customerId: item.customerId,
+                roomId: item.roomId,
+                reason: `Hợp đồng tự động hủy do quá ngày bắt đầu (${today}) mà chưa hoàn tất.`,
+                cancelledAt: now.toISOString(),
+              },
+            });
+            if (this.syncProducer) {
+              await this.syncProducer.enqueueContractSynced(tx, item, item.services);
+            }
           }
         }
         return result.count;

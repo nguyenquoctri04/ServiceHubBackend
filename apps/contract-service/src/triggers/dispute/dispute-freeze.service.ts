@@ -1,5 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { ContractEventPatterns, EventAggregateTypes } from '@app/common';
 import { OutboxService } from '@app/common/reliability/outbox.service';
 import { ContractFreezeReasonStatus, ContractFreezeReasonType, TriggerExecutionStatus } from '@prisma/client-contract';
 import { ContractProjectionProducerService } from '../../projections/contract-projection-producer.service';
@@ -90,11 +91,11 @@ export class DisputeFreezeService {
 
       // 3. Emit transactional outbox event
       await this.outboxService.publishLocal(tx, {
-        aggregateType: 'Contract',
+        aggregateType: EventAggregateTypes.CONTRACT,
         aggregateId: contract.id,
         aggregateRevision: contract.revision,
         orderingKey: contract.id,
-        eventType: 'contract.triggers_frozen.v1',
+        eventType: ContractEventPatterns.TRIGGERS_FROZEN,
         payload: {
           contractId: contract.id,
           reason,
@@ -182,11 +183,11 @@ export class DisputeFreezeService {
 
       // 3. Emit transactional outbox event
       if (canResume) await this.outboxService.publishLocal(tx, {
-        aggregateType: 'Contract',
+        aggregateType: EventAggregateTypes.CONTRACT,
         aggregateId: contract.id,
         aggregateRevision: contract.revision,
         orderingKey: contract.id,
-        eventType: 'contract.triggers_resumed.v1',
+        eventType: ContractEventPatterns.TRIGGERS_RESUMED,
         payload: {
           contractId: contract.id,
           resumedBy,

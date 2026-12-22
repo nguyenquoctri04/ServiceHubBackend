@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { EventAggregateTypes, MeteringEventPatterns } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -23,11 +24,11 @@ export class MeterSpikeAlertHandler implements ITriggerHandler {
       const spikeRatio = Math.round((currentUsage / averageUsage) * 100);
 
       await outboxService.publishLocal(tx, {
-        aggregateType: 'Contract',
+        aggregateType: EventAggregateTypes.CONTRACT,
         aggregateId: contract.id,
         aggregateRevision: contract.revision,
         orderingKey: contract.id,
-        eventType: 'metering.spike_alert.v1',
+        eventType: MeteringEventPatterns.SPIKE_ALERT,
         payload: {
           contractId: contract.id,
           contractNumber: contract.contractNumber,

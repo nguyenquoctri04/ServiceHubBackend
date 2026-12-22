@@ -6,8 +6,11 @@ import {
   ComplianceEventPatterns,
   ContractEventPatterns,
   EventEnvelope,
+  InboxConsumerNames,
   InboxService,
+  normalizeEventEnvelope,
   SecurityEventPatterns,
+  ServiceEventSources,
   TriggerEventPatterns,
 } from '@app/common';
 import { PrismaService } from '../prisma/prisma.service';
@@ -84,17 +87,18 @@ export class AuditEventsService {
     return AuditAction.OTHER;
   }
 
-  async handleAuditEvent(envelope: EventEnvelope<Record<string, any>>) {
-    if (!envelope?.id || !envelope?.eventType) {
+  async handleAuditEvent(rawEnvelope: EventEnvelope<Record<string, any>>) {
+    const envelope = normalizeEventEnvelope<Record<string, any>>(rawEnvelope);
+    if (!envelope.id || !envelope.eventType) {
       return { skipped: true, reason: 'INVALID_ENVELOPE' };
     }
 
-    const consumerName = `audit-event-consumer:${envelope.eventType}`;
+    const consumerName = InboxConsumerNames.auditEventConsumer(envelope.eventType);
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
       eventType: envelope.eventType,
-      producer: envelope.source || 'unknown-service',
+      producer: envelope.source || ServiceEventSources.UNKNOWN,
       orderingKey: envelope.orderingKey,
     });
 
@@ -125,7 +129,7 @@ export class AuditEventsService {
         newData: {
           eventId: envelope.id,
           eventType: envelope.eventType,
-          occurredAt: (envelope as any).occurredAt || (envelope as any).timestamp,
+          occurredAt: envelope.occurredAt,
           payload: sanitized,
         },
         description:

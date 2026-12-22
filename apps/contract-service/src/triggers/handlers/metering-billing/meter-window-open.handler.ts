@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { EventAggregateTypes, MeteringEventPatterns } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -15,11 +16,11 @@ export class MeterWindowOpenHandler implements ITriggerHandler {
     const periodMonth = inputSnapshot?.periodMonth || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'metering.window_opened.v1',
+      eventType: MeteringEventPatterns.WINDOW_OPENED,
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,

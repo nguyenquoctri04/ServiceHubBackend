@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { ContractSyncEventPatterns, hasActiveProjectionRoute } from '@app/common';
+import { ContractEventPatterns, ContractSyncEventPatterns, EventAggregateTypes, hasActiveProjectionRoute } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -91,11 +91,11 @@ export class RestrictionAutoLiftHandler implements ITriggerHandler {
 
     // Phát sự kiện thông báo gỡ bỏ lệnh hạn chế tài khoản
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'contract.restriction_lifted.v1',
+      eventType: ContractEventPatterns.RESTRICTION_LIFTED,
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,

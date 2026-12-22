@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { EventAggregateTypes, ServicesEventPatterns } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -18,11 +19,11 @@ export class AppointmentRemindHandler implements ITriggerHandler {
     const technicianName = inputSnapshot?.technicianName || 'Kỹ thuật viên';
 
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'services.appointment_remind.v1',
+      eventType: ServicesEventPatterns.APPOINTMENT_REMIND,
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,

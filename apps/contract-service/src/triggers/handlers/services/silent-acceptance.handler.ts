@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { BillingEventPatterns, ContractEventPatterns, EventAggregateTypes } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -21,11 +22,11 @@ export class SilentAcceptanceHandler implements ITriggerHandler {
 
     // Phát sự kiện nghiệm thu im lặng tự động được xác lập
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'contract.service_auto_accepted.v1',
+      eventType: ContractEventPatterns.SERVICE_AUTO_ACCEPTED,
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,
@@ -42,11 +43,11 @@ export class SilentAcceptanceHandler implements ITriggerHandler {
 
     // Phát sự kiện yêu cầu Billing giải phóng tiền tạm giữ (Escrow) sang cho Provider
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'billing.escrow_release_requested.v1',
+      eventType: BillingEventPatterns.ESCROW_RELEASE_REQUESTED,
       payload: {
         contractId: contract.id,
         providerId: contract.providerId,

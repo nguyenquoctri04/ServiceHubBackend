@@ -317,4 +317,56 @@ describe('CursorTriggerSchedulerWorker', () => {
       expect(mockDisputeFreeze.unfreezeContractTriggers).not.toHaveBeenCalled();
     });
   });
+
+  describe('real ClauseTriggerEvaluatorService triggerCode context', () => {
+    it('evaluates seeded conditionAst { "==": [{ "var": "triggerCode" }, code] } as true', async () => {
+      jest.spyOn(BusinessHoursFilter, 'isWithinBusinessHours').mockReturnValue(true);
+      const realEvaluator = new ClauseTriggerEvaluatorService();
+      const realWorker = new CursorTriggerSchedulerWorker(
+        mockPrisma,
+        realEvaluator,
+        mockPenaltyValidator,
+        mockLedger,
+        mockOutbox,
+        mockDisputeFreeze,
+      );
+
+      mockPrisma.triggerExecution.findMany.mockResolvedValue([
+        {
+          id: 'exec-real-ast',
+          contractId: 'cont-real',
+          attemptCount: 0,
+          inputSnapshot: {},
+          contract: {
+            id: 'cont-real',
+            contractNumber: 'HD-REAL',
+            isExecutionPaused: false,
+            revision: 1,
+            status: 'ACTIVE',
+            providerId: 'prov-1',
+            customerId: 'cust-1',
+          },
+          triggerVersion: {
+            triggerDefinition: {
+              code: 'TRIG_PAYMENT_REMIND',
+              name: 'Nhắc thanh toán',
+              riskLevel: TriggerRiskLevel.LOW,
+            },
+            conditionAst: { '==': [{ var: 'triggerCode' }, 'TRIG_PAYMENT_REMIND'] },
+            actionConfig: { action: 'SEND_PAYMENT_REMINDER' },
+          },
+        },
+      ]);
+
+      const res = await realWorker.processPendingBatch(10);
+      expect(res.succeeded).toBe(1);
+      expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
+        mockPrisma,
+        expect.objectContaining({
+          eventType: 'trigger.executed_safe.v1',
+          payload: expect.objectContaining({ triggerCode: 'TRIG_PAYMENT_REMIND' }),
+        }),
+      );
+    });
+  });
 });

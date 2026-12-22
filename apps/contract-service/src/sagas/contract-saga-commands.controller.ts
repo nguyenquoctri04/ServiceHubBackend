@@ -6,9 +6,12 @@ import {
   canonicalJson,
   CommandPatterns,
   ContractEventPatterns,
+  EventAggregateTypes,
+  InboxConsumerNames,
   InboxService,
   OutboxService,
   SecureRpcService,
+  ServiceEventSources,
   TriggerRpcPatterns,
 } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
@@ -18,7 +21,7 @@ import { PiiErasureOrchestratorService } from './pii-erasure-orchestrator.servic
 import { ContractProjectionProducerService } from '../projections/contract-projection-producer.service';
 
 @Controller()
-export class ContractWave5Controller {
+export class ContractSagaCommandsController {
   constructor(
     private readonly prisma: PrismaService,
     private readonly inboxService: InboxService,
@@ -49,7 +52,7 @@ export class ContractWave5Controller {
   @MessagePattern(CommandPatterns.FINALIZE_CONTRACT_RENEWAL)
   async handleFinalizeContractRenewalCommand(@Payload() raw: any) {
     const commandId = raw?.commandId || raw?.id || '00000000-0000-4000-8000-000000000000';
-    const source = raw?.source || 'servicehub.contract';
+    const source = raw?.source || ServiceEventSources.CONTRACT;
     const payload = raw?.payload || raw?.data || raw || {};
     const expiresAt = raw?.expiresAt ? new Date(raw.expiresAt) : null;
     if (expiresAt && expiresAt.getTime() <= Date.now()) {
@@ -79,13 +82,13 @@ export class ContractWave5Controller {
 
     const res = await this.inboxService.executeAtomic({
       prisma: this.prisma,
-      consumerName: 'contract-finalize-renewal-cmd',
+      consumerName: InboxConsumerNames.CONTRACT_FINALIZE_RENEWAL_CMD,
       source,
       messageId: commandId,
       messageKind: 'COMMAND',
       messageType: CommandPatterns.FINALIZE_CONTRACT_RENEWAL,
       payloadHash: createHash('sha256').update(canonicalJson(payload)).digest('hex'),
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: payload.contractId || commandId,
       handler: async (tx) => {
         const now = new Date();
@@ -112,7 +115,7 @@ export class ContractWave5Controller {
               if (latest && this.outboxService && tx.outboxMessage) {
                 await this.outboxService.publishLocal(tx, {
                   eventType: ContractEventPatterns.CANCELLED,
-                  aggregateType: 'Contract',
+                  aggregateType: EventAggregateTypes.CONTRACT,
                   aggregateId: latest.id,
                   aggregateRevision: latest.revision,
                   orderingKey: latest.id,
@@ -150,7 +153,7 @@ export class ContractWave5Controller {
               if (latest && this.outboxService && tx.outboxMessage) {
                 await this.outboxService.publishLocal(tx, {
                   eventType: ContractEventPatterns.ACTIVATED,
-                  aggregateType: 'Contract',
+                  aggregateType: EventAggregateTypes.CONTRACT,
                   aggregateId: latest.id,
                   aggregateRevision: latest.revision,
                   orderingKey: latest.id,

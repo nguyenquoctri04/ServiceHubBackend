@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { randomInt } from 'crypto';
-import { BillingEventPatterns, EventEnvelope, InboxService, OutboxService, SecureRpcService } from '@app/common';
+import { BillingEventPatterns, ContractEventPatterns, EventEnvelope, InboxConsumerNames, InboxService, LegacyEventPatterns, normalizeEventEnvelope, OutboxService, SecureRpcService, ServiceEventSources } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { PrismaService } from '../prisma/prisma.service';
 import { BillingProjectionProducerService } from '../projections/billing-projection-producer.service';
@@ -27,13 +27,14 @@ export class BillingDomainEventsConsumer {
   ) {}
 
   /** Create one idempotent final-settlement invoice from the contract-owned API snapshot. */
-  async handleContractExpiredForSettlement(envelope: EventEnvelope<{ contractId: string }>): Promise<void> {
-    const consumerName = 'billing-contract-expired-settlement-consumer';
+  async handleContractExpiredForSettlement(rawEnvelope: EventEnvelope<{ contractId: string }>): Promise<void> {
+    const envelope = normalizeEventEnvelope<{ contractId: string }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.BILLING_CONTRACT_EXPIRED_SETTLEMENT;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source || 'servicehub.contract',
+      eventType: envelope.eventType || ContractEventPatterns.EXPIRED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) return;
@@ -257,7 +258,7 @@ export class BillingDomainEventsConsumer {
    * Tuân thủ trần phạt 8% và idempotent theo executionId / invoiceNumber.
    */
   async handlePenaltyImposed(
-    envelope: EventEnvelope<{
+    rawEnvelope: EventEnvelope<{
       contractId: string;
       contractNumber?: string;
       providerId: string;
@@ -268,12 +269,22 @@ export class BillingDomainEventsConsumer {
       executionId?: string;
     }>,
   ): Promise<void> {
-    const consumerName = 'billing-penalty-imposed-consumer';
+    const envelope = normalizeEventEnvelope<{
+      contractId: string;
+      contractNumber?: string;
+      providerId: string;
+      customerId?: string;
+      penaltyAmount: number;
+      breachedObligationValue?: number;
+      reason?: string;
+      executionId?: string;
+    }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.BILLING_PENALTY_IMPOSED;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source || 'servicehub.contract',
+      eventType: envelope.eventType || BillingEventPatterns.PENALTY_IMPOSED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) return;
@@ -360,13 +371,14 @@ export class BillingDomainEventsConsumer {
   /**
    * Đ25 Luật BVQLNTD 2023: Không tự ý tạo khoản trừ/hóa đơn phạt với B2C; chỉ ghi nhận đề xuất chờ con người duyệt.
    */
-  async handleB2cCompensationProposed(envelope: EventEnvelope<any>): Promise<void> {
-    const consumerName = 'billing-b2c-compensation-consumer';
+  async handleB2cCompensationProposed(rawEnvelope: EventEnvelope<any>): Promise<void> {
+    const envelope = normalizeEventEnvelope<any>(rawEnvelope);
+    const consumerName = InboxConsumerNames.BILLING_B2C_COMPENSATION;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source || 'servicehub.contract',
+      eventType: envelope.eventType || BillingEventPatterns.B2C_COMPENSATION_PROPOSED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) return;
@@ -383,7 +395,7 @@ export class BillingDomainEventsConsumer {
    * để tránh sai lệch tổng thu/số dư hoàn/chi trả của Provider.
    */
   async handleEscrowOrWarrantyRelease(
-    envelope: EventEnvelope<{
+    rawEnvelope: EventEnvelope<{
       contractId: string;
       providerId: string;
       customerId?: string;
@@ -394,12 +406,22 @@ export class BillingDomainEventsConsumer {
       reason?: string;
     }>,
   ): Promise<void> {
-    const consumerName = 'billing-release-settlement-consumer';
+    const envelope = normalizeEventEnvelope<{
+      contractId: string;
+      providerId: string;
+      customerId?: string;
+      retainedDepositAmount?: number;
+      amountToRelease?: number;
+      amount?: number;
+      executionId?: string;
+      reason?: string;
+    }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.BILLING_RELEASE_SETTLEMENT;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source || 'servicehub.contract',
+      eventType: envelope.eventType || BillingEventPatterns.ESCROW_RELEASE_REQUESTED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) return;
@@ -423,13 +445,14 @@ export class BillingDomainEventsConsumer {
   /**
    * Ghi nhận các sự kiện đối soát dịch vụ / phát sinh không có giao dịch tiền tệ trực tiếp để không mất ACK.
    */
-  async handleLifecycleAck(envelope: EventEnvelope<any>): Promise<void> {
-    const consumerName = 'billing-contract-settlement-ack-consumer';
+  async handleLifecycleAck(rawEnvelope: EventEnvelope<any>): Promise<void> {
+    const envelope = normalizeEventEnvelope<any>(rawEnvelope);
+    const consumerName = InboxConsumerNames.BILLING_CONTRACT_SETTLEMENT_ACK;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source || 'servicehub.contract',
+      eventType: envelope.eventType || LegacyEventPatterns.CONTRACT_LIFECYCLE_ACK,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) return;

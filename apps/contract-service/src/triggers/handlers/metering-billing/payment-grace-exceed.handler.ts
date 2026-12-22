@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { BillingEventPatterns, EventAggregateTypes } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -19,11 +20,11 @@ export class PaymentGraceExceedHandler implements ITriggerHandler {
     const cureDeadline = new Date(now.getTime() + curePeriodDays * 24 * 3600 * 1000);
 
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'billing.cure_period_activated.v1',
+      eventType: BillingEventPatterns.CURE_PERIOD_ACTIVATED,
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,

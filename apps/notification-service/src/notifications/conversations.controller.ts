@@ -1,7 +1,8 @@
 import { Controller } from "@nestjs/common";
 import { EventPattern, MessagePattern, Payload } from "@nestjs/microservices";
-import { InboxService, NotificationPatterns, ViolationEventPatterns } from "@app/common";
+import { InboxService, NotificationPatterns, normalizeEventEnvelope, ServiceEventSources, ViolationEventPatterns } from "@app/common";
 import { ConversationsService } from "./conversations.service";
+import { NOTIFICATION_CONSUMERS } from "./notification-consumer.constants";
 import { PrismaService } from "../prisma/prisma.service";
 
 function unpackPayload<T>(raw: any): T {
@@ -126,24 +127,29 @@ export class ConversationsController {
     @EventPattern(ViolationEventPatterns.CASE_RESOLVED)
     async handleViolationResolved(
         @Payload()
-        envelope: {
+        rawEnvelope: {
             id?: string;
             eventType?: string;
+            type?: string;
             source?: string;
             orderingKey?: string;
+            orderingkey?: string;
             payload?: { violationCaseId?: string };
+            data?: { violationCaseId?: string };
             aggregateId?: string;
+            aggregateid?: string;
         },
     ) {
+        const envelope = normalizeEventEnvelope<{ violationCaseId?: string }>(rawEnvelope);
         const violationCaseId =
-            envelope?.payload?.violationCaseId ?? envelope?.aggregateId;
-        if (!envelope?.id || !violationCaseId) return { skipped: true, reason: "INVALID_EVENT" };
-        const consumerName = "notification-violation-case-resolved-consumer";
+            envelope.payload?.violationCaseId ?? envelope.aggregateId;
+        if (!envelope.id || !violationCaseId) return { skipped: true, reason: "INVALID_EVENT" };
+        const consumerName = NOTIFICATION_CONSUMERS.VIOLATION_CASE_RESOLVED;
         const claimed = await this.inboxService.claim(this.prisma, {
             consumerName,
             eventId: envelope.id,
             eventType: envelope.eventType || ViolationEventPatterns.CASE_RESOLVED,
-            producer: envelope.source,
+            producer: envelope.source || ServiceEventSources.CONTRACT,
             orderingKey: envelope.orderingKey,
         });
         if (!claimed) return { deduplicated: true };

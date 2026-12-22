@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { ContractEventPatterns, EventAggregateTypes } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -13,11 +14,11 @@ export class ExpiryNotice30DHandler implements ITriggerHandler {
     const { contract, tx, now, outboxService, executionId } = ctx;
 
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'contract.expiry_notice_30d.v1',
+      eventType: ContractEventPatterns.EXPIRY_NOTICE_30D,
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,

@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { ContractEventPatterns, EventAggregateTypes } from '@app/common';
 import { ViolationCaseStatus } from '@prisma/client-contract';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
@@ -53,11 +54,11 @@ export class PaymentCriticalHandler implements ITriggerHandler {
 
     // Phát sự kiện Outbox thông báo tạo hồ sơ vi phạm nợ cước nghiêm trọng (Human Gate)
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'contract.violation_case_created.v1',
+      eventType: ContractEventPatterns.VIOLATION_CASE_CREATED,
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,

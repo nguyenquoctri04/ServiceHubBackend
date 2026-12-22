@@ -12,6 +12,7 @@ import {
   ProviderIdentityPatterns,
   SecureRpcService,
   SecurityEventPatterns,
+  ServiceEventSources,
   ServicesEventPatterns,
   TriggerEventPatterns,
   ViolationEventPatterns,
@@ -545,7 +546,7 @@ export class NotificationEventsService {
       consumerName,
       eventId,
       eventType,
-      producer: envelope.source || 'servicehub.broker',
+      producer: envelope.source || ServiceEventSources.BROKER,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) return;

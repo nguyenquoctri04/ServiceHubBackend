@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { ContractSyncEventPatterns, hasActiveProjectionRoute } from '@app/common';
+import { ComplianceEventPatterns, ContractSyncEventPatterns, EventAggregateTypes, hasActiveProjectionRoute } from '@app/common';
 import { RestrictionScopeType } from '@prisma/client-contract';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
@@ -75,11 +75,11 @@ export class ComplianceLockHandler implements ITriggerHandler {
     const approvedBy = inputSnapshot?.approvedBy || inputSnapshot?.adminUserId;
     if (approvedBy) {
       await outboxService.publishLocal(tx, {
-        aggregateType: 'Contract',
+        aggregateType: EventAggregateTypes.CONTRACT,
         aggregateId: contract.id,
         aggregateRevision: contract.revision,
         orderingKey: contract.id,
-        eventType: 'compliance.provider_lock_approved.v1',
+        eventType: ComplianceEventPatterns.PROVIDER_LOCK_APPROVED,
         payload: {
           decisionId: violationActionId || executionId,
           approvedBy,

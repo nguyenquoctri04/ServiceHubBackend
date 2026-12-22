@@ -416,22 +416,29 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
             };
             try {
                 if (this.outboxService && (this.prisma as any)?.outboxMessage?.create) {
-                    await this.outboxService.enqueueCommand(this.prisma, {
-                        commandId: randomUUID(),
-                        commandType: CommandPatterns.DISPATCH_IN_APP_NOTIFICATION,
-                        targetService: "notification-service",
-                        idempotencyKey: deriveCommandIdempotencyKey({
-                            operationScope: "BILLING_MISSING_READING_REMINDER_V1",
+                    const enqueueInTx = async (tx: any) => {
+                        await this.outboxService!.enqueueCommand(tx, {
+                            commandId: randomUUID(),
                             commandType: CommandPatterns.DISPATCH_IN_APP_NOTIFICATION,
-                            actorId: candidate.providerId,
-                            tenantScope: DEFAULT_TENANT_SCOPE,
-                            rawKey: key,
-                        }),
-                        correlationId: randomUUID(),
-                        aggregateType: "UsagePeriod",
-                        aggregateId: usagePeriodId,
-                        payload: notifPayload,
-                    });
+                            targetService: "notification-service",
+                            idempotencyKey: deriveCommandIdempotencyKey({
+                                operationScope: "BILLING_MISSING_READING_REMINDER_V1",
+                                commandType: CommandPatterns.DISPATCH_IN_APP_NOTIFICATION,
+                                actorId: candidate.providerId,
+                                tenantScope: DEFAULT_TENANT_SCOPE,
+                                rawKey: key,
+                            }),
+                            correlationId: randomUUID(),
+                            aggregateType: "UsagePeriod",
+                            aggregateId: usagePeriodId,
+                            payload: notifPayload,
+                        });
+                    };
+                    if (typeof (this.prisma as any).$transaction === "function") {
+                        await (this.prisma as any).$transaction(enqueueInTx);
+                    } else {
+                        await enqueueInTx(this.prisma);
+                    }
                 } else {
                     await this.secureRpc.send(
                         this.notificationClient,

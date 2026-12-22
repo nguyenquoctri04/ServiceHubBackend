@@ -6,6 +6,7 @@ import { TriggerExecutionLedgerService } from '../ledger/trigger-execution-ledge
 import { DisputeFreezeService } from '../dispute/dispute-freeze.service';
 import { TriggerHandlerRegistry } from '../handlers/trigger-handler.registry';
 import { BusinessHoursFilter } from './business-hours.filter';
+import { ComplianceEventPatterns, EventAggregateTypes, TriggerEventPatterns } from '@app/common';
 import { OutboxService } from '@app/common/reliability/outbox.service';
 import {
   TriggerExecutionStatus,
@@ -228,6 +229,7 @@ export class CursorTriggerSchedulerWorker implements OnModuleInit, OnModuleDestr
       try {
         const conditionAst = item.triggerVersion.conditionAst as any;
         const evalContext = {
+          triggerCode: item.triggerVersion.triggerDefinition.code,
           contract: {
             id: item.contract.id,
             contractNumber: item.contract.contractNumber,
@@ -314,11 +316,11 @@ export class CursorTriggerSchedulerWorker implements OnModuleInit, OnModuleDestr
             });
 
             await this.outboxService.publishLocal(tx, {
-              aggregateType: 'Contract',
+              aggregateType: EventAggregateTypes.CONTRACT,
               aggregateId: item.contractId,
               aggregateRevision: item.contract.revision,
               orderingKey: item.contractId,
-              eventType: 'trigger.awaiting_approval.v1',
+              eventType: TriggerEventPatterns.AWAITING_APPROVAL,
               payload: {
                 executionId: item.id,
                 triggerCode,
@@ -367,11 +369,11 @@ export class CursorTriggerSchedulerWorker implements OnModuleInit, OnModuleDestr
               );
 
               await this.outboxService.publishLocal(tx, {
-                aggregateType: 'Contract',
+                aggregateType: EventAggregateTypes.CONTRACT,
                 aggregateId: item.contractId,
                 aggregateRevision: item.contract.revision,
                 orderingKey: item.contractId,
-                eventType: 'trigger.awaiting_approval.v1',
+                eventType: TriggerEventPatterns.AWAITING_APPROVAL,
                 payload: {
                   executionId: item.id,
                   triggerCode,
@@ -418,11 +420,11 @@ export class CursorTriggerSchedulerWorker implements OnModuleInit, OnModuleDestr
             let handlerResult: any;
             if (openViolation) {
               await this.outboxService.publishLocal(tx, {
-                aggregateType: 'Contract',
+                aggregateType: EventAggregateTypes.CONTRACT,
                 aggregateId: item.contractId,
                 aggregateRevision: item.contract.revision,
                 orderingKey: item.contractId,
-                eventType: 'compliance.pii_purge_blocked.v1',
+                eventType: ComplianceEventPatterns.PII_PURGE_BLOCKED,
                 payload: {
                   contractId: item.contractId,
                   contractNumber: item.contract.contractNumber,
@@ -466,11 +468,11 @@ export class CursorTriggerSchedulerWorker implements OnModuleInit, OnModuleDestr
             );
 
             await this.outboxService.publishLocal(tx, {
-              aggregateType: 'Contract',
+              aggregateType: EventAggregateTypes.CONTRACT,
               aggregateId: item.contractId,
               aggregateRevision: item.contract.revision,
               orderingKey: item.contractId,
-              eventType: 'trigger.executed_safe.v1',
+              eventType: TriggerEventPatterns.EXECUTED_SAFE,
               payload: {
                 executionId: item.id,
                 triggerCode,
@@ -513,11 +515,11 @@ export class CursorTriggerSchedulerWorker implements OnModuleInit, OnModuleDestr
             );
 
             await this.outboxService.publishLocal(tx, {
-              aggregateType: 'Contract',
+              aggregateType: EventAggregateTypes.CONTRACT,
               aggregateId: item.contractId,
               aggregateRevision: item.contract.revision,
               orderingKey: item.contractId,
-              eventType: 'trigger.executed_safe.v1',
+              eventType: TriggerEventPatterns.EXECUTED_SAFE,
               payload: {
                 executionId: item.id,
                 triggerCode: item.triggerVersion.triggerDefinition.code,

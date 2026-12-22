@@ -1,7 +1,7 @@
 import { Controller } from '@nestjs/common';
 import { MessagePattern, Payload } from '@nestjs/microservices';
 import { createHash } from 'node:crypto';
-import { BillingEventPatterns, CommandPatterns, canonicalJson, InboxService, OutboxService } from '@app/common';
+import { BillingEventPatterns, CommandPatterns, canonicalJson, InboxConsumerNames, InboxService, OutboxService, ServiceEventSources } from '@app/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { BillingProjectionProducerService } from '../projections/billing-projection-producer.service';
 import { CustomerInvoicesService } from '../invoices/customer.invoices.service';
@@ -31,14 +31,14 @@ export class BillingCommandsController {
       return { skipped: true, reason: 'COMMAND_EXPIRED' };
     }
     const commandId = raw?.commandId || raw?.id;
-    const source = raw?.source || 'servicehub.contract';
+    const source = raw?.source || ServiceEventSources.CONTRACT;
     const payload = raw?.payload || raw?.data || raw || {};
     const sagaId = raw?.sagaId || raw?.replyCorrelationId || payload.sagaId || null;
 
     let result: any = null;
     const inboxRes = await this.inboxService.executeAtomic({
       prisma: this.prisma,
-      consumerName: 'billing-issue-deposit-cmd',
+      consumerName: InboxConsumerNames.BILLING_ISSUE_DEPOSIT_CMD,
       source,
       messageId: commandId,
       messageKind: 'COMMAND',
@@ -55,6 +55,10 @@ export class BillingCommandsController {
           requiredPaymentCount: payload.requiredPaymentCount ?? 1,
         });
         if (sagaId && result?.id && (tx as any)?.outboxMessage) {
+          const totalAmount = Number(result.total ?? payload.amount ?? 0);
+          const dueDate = new Date(
+            (result.createdAt ? new Date(result.createdAt).getTime() : Date.now()) + 5 * 86_400_000,
+          ).toISOString();
           await this.outboxService.publishLocal(tx, {
             eventType: BillingEventPatterns.INVOICE_ISSUED,
             aggregateType: 'Invoice',
@@ -70,7 +74,10 @@ export class BillingCommandsController {
               customerId: payload.customerId,
               purpose: result.purpose || 'CONTRACT_DEPOSIT',
               status: result.status || 'UNPAID',
-              total: Number(result.total ?? payload.amount ?? 0),
+              total: totalAmount,
+              totalAmount,
+              dueAt: dueDate,
+              dueDate,
               sagaId,
             },
           });
@@ -87,14 +94,14 @@ export class BillingCommandsController {
       return { skipped: true, reason: 'COMMAND_EXPIRED' };
     }
     const commandId = raw?.commandId || raw?.id;
-    const source = raw?.source || 'servicehub.contract';
+    const source = raw?.source || ServiceEventSources.CONTRACT;
     const payload = raw?.payload || raw?.data || raw || {};
     const sagaId = raw?.sagaId || raw?.replyCorrelationId || payload.sagaId || null;
 
     let result: any = null;
     const inboxRes = await this.inboxService.executeAtomic({
       prisma: this.prisma,
-      consumerName: 'billing-issue-prepayment-cmd',
+      consumerName: InboxConsumerNames.BILLING_ISSUE_PREPAYMENT_CMD,
       source,
       messageId: commandId,
       messageKind: 'COMMAND',
@@ -121,6 +128,10 @@ export class BillingCommandsController {
               ],
         });
         if (sagaId && result?.id && (tx as any)?.outboxMessage) {
+          const totalAmount = Number(result.total ?? payload.amount ?? 0);
+          const dueDate = new Date(
+            (result.createdAt ? new Date(result.createdAt).getTime() : Date.now()) + 5 * 86_400_000,
+          ).toISOString();
           await this.outboxService.publishLocal(tx, {
             eventType: BillingEventPatterns.INVOICE_ISSUED,
             aggregateType: 'Invoice',
@@ -136,7 +147,10 @@ export class BillingCommandsController {
               customerId: payload.customerId,
               purpose: result.purpose || 'CONTRACT_PREPAYMENT',
               status: result.status || 'UNPAID',
-              total: Number(result.total ?? payload.amount ?? 0),
+              total: totalAmount,
+              totalAmount,
+              dueAt: dueDate,
+              dueDate,
               sagaId,
             },
           });
@@ -159,7 +173,7 @@ export class BillingCommandsController {
       return { outcome: 'COMMAND_EXPIRED', skipped: true };
     }
     const commandId = raw?.commandId || raw?.id;
-    const source = raw?.source || 'servicehub.contract';
+    const source = raw?.source || ServiceEventSources.CONTRACT;
     const payload = raw?.payload || raw?.data || raw || {};
     const contractId = payload.contractId;
     const sagaId = raw?.sagaId || raw?.replyCorrelationId || payload.sagaId || null;
@@ -170,7 +184,7 @@ export class BillingCommandsController {
 
     const inboxRes = await this.inboxService.executeAtomic({
       prisma: this.prisma,
-      consumerName: 'billing-void-prepayment-cmd',
+      consumerName: InboxConsumerNames.BILLING_VOID_PREPAYMENT_CMD,
       source,
       messageId: commandId,
       messageKind: 'COMMAND',
@@ -293,14 +307,15 @@ export class BillingCommandsController {
       return { skipped: true, reason: 'COMMAND_EXPIRED' };
     }
     const commandId = raw?.commandId || raw?.id;
-    const source = raw?.source || 'servicehub.contract';
+    const source = raw?.source || ServiceEventSources.CONTRACT;
     const payload = raw?.payload || raw?.data || raw || {};
     let reservation: any = null;
 
+    const reservationIdempotencyKey = raw?.idempotencyKey || `cmd:${commandId}`;
     const payloadHash = createHash('sha256').update(canonicalJson(payload)).digest('hex');
     const inboxRes = await this.inboxService.executeAtomic({
       prisma: this.prisma,
-      consumerName: 'billing-reserve-violation-refund-cmd',
+      consumerName: InboxConsumerNames.BILLING_RESERVE_VIOLATION_REFUND_CMD,
       source,
       messageId: commandId,
       messageKind: 'COMMAND',
@@ -316,12 +331,18 @@ export class BillingCommandsController {
           providerId: payload.providerId,
           customerId: payload.customerId ?? null,
           amount: Number(payload.amount),
-          idempotencyKey: raw?.idempotencyKey || `cmd:${commandId}`,
+          idempotencyKey: reservationIdempotencyKey,
           commandId,
         });
         return true;
       },
     });
+
+    if (!reservation && inboxRes.duplicate && (this.prisma as any).refundReservation?.findUnique) {
+      reservation = await (this.prisma as any).refundReservation.findUnique({
+        where: { idempotencyKey: reservationIdempotencyKey },
+      });
+    }
 
     if (
       reservation?.id &&

@@ -6,6 +6,7 @@ import {
   ContractEventPatterns,
   DegradedMeta,
   extractCloudEventMetadata,
+  IdentitySyncEventPatterns,
   InboxService,
   ProjectionCheckpointService,
   runCursorBackfill,
@@ -533,7 +534,7 @@ export class BillingProjectionService {
         const erasedRaw = meta.data.erasedAt || meta.data.piiErasedAt;
         const erasedAt =
           existing?.piiErasedAt ??
-          (meta.messageType === 'identity.pii_erased.v1'
+          (meta.messageType === IdentitySyncEventPatterns.PII_ERASED
             ? new Date(erasedRaw || meta.occurredAt)
             : erasedRaw
               ? new Date(erasedRaw)

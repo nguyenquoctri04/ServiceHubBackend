@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { BillingEventPatterns, EventAggregateTypes } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -40,11 +41,11 @@ export class LateCancellationHandler implements ITriggerHandler {
       const penaltyAmount = Math.round(serviceValue * (effectivePenaltyRate / 100));
 
       await outboxService.publishLocal(tx, {
-        aggregateType: 'Contract',
+        aggregateType: EventAggregateTypes.CONTRACT,
         aggregateId: contract.id,
         aggregateRevision: contract.revision,
         orderingKey: contract.id,
-        eventType: 'billing.penalty_imposed.v1',
+        eventType: BillingEventPatterns.PENALTY_IMPOSED,
         payload: {
           contractId: contract.id,
           contractNumber: contract.contractNumber,
@@ -78,11 +79,11 @@ export class LateCancellationHandler implements ITriggerHandler {
       const compensationAmount = Math.min(Number(inputSnapshot?.compensationAmount || customB2CFee || 50000), serviceValue * 0.1 || 100000);
 
       await outboxService.publishLocal(tx, {
-        aggregateType: 'Contract',
+        aggregateType: EventAggregateTypes.CONTRACT,
         aggregateId: contract.id,
         aggregateRevision: contract.revision,
         orderingKey: contract.id,
-        eventType: 'billing.b2c_cancellation_compensation_proposed.v1',
+        eventType: BillingEventPatterns.B2C_COMPENSATION_PROPOSED,
         payload: {
           contractId: contract.id,
           contractNumber: contract.contractNumber,

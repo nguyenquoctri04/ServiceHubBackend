@@ -1,4 +1,5 @@
-﻿import { Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { ContractEventPatterns, EventAggregateTypes } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -20,11 +21,11 @@ export class DepositRefundDueHandler implements ITriggerHandler {
     }
 
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'contract.deposit_refund_due.v1',
+      eventType: ContractEventPatterns.DEPOSIT_REFUND_DUE,
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,

@@ -1,5 +1,6 @@
 export const NOTIFICATION_CONSUMERS = {
   DOMAIN_EVENT: 'notification-domain-event-consumer',
+  VIOLATION_CASE_RESOLVED: 'notification-violation-case-resolved-consumer',
   DISPATCH_IN_APP_CMD: 'notification-dispatch-in-app-cmd',
   OPEN_DISPUTE_CMD: 'notification-open-dispute-cmd',
   CLOSE_DISPUTE_CMD: 'notification-close-dispute-cmd',
@@ -15,10 +16,12 @@ export const NOTIFICATION_LEASED_PAYLOAD_KIND = {
   IN_APP_COMMAND: 'IN_APP_COMMAND',
 } as const;
 
+import { ServiceEventSources } from '@app/common';
+
 export const NOTIFICATION_MESSAGE_SOURCES = {
-  INTERNAL: 'servicehub.internal',
-  CONTRACT: 'servicehub.contract',
-  BROKER: 'servicehub.broker',
+  INTERNAL: ServiceEventSources.UNKNOWN,
+  CONTRACT: ServiceEventSources.CONTRACT,
+  BROKER: ServiceEventSources.BROKER,
 } as const;
 
 export const NOTIFICATION_ZERO_UUID = '00000000-0000-0000-0000-000000000000';

@@ -463,7 +463,7 @@ describe('CQRS Wave 5 — Sagas & PII Erasure Orchestrator (Chaos #14, #15, #16)
   it('Runtime wiring: PrepaymentExpiryHandler & PiiRetentionPurgeHandler & FinalizeContractRenewal execute via Saga orchestrators when Wave 5 tables exist', async () => {
     const { PrepaymentExpiryHandler } = require('../triggers/handlers/lifecycle/prepayment-expiry.handler');
     const { PiiRetentionPurgeHandler } = require('../triggers/handlers/compliance-security/pii-retention-purge.handler');
-    const { ContractWave5Controller } = require('./contract-wave5.controller');
+    const { ContractSagaCommandsController } = require('./contract-saga-commands.controller');
 
     const mockSagaOrch: any = {
       startContractExpiryVoidSaga: jest.fn().mockResolvedValue({ started: true, saga: { id: 'saga-exp-1' } }),
@@ -505,7 +505,7 @@ describe('CQRS Wave 5 — Sagas & PII Erasure Orchestrator (Chaos #14, #15, #16)
     const txUpdated: any[] = [];
     const txOutbox: any[] = [];
     const sagaUpdates: any[] = [];
-    const wave5Ctrl = new ContractWave5Controller(
+    const sagaCommandsCtrl = new ContractSagaCommandsController(
       {
         $transaction: jest.fn((fn: any) =>
           fn({
@@ -572,7 +572,7 @@ describe('CQRS Wave 5 — Sagas & PII Erasure Orchestrator (Chaos #14, #15, #16)
       undefined,
     );
 
-    const renewalRes = await wave5Ctrl.handleFinalizeContractRenewalCommand({
+    const renewalRes = await sagaCommandsCtrl.handleFinalizeContractRenewalCommand({
       commandId: '66666666-6666-4666-8666-666666666666',
       payload: {
         sagaId: 'saga-ren-1',

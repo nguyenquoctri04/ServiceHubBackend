@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { ContractSyncEventPatterns, hasActiveProjectionRoute } from '@app/common';
+import { ContractSyncEventPatterns, EventAggregateTypes, hasActiveProjectionRoute, SecurityEventPatterns } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -87,11 +87,11 @@ export class IntegrityTamperHandler implements ITriggerHandler {
 
     // Phát sự kiện an ninh mức độ CRITICAL ra Outbox
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: nextRevision,
       orderingKey: contract.id,
-      eventType: 'security.integrity_tamper_detected.v1',
+      eventType: SecurityEventPatterns.INTEGRITY_TAMPER_DETECTED,
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,

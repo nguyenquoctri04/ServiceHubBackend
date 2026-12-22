@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { ContractEventPatterns, EventAggregateTypes } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -13,11 +14,11 @@ export class CheckinInspectionHandler implements ITriggerHandler {
     const { contract, tx, now, outboxService, executionId } = ctx;
 
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'contract.checkin_confirmed.v1',
+      eventType: ContractEventPatterns.CHECKIN_CONFIRMED,
       payload: {
         contractId: contract.id,
         providerId: contract.providerId,

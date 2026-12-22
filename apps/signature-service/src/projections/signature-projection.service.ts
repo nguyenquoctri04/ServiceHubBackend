@@ -77,6 +77,24 @@ export class SignatureProjectionService {
           return true;
         }
 
+        if (meta.messageType === ContractEventPatterns.SENT_FOR_SIGNING && !meta.data.contractFileId) {
+          // SENT_FOR_SIGNING is emitted by Contract aggregate without a ContractFile ID;
+          // update existing projected contract files by contractId instead of inserting a phantom row.
+          await tx.signatureContractFileProjection.updateMany({
+            where: {
+              contractId,
+              isDeleted: false,
+            },
+            data: {
+              status: meta.data.status || 'PENDING_SIGNATURE',
+              sourceUpdatedAt: meta.occurredAt,
+              lastEventId: meta.messageId,
+              syncedAt: new Date(),
+            },
+          });
+          return true;
+        }
+
         const existing = await tx.signatureContractFileProjection.findUnique({
           where: { id: contractFileId },
           select: { sourceRevision: true },

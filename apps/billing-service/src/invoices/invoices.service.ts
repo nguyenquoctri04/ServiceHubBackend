@@ -6,7 +6,7 @@ import { InvoiceQueryDto } from '@app/common/dto/billing/invoice-query.dto';
 import { PayInvoiceDto } from '@app/common/dto/billing/pay-invoice.dto';
 import { InvoiceStatus, Prisma, type LedgerStatus, type LedgerType } from '@prisma/client-billing';
 import { PaymentsService } from '../payments/payments.service';
-import { OutboxService, InboxService, BillingEventPatterns, EventEnvelope } from '@app/common';
+import { OutboxService, InboxConsumerNames, InboxService, BillingEventPatterns, ContractEventPatterns, EventEnvelope, normalizeEventEnvelope, ServiceEventSources, ViolationEventPatterns } from '@app/common';
 import { BillingProjectionProducerService } from '../projections/billing-projection-producer.service';
 import { RefundReservationService } from '../commands/refund-reservation.service';
 
@@ -679,16 +679,22 @@ export class InvoicesService {
   /**
    * Xử lý sự kiện Hợp đồng bị hủy (contract.cancelled.v1) từ Contract Service thông qua Inbox (Saga Step)
    */
-  async handleContractCancelledEvent(envelope: EventEnvelope<{
+  async handleContractCancelledEvent(rawEnvelope: EventEnvelope<{
     contractId: string;
     customerId?: string;
     cancellationInitiator?: string;
   }>) {
+    const envelope = normalizeEventEnvelope<{
+      contractId: string;
+      customerId?: string;
+      cancellationInitiator?: string;
+    }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.BILLING_CONTRACT_CANCELLED;
     const claimed = await this.inboxService.claim(this.prisma, {
-      consumerName: 'billing-contract-cancelled-consumer',
+      consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || ContractEventPatterns.CANCELLED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) return;
@@ -829,9 +835,9 @@ export class InvoicesService {
           }
         });
       }
-      await this.inboxService.markProcessed(this.prisma, 'billing-contract-cancelled-consumer', envelope.id);
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
     } catch (error) {
-      await this.inboxService.markFailed(this.prisma, 'billing-contract-cancelled-consumer', envelope.id);
+      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
       throw error;
     }
   }
@@ -840,13 +846,14 @@ export class InvoicesService {
    * Xử lý sự kiện Kích hoạt hợp đồng thất bại (contract.activation_failed.v1)
    * Treo hoàn tiền và bù trừ công nợ (Saga Compensation Step)
    */
-  async handleContractActivationFailedEvent(envelope: EventEnvelope<{ contractId: string; invoiceId?: string; reason?: string }>) {
-    const consumerName = 'billing-contract-activation-failed-consumer';
+  async handleContractActivationFailedEvent(rawEnvelope: EventEnvelope<{ contractId: string; invoiceId?: string; reason?: string }>) {
+    const envelope = normalizeEventEnvelope<{ contractId: string; invoiceId?: string; reason?: string }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.BILLING_CONTRACT_ACTIVATION_FAILED;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || ContractEventPatterns.ACTIVATION_FAILED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) return;
@@ -1006,7 +1013,7 @@ export class InvoicesService {
    * Xử lý sự kiện Phạt vi phạm (violation.fine_imposed.v1) từ Contract Service
    * Tự động sinh hóa đơn công nợ phạt (UNPAID)
    */
-  async handleViolationFineImposedEvent(envelope: EventEnvelope<{
+  async handleViolationFineImposedEvent(rawEnvelope: EventEnvelope<{
     violationCaseId: string;
     contractId?: string;
     purpose?: string;
@@ -1017,12 +1024,23 @@ export class InvoicesService {
     fineAmount?: number;
     reason?: string;
   }>) {
-    const consumerName = 'billing-violation-fine-consumer';
+    const envelope = normalizeEventEnvelope<{
+      violationCaseId: string;
+      contractId?: string;
+      purpose?: string;
+      providerId: string;
+      customerId: string;
+      liablePartyType?: 'CUSTOMER' | 'PROVIDER';
+      liablePartyId?: string;
+      fineAmount?: number;
+      reason?: string;
+    }>(rawEnvelope);
+    const consumerName = InboxConsumerNames.BILLING_VIOLATION_FINE;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source,
+      eventType: envelope.eventType || ViolationEventPatterns.FINE_IMPOSED,
+      producer: envelope.source || ServiceEventSources.CONTRACT,
       orderingKey: envelope.orderingKey,
     });
     if (!claimed) return;

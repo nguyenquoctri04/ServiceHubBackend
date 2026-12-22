@@ -114,4 +114,31 @@ describe('AuditEventsService (Audit Trail & PII Redaction)', () => {
       }),
     );
   });
+
+  it('processes CloudEvents v2 lowercase wire envelopes (type, data, orderingkey, aggregateid)', async () => {
+    const res = await service.handleAuditEvent({
+      specversion: '1.0',
+      id: 'evt-audit-v2',
+      source: 'urn:servicehub:contract-service',
+      type: ContractEventPatterns.ACTIVATED,
+      time: '2026-12-22T00:00:00.000Z',
+      aggregatetype: 'Contract',
+      aggregateid: 'c-v2-1',
+      orderingkey: 'Contract:c-v2-1',
+      data: {
+        contractId: 'c-v2-1',
+        actorId: '33333333-3333-4333-8333-333333333333',
+        message: 'Activated via v2 envelope',
+      },
+    } as any);
+
+    expect(res).toEqual({ recorded: true, eventType: ContractEventPatterns.ACTIVATED });
+    expect(mockAuditLogs.createLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: AuditAction.UPDATE_CONTRACT,
+        entityId: 'c-v2-1',
+        userId: '33333333-3333-4333-8333-333333333333',
+      }),
+    );
+  });
 });

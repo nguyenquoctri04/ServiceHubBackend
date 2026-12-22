@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { EventAggregateTypes, MeteringEventPatterns } from '@app/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 
 @Injectable()
@@ -16,11 +17,11 @@ export class MeterOverdueReadHandler implements ITriggerHandler {
     const utilityType = inputSnapshot?.utilityType || 'ALL';
 
     await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
+      aggregateType: EventAggregateTypes.CONTRACT,
       aggregateId: contract.id,
       aggregateRevision: contract.revision,
       orderingKey: contract.id,
-      eventType: 'metering.overdue_reading.v1',
+      eventType: MeteringEventPatterns.OVERDUE_READING,
       payload: {
         contractId: contract.id,
         contractNumber: contract.contractNumber,

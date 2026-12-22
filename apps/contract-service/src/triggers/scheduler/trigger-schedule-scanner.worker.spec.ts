@@ -166,4 +166,25 @@ describe('TriggerScheduleScannerWorker (Fake Timers, VN Midnight Boundary & Feat
     expect(res).toEqual({ scheduled: 0, skipped: 0 });
     expect(mockLedger.recordOrGetExecution).not.toHaveBeenCalled();
   });
+
+  it('schedules TRIG_SILENT_ACCEPTANCE in runDailyScan for standalone services past acceptance window', async () => {
+    const now = new Date('2026-12-10T10:00:00+07:00');
+    const pastEndDate = new Date(now.getTime() - 72 * 3_600_000);
+    mockPrisma.contract.findMany.mockImplementation(async ({ where }: any) => {
+      if (where?.roomId === null && Array.isArray(where?.status?.in)) {
+        return [{ id: 'c-srv-silent-1', endDate: pastEndDate, termsParameters: { silentAcceptanceHours: 48 } }];
+      }
+      return [];
+    });
+
+    await worker.runDailyScan(now);
+
+    expect(mockLedger.recordOrGetExecution).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerCode: 'TRIG_SILENT_ACCEPTANCE',
+        contractId: 'c-srv-silent-1',
+        occurrenceKey: 'silent_acc_c-srv-silent-1',
+      }),
+    );
+  });
 });

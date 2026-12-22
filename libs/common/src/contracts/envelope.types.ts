@@ -468,3 +468,53 @@ export interface IHmacDurableKeyResolver {
 }
 
 export type RpcReplayPolicyMode = 'FAIL_CLOSED' | 'FAIL_OPEN';
+
+export interface NormalizedEventEnvelope<T = any> {
+  id: string;
+  eventType: string;
+  source: string;
+  orderingKey?: string;
+  aggregateType?: string;
+  aggregateId?: string;
+  aggregateRevision?: number;
+  occurredAt?: string;
+  correlationId?: string;
+  sagaId?: string | null;
+  payload: T;
+}
+
+/**
+ * Dual-reads CloudEvents 1.0 lowercase wire envelopes (`type`, `data`, `orderingkey`,
+ * `aggregateid`, `aggregatetype`, `aggregaterevision`, `time`, `correlationid`, `sagaid`)
+ * and legacy camelCase `EventEnvelope` (`eventType`, `payload`, `orderingKey`, ...).
+ * Preserves non-UUID `aggregateId` values used in unit tests without throwing.
+ */
+export function normalizeEventEnvelope<T = any>(raw: any): NormalizedEventEnvelope<T> {
+  const payload = (raw?.data !== undefined ? raw.data : raw?.payload ?? {}) as T;
+  const eventType = String(raw?.type || raw?.eventType || '');
+  const source = String(raw?.source || '');
+  const id = String(raw?.id || '');
+  const orderingKey = raw?.orderingkey ?? raw?.orderingKey;
+  const aggregateType = raw?.aggregatetype ?? raw?.aggregateType;
+  const aggregateId = raw?.aggregateid ?? raw?.aggregateId;
+  const rawRev = raw?.aggregaterevision ?? raw?.aggregateRevision;
+  const aggregateRevision =
+    typeof rawRev === 'number' && Number.isFinite(rawRev) ? rawRev : undefined;
+  const occurredAt = raw?.time ?? raw?.occurredAt ?? raw?.timestamp;
+  const correlationId = raw?.correlationid ?? raw?.correlationId;
+  const sagaId = raw?.sagaid ?? raw?.sagaId ?? (payload as any)?.sagaId ?? null;
+
+  return {
+    id,
+    eventType,
+    source,
+    ...(orderingKey !== undefined ? { orderingKey: String(orderingKey) } : {}),
+    ...(aggregateType !== undefined ? { aggregateType: String(aggregateType) } : {}),
+    ...(aggregateId !== undefined ? { aggregateId: String(aggregateId) } : {}),
+    ...(aggregateRevision !== undefined ? { aggregateRevision } : {}),
+    ...(occurredAt !== undefined ? { occurredAt: String(occurredAt) } : {}),
+    ...(correlationId !== undefined ? { correlationId: String(correlationId) } : {}),
+    sagaId,
+    payload,
+  };
+}

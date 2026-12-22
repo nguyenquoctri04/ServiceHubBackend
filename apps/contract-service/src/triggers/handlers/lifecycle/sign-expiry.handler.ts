@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ITriggerHandler, TriggerHandlerContext, TriggerHandlerResult } from '../trigger-handler.interface';
 import { ContractStatus } from '@prisma/client-contract';
-import { ContractEventPatterns } from '@app/common/constants/event.patterns';
+import { ContractEventPatterns, EventAggregateTypes } from '@app/common';
 
 @Injectable()
 export class SignExpiryHandler implements ITriggerHandler {
@@ -38,7 +38,7 @@ export class SignExpiryHandler implements ITriggerHandler {
       });
 
       await outboxService.publishLocal(tx, {
-        aggregateType: 'Contract',
+        aggregateType: EventAggregateTypes.CONTRACT,
         aggregateId: contract.id,
         aggregateRevision: contract.revision + 1,
         orderingKey: contract.id,
@@ -59,11 +59,11 @@ export class SignExpiryHandler implements ITriggerHandler {
     } else {
       // 48h nhắc ký: Gửi thông báo nhắc nhở ký số
       await outboxService.publishLocal(tx, {
-        aggregateType: 'Contract',
+        aggregateType: EventAggregateTypes.CONTRACT,
         aggregateId: contract.id,
         aggregateRevision: contract.revision,
         orderingKey: contract.id,
-        eventType: 'contract.sign_reminder.v1',
+        eventType: ContractEventPatterns.SIGN_REMINDER,
         payload: {
           contractId: contract.id,
           providerId: contract.providerId,

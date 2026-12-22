@@ -579,8 +579,44 @@ export class TriggerScheduleScannerWorker implements OnModuleInit, OnModuleDestr
         }
       }
 
-      // C. Services Warranty Expiry (TRIG_WARRANTY_EXPIRY)
+      // C. Services Warranty Expiry & Silent Acceptance (TRIG_WARRANTY_EXPIRY, TRIG_SILENT_ACCEPTANCE)
       if (this.isGroupEnabled('services')) {
+        const silentAcceptanceTrigger = await this.getEffectiveTriggerVersion('TRIG_SILENT_ACCEPTANCE');
+        if (silentAcceptanceTrigger) {
+          const serviceCandidates = await this.prisma.contract.findMany({
+            where: {
+              status: { in: [ContractStatus.ACTIVE, ContractStatus.EXPIRED] },
+              roomId: null,
+              isExecutionPaused: false,
+              endDate: { lte: now },
+            },
+            orderBy: { id: 'asc' },
+            take: DEFAULT_BATCH_SIZE,
+            select: { id: true, endDate: true, termsParameters: true },
+          });
+          for (const c of serviceCandidates) {
+            if (!c.endDate) continue;
+            const params = (c.termsParameters as any) || {};
+            const customHours = Number(params.silentAcceptanceHours);
+            const acceptanceHours = Number.isFinite(customHours) && customHours > 0 ? customHours : 48;
+            const acceptanceAt = new Date(new Date(c.endDate).getTime() + acceptanceHours * 3_600_000);
+            if (acceptanceAt.getTime() > now.getTime()) continue;
+            const added = await this.enqueueExecution(
+              silentAcceptanceTrigger,
+              c.id,
+              `silent_acc_${c.id}`,
+              {
+                completedAt: new Date(c.endDate).toISOString(),
+                acceptanceDays: acceptanceHours / 24,
+                bypassBusinessHours: true,
+              },
+              acceptanceAt,
+            );
+            if (added) scheduled++;
+            else skipped++;
+          }
+        }
+
         const warrantyTrigger = await this.getEffectiveTriggerVersion('TRIG_WARRANTY_EXPIRY');
         if (warrantyTrigger) {
           const candidates = await this.prisma.contract.findMany({

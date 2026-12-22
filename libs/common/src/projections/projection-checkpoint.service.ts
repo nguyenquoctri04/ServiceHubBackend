@@ -107,7 +107,27 @@ export class ProjectionCheckpointService {
   async bumpSchemaVersion(
     prisma: PrismaClientLike,
     projectionName: string,
+    sourceService = 'unknown-service',
   ): Promise<ProjectionSyncCheckpointRecord> {
+    const existing = await this.getCheckpoint(prisma, projectionName);
+    if (!existing && typeof prisma.projectionSyncCheckpoint.upsert === 'function') {
+      return prisma.projectionSyncCheckpoint.upsert({
+        where: { projectionName },
+        create: {
+          projectionName,
+          sourceService,
+          status: 'IDLE',
+          snapshotCursor: null,
+          projectionSchemaVersion: 1,
+          lastDriftCount: 0,
+        },
+        update: {
+          projectionSchemaVersion: { increment: 1 },
+          status: 'IDLE',
+          snapshotCursor: null,
+        },
+      });
+    }
     return prisma.projectionSyncCheckpoint.update({
       where: { projectionName },
       data: {

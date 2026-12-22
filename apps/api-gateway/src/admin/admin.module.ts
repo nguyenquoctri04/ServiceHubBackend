@@ -8,6 +8,7 @@ import { AdminDashboardModule } from './dashboard/admin-dashboard.module';
 import { AdminViolationAppealsModule } from './violations/violations.module';
 import { AdminContractsModule } from './contracts/admin-contracts.module';
 import { AdminServiceReportsModule } from './service-reports/admin-service-reports.module';
+import { AdminOperationsModule } from './operations/admin-operations.module';
 
 @Module({
   // Register the static /appeals route before the dynamic /:id route so
@@ -22,6 +23,7 @@ import { AdminServiceReportsModule } from './service-reports/admin-service-repor
     AdminDashboardModule,
     AdminContractsModule,
     AdminServiceReportsModule,
+    AdminOperationsModule,
   ],
 })
 export class AdminModule {}

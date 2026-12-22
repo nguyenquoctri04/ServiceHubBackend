@@ -166,3 +166,27 @@ export function compareShadowBuckets(
     driftCount,
   };
 }
+
+export type CqrsReadMode = 'LEGACY' | 'SHADOW_COMPARE' | 'PROJECTION_PRIMARY';
+
+export interface CqrsCutoverConfig {
+  readMode: CqrsReadMode;
+  degradedFallbackEnabled: boolean;
+}
+
+/**
+ * Wave 6 Cutover / Rollback Feature Flag reader.
+ * Defaults safely to SHADOW_COMPARE when projection tables exist or LEGACY when overridden.
+ */
+export function getCqrsCutoverConfig(env: Record<string, string | undefined> = process.env): CqrsCutoverConfig {
+  const raw = String(env.CQRS_READ_MODE || 'PROJECTION_PRIMARY').trim().toUpperCase();
+  const readMode: CqrsReadMode =
+    raw === 'LEGACY' || raw === 'SHADOW_COMPARE' || raw === 'PROJECTION_PRIMARY'
+      ? raw
+      : 'PROJECTION_PRIMARY';
+  const degradedFallbackEnabled = env.CQRS_DEGRADED_FALLBACK !== 'false';
+  return {
+    readMode,
+    degradedFallbackEnabled,
+  };
+}

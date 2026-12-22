@@ -70,6 +70,7 @@ export * from "./resilience/retry-budget.service";
 export * from "./resilience/resilience.module";
 export * from "./rabbitmq/rabbitmq-topology.service";
 export * from "./rabbitmq/rabbitmq-event-bus.service";
+export * from "./rabbitmq/dlq-replay.service";
 export * from "./rabbitmq/shared-client-rmq";
 export * from "./rabbitmq/servicehub-rmq-server";
 export * from "./rabbitmq/bootstrap-microservice.util";

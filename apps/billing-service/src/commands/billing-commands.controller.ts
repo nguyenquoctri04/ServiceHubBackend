@@ -292,18 +292,35 @@ export class BillingCommandsController {
       return { skipped: true, reason: 'COMMAND_EXPIRED' };
     }
     const commandId = raw?.commandId || raw?.id;
+    const source = raw?.source || 'servicehub.contract';
     const payload = raw?.payload || raw?.data || raw || {};
-    const reservation = await this.refundReservationService.reserveRefund({
-      invoiceId: payload.invoiceId,
-      paymentId: payload.paymentId ?? null,
-      violationCaseId: payload.violationCaseId ?? null,
-      providerId: payload.providerId,
-      customerId: payload.customerId ?? null,
-      amount: Number(payload.amount),
-      idempotencyKey: raw?.idempotencyKey || `cmd:${commandId}`,
-      commandId,
+    let reservation: any = null;
+
+    const inboxRes = await this.inboxService.executeAtomic({
+      prisma: this.prisma,
+      consumerName: 'billing-reserve-violation-refund-cmd',
+      source,
+      messageId: commandId,
+      messageKind: 'COMMAND',
+      messageType: CommandPatterns.RESERVE_AND_EXECUTE_VIOLATION_REFUND,
+      payloadHash: createHash('sha256').update(canonicalJson(payload)).digest('hex'),
+      aggregateType: 'Invoice',
+      aggregateId: payload.invoiceId,
+      handler: async () => {
+        reservation = await this.refundReservationService.reserveRefund({
+          invoiceId: payload.invoiceId,
+          paymentId: payload.paymentId ?? null,
+          violationCaseId: payload.violationCaseId ?? null,
+          providerId: payload.providerId,
+          customerId: payload.customerId ?? null,
+          amount: Number(payload.amount),
+          idempotencyKey: raw?.idempotencyKey || `cmd:${commandId}`,
+          commandId,
+        });
+        return true;
+      },
     });
 
-    return { reservation };
+    return { duplicate: inboxRes.duplicate, reservation };
   }
 }

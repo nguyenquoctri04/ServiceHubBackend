@@ -117,6 +117,7 @@ export async function runShadowRebuild<TRow extends { id: string }>(
   const bumped = await options.checkpointService.bumpSchemaVersion(
     options.prisma,
     options.projectionName,
+    options.sourceService,
   );
   const nextVersion = bumped.projectionSchemaVersion;
 

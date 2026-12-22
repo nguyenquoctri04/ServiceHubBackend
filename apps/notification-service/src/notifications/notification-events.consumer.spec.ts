@@ -1,8 +1,11 @@
 import { NotificationEventsService } from './notification-events.consumer';
+import { NotificationLeasedWorker } from './notification-leased.worker';
+import { NotificationsService } from './notifications.service';
 import {
   BillingEventPatterns,
   ComplianceEventPatterns,
   ContractEventPatterns,
+  NotificationTargetTypeValue,
   SecurityEventPatterns,
   TriggerEventPatterns,
 } from '@app/common';
@@ -192,5 +195,100 @@ describe('NotificationEventsService (Unit & Domain Coverage)', () => {
       }),
     );
     expect(mockInbox.markProcessed).toHaveBeenCalledTimes(2);
+  });
+
+  it('Model B LeasedWorkItem + Projection: accepts into leased_work_item on $queryRaw DB and delivers via NotificationProjectionService without Identity RPC', async () => {
+    const leasedPayloadCapture: any[] = [];
+    const sqlPrisma: any = {
+      $queryRaw: jest.fn(),
+      $transaction: jest.fn(async (cb: any) => cb(sqlPrisma)),
+      notification: {
+        create: jest.fn().mockResolvedValue({ id: 'notif-modelb-1', userId: 'ident-proj-1' }),
+        count: jest.fn().mockResolvedValue(1),
+      },
+    };
+    const leasedInbox: any = {
+      acceptLeased: jest.fn(async (_tx: any, params: any) => {
+        leasedPayloadCapture.push(params);
+        return { duplicate: false };
+      }),
+      claimLeasedBatch: jest.fn(async (_p: any, opts: any) =>
+        opts.consumerName === 'notification-domain-event-consumer'
+          ? [
+              {
+                consumerName: opts.consumerName,
+                source: 'servicehub.contract',
+                messageId: '11111111-1111-4111-8111-111111111111',
+                claimGeneration: 1n,
+                payload: leasedPayloadCapture[0].payload,
+              },
+            ]
+          : [],
+      ),
+      markExternalStatus: jest.fn().mockResolvedValue(true),
+      completeLeased: jest.fn().mockResolvedValue(true),
+    };
+    const projMock: any = {
+      isProjectionReady: jest.fn().mockResolvedValue(true),
+      getIdentityIdByProviderIdFromProjection: jest.fn().mockResolvedValue('ident-proj-1'),
+      getActiveRecipientIdsFromProjection: jest.fn().mockResolvedValue(['cust-proj-1']),
+    };
+
+    const eventsSvc = new NotificationEventsService(
+      sqlPrisma,
+      leasedInbox,
+      mockSecureRpc,
+      mockIdentityClient,
+      mockGateway,
+      projMock,
+    );
+    await eventsSvc.handleDomainEvent(
+      makeEnvelope('11111111-1111-4111-8111-111111111111', ContractEventPatterns.ACTIVATED, {
+        contractId: '22222222-2222-4222-8222-222222222222',
+        contractNumber: 'HD-MODELB-01',
+        providerId: '33333333-3333-4333-8333-333333333333',
+        customerId: '44444444-4444-4444-8444-444444444444',
+      }),
+    );
+
+    // RMQ handler hands off via acceptLeased cleanly without blocking on delivery
+    expect(leasedInbox.acceptLeased).toHaveBeenCalledTimes(1);
+    expect(sqlPrisma.notification.create).not.toHaveBeenCalled();
+
+    const worker = new NotificationLeasedWorker(sqlPrisma, leasedInbox, eventsSvc);
+    const delivered = await worker.tick(10);
+    expect(delivered).toBe(1);
+    expect(projMock.getIdentityIdByProviderIdFromProjection).toHaveBeenCalledTimes(1);
+    expect(mockSecureRpc.send).not.toHaveBeenCalled();
+    expect(leasedInbox.markExternalStatus).toHaveBeenCalledWith(
+      sqlPrisma,
+      expect.objectContaining({ claimGeneration: 1n }),
+      'SENT',
+    );
+    expect(leasedInbox.completeLeased).toHaveBeenCalledTimes(1);
+    worker.onModuleDestroy();
+
+    // NotificationsService.resolveRecipients also uses projection when targeting SPECIFIC_USERS
+    const adminPrisma: any = {
+      $transaction: jest.fn(async (cb: any) => cb({
+        adminBroadcast: { create: jest.fn().mockResolvedValue({ id: 'b-1', targetType: 'USER', createdBy: 'admin-1', title: 'Hi', content: 'Body', channel: 'IN_APP', sendAt: new Date(), payload: {} }) },
+        adminBroadcastRecipient: { createMany: jest.fn(), findMany: jest.fn().mockResolvedValue([{ id: 'r-1', userId: 'cust-proj-1', status: 'SENT', deliveredAt: new Date(), readAt: null, createdAt: new Date(), updatedAt: new Date() }]) },
+      })),
+      notification: { count: jest.fn().mockResolvedValue(1), updateMany: jest.fn() },
+      adminBroadcastRecipient: { count: jest.fn().mockResolvedValue(0) },
+    };
+    const gw: any = { emitNewNotification: jest.fn(), emitUnreadCount: jest.fn() };
+    const notifSvc = new NotificationsService(adminPrisma, gw, mockSecureRpc, mockIdentityClient, projMock);
+    await notifSvc.createAdminNotification(
+      {
+        title: 'Hi',
+        content: 'Body',
+        targetType: NotificationTargetTypeValue.USER,
+        recipientIds: ['cust-proj-1'],
+      } as any,
+      'admin-1',
+    );
+    expect(projMock.getActiveRecipientIdsFromProjection).toHaveBeenCalledWith(['cust-proj-1']);
+    expect(mockSecureRpc.send).not.toHaveBeenCalled();
   });
 });

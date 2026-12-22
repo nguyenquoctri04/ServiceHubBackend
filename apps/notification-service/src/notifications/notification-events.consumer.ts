@@ -1,7 +1,9 @@
 import { Controller, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ClientProxy, EventPattern, Payload } from '@nestjs/microservices';
+import { createHash } from 'node:crypto';
 import {
   BillingEventPatterns,
+  canonicalJson,
   ComplianceEventPatterns,
   ContractEventPatterns,
   EventEnvelope,
@@ -16,6 +18,14 @@ import {
 } from '@app/common';
 import { NotificationChannel, NotificationKind, NotificationStatus, Prisma } from '@prisma/client-notification';
 import { PrismaService } from '../prisma/prisma.service';
+import { NotificationProjectionService } from '../projections/notification-projection.service';
+import {
+  NOTIFICATION_AGGREGATE_TYPES,
+  NOTIFICATION_CONSUMERS,
+  NOTIFICATION_LEASED_PAYLOAD_KIND,
+  NOTIFICATION_MESSAGE_SOURCES,
+  normalizeNotificationInboxUuid,
+} from './notification-consumer.constants';
 import { NotificationsGateway } from './notifications.gateway';
 
 type RecipientRole = 'PROVIDER' | 'CUSTOMER';
@@ -332,6 +342,8 @@ export const NOTIFICATION_EVENT_SPECS: Record<string, EventTemplateSpec> = {
   },
 };
 
+export const NOTIFICATION_DOMAIN_EVENT_CONSUMER = NOTIFICATION_CONSUMERS.DOMAIN_EVENT;
+
 @Injectable()
 export class NotificationEventsService {
   private readonly logger = new Logger(NotificationEventsService.name);
@@ -343,6 +355,7 @@ export class NotificationEventsService {
     private readonly secureRpc: SecureRpcService,
     @Inject('IDENTITY_SERVICE') private readonly identityClient: ClientProxy,
     @Optional() private readonly gateway?: NotificationsGateway,
+    @Optional() private readonly projectionService?: NotificationProjectionService,
   ) {}
 
   private async resolveProviderIdentityId(providerId: string): Promise<string> {
@@ -350,6 +363,19 @@ export class NotificationEventsService {
     const cached = this.providerIdentityCache.get(providerId);
     if (cached && cached.expiresAt > now) {
       return cached.identityId;
+    }
+
+    if (this.projectionService && (await this.projectionService.isProjectionReady())) {
+      const fromProjection = await this.projectionService.getIdentityIdByProviderIdFromProjection(
+        providerId,
+      );
+      if (fromProjection) {
+        this.providerIdentityCache.set(providerId, {
+          identityId: fromProjection,
+          expiresAt: now + PROVIDER_CACHE_TTL_MS,
+        });
+        return fromProjection;
+      }
     }
 
     try {
@@ -394,37 +420,23 @@ export class NotificationEventsService {
     return Array.from(userIds);
   }
 
-  async handleDomainEvent(envelope: EventEnvelope<any>): Promise<void> {
-    if (process.env.NOTIFICATION_OUTBOX_CONSUMER_ENABLED === 'false') {
-      return;
-    }
-
-    const eventType = envelope?.eventType;
-    const eventId = envelope?.id;
-    if (!eventType || !eventId) return;
-
+  async executeDomainEventDelivery(envelope: EventEnvelope<any>): Promise<number> {
+    const eventType = envelope?.eventType || (envelope as any)?.type;
+    if (!eventType) return 0;
     const spec = NOTIFICATION_EVENT_SPECS[eventType];
-    if (!spec) return;
+    if (!spec) return 0;
 
-    const consumerName = 'notification-domain-event-consumer';
-    const claimed = await this.inboxService.claim(this.prisma, {
-      consumerName,
-      eventId,
-      eventType,
-      producer: envelope.source || 'servicehub.broker',
-      orderingKey: envelope.orderingKey,
-    });
-    if (!claimed) return;
+    const rawPayload = envelope.payload !== undefined ? envelope.payload : (envelope as any)?.data;
+    const payload = sanitizeNotificationPayload(rawPayload);
+    const recipients = await this.resolveRecipients(spec, payload);
+    const content = spec.buildContent(payload);
+    const entityId =
+      String(payload.contractId || payload.invoiceId || payload.violationCaseId || envelope.aggregateId || '');
 
-    try {
-      const payload = sanitizeNotificationPayload(envelope.payload);
-      const recipients = await this.resolveRecipients(spec, payload);
-      const content = spec.buildContent(payload);
-      const entityId =
-        String(payload.contractId || payload.invoiceId || payload.violationCaseId || envelope.aggregateId || '');
-
+    const createRows = async (tx: any) => {
+      const createdList: Array<{ userId: string; record: any }> = [];
       for (const userId of recipients) {
-        const created = await this.prisma.notification.create({
+        const record = await tx.notification.create({
           data: {
             userId,
             kind: NotificationKind.EVENT,
@@ -439,18 +451,107 @@ export class NotificationEventsService {
             sendAt: new Date(),
           },
         });
-
-        try {
-          this.gateway?.emitNewNotification(userId, created);
-          const unreadCount = await this.prisma.notification.count({
-            where: { userId, status: { not: NotificationStatus.READ } },
-          });
-          this.gateway?.emitUnreadCount(userId, unreadCount);
-        } catch (socketErr: any) {
-          this.logger.warn(`Socket emit failed for user ${userId}: ${socketErr?.message || socketErr}`);
-        }
+        createdList.push({ userId, record });
       }
+      return createdList;
+    };
 
+    // Persist multi-recipient notifications atomically before emitting WS events
+    // so partial DB failure on retry cannot duplicate rows for earlier recipients.
+    const createdNotifications = await (typeof (this.prisma as any).$transaction === 'function'
+      ? (this.prisma as any).$transaction(createRows)
+      : createRows(this.prisma));
+
+    for (const { userId, record } of createdNotifications) {
+      try {
+        this.gateway?.emitNewNotification(userId, record);
+        const unreadCount = await this.prisma.notification.count({
+          where: { userId, status: { not: NotificationStatus.READ } },
+        });
+        this.gateway?.emitUnreadCount(userId, unreadCount);
+      } catch (socketErr: any) {
+        this.logger.warn(`Socket emit failed for user ${userId}: ${socketErr?.message || socketErr}`);
+      }
+    }
+
+    return recipients.length;
+  }
+
+  async handleDomainEvent(envelope: EventEnvelope<any>): Promise<void> {
+    if (process.env.NOTIFICATION_OUTBOX_CONSUMER_ENABLED === 'false') {
+      return;
+    }
+
+    const eventType = envelope?.eventType || (envelope as any)?.type;
+    const eventId = envelope?.id;
+    if (!eventType || !eventId) return;
+
+    const spec = NOTIFICATION_EVENT_SPECS[eventType];
+    if (!spec) return;
+
+    const consumerName = NOTIFICATION_DOMAIN_EVENT_CONSUMER;
+
+    // Model B (Leased Processing) in PostgreSQL runtime: durable handoff in 1 short TX -> ACK RMQ immediately
+    if (
+      typeof (this.prisma as any).$queryRaw === 'function' &&
+      typeof (this.inboxService as any).acceptLeased === 'function'
+    ) {
+      const rawPayload = envelope.payload !== undefined ? envelope.payload : (envelope as any)?.data ?? {};
+      const payloadHash = createHash('sha256').update(canonicalJson(rawPayload)).digest('hex');
+      const rawAggId =
+        envelope.aggregateId ||
+        (envelope as any)?.aggregateid ||
+        rawPayload?.contractId ||
+        rawPayload?.invoiceId ||
+        eventId;
+      const aggregateId = normalizeNotificationInboxUuid(rawAggId);
+      const acceptFn = async (tx: any) =>
+        this.inboxService.acceptLeased(tx, {
+          consumerName,
+          source: envelope.source || NOTIFICATION_MESSAGE_SOURCES.BROKER,
+          messageId: eventId,
+          messageKind: 'EVENT',
+          messageType: eventType,
+          payloadHash,
+          aggregateType:
+            envelope.aggregateType ||
+            (envelope as any)?.aggregatetype ||
+            spec.entityType ||
+            NOTIFICATION_AGGREGATE_TYPES.NOTIFICATION,
+          aggregateId,
+          streamName: envelope.streamName ?? (envelope as any)?.streamname ?? null,
+          streamSequence:
+            envelope.streamSequence !== undefined && envelope.streamSequence !== null
+              ? BigInt(envelope.streamSequence)
+              : null,
+          durableRef: String(rawPayload?.contractId || rawPayload?.invoiceId || rawPayload?.violationCaseId || aggregateId),
+          payload: {
+            kind: NOTIFICATION_LEASED_PAYLOAD_KIND.DOMAIN_EVENT,
+            envelope: {
+              ...envelope,
+              eventType,
+              payload: rawPayload,
+            },
+          },
+        });
+
+      await (typeof (this.prisma as any).$transaction === 'function'
+        ? (this.prisma as any).$transaction(acceptFn)
+        : acceptFn(this.prisma));
+      return;
+    }
+
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId,
+      eventType,
+      producer: envelope.source || 'servicehub.broker',
+      orderingKey: envelope.orderingKey,
+    });
+    if (!claimed) return;
+
+    try {
+      await this.executeDomainEventDelivery(envelope);
       await this.inboxService.markProcessed(this.prisma, consumerName, eventId);
     } catch (err: any) {
       this.logger.error(`[NotificationEventsService] Lỗi xử lý ${eventType} (${eventId}): ${err?.message || err}`);

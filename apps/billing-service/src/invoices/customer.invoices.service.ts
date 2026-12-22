@@ -10,6 +10,11 @@ import { CustomerPaymentsService } from "../payments/customer.payments.service";
 import { Prisma } from "@prisma/client-billing";
 import { randomInt } from "crypto";
 import { BillingProjectionProducerService } from "../projections/billing-projection-producer.service";
+import {
+    finalizeVndInvoiceLines,
+    isVndRoundingAdjustmentLine,
+    roundVndAmount,
+} from "./vnd-rounding.util";
 
 @Injectable()
 export class CustomerInvoicesService {
@@ -197,6 +202,7 @@ export class CustomerInvoicesService {
             where: {
                 contractId,
                 purpose: { in: ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"] },
+                status: { not: "CANCELLED" },
             },
             select: {
                 status: true,
@@ -242,22 +248,50 @@ export class CustomerInvoicesService {
         }>;
         requiredPaymentCount: number;
     }) {
-        const items = input.items.map((item) => {
+        const rawItems = input.items.map((item) => {
             const quantity = Number(item.quantity);
             const unitPrice = Number(item.unitPrice);
-            const amount = quantity * unitPrice;
-            if (!item.servicePriceId || !item.unit || !Number.isFinite(amount) || amount <= 0) {
+            const itemAmount = roundVndAmount(quantity * unitPrice);
+            if (
+                !item.servicePriceId ||
+                !item.unit ||
+                !Number.isFinite(quantity) ||
+                quantity <= 0 ||
+                !Number.isFinite(unitPrice) ||
+                !Number.isFinite(itemAmount) ||
+                itemAmount <= 0
+            ) {
                 throw new RpcException({ statusCode: 400, message: "Thông tin dòng hóa đơn trả trước không hợp lệ." });
             }
-            return { ...item, quantity, unitPrice, amount };
+            return {
+                servicePriceId: item.servicePriceId,
+                quantity,
+                unit: item.unit,
+                unitPrice: roundVndAmount(unitPrice),
+                amount: itemAmount,
+            };
         });
-        const amount = items.reduce((total, item) => total + item.amount, 0);
-        if (!items.length || !Number.isFinite(amount) || amount <= 0) {
+        const { lines: finalizedLines, total: amount } = rawItems.length
+            ? finalizeVndInvoiceLines(rawItems)
+            : { lines: [], total: 0 };
+        if (!finalizedLines.length || !Number.isSafeInteger(amount) || amount <= 0) {
             throw new RpcException({ statusCode: 400, message: "Hóa đơn trả trước phải có ít nhất một dịch vụ có giá trị hợp lệ." });
         }
         const existing = await this.prisma.invoice.findFirst({
-            where: { contractId: input.contractId, purpose: "CONTRACT_PREPAYMENT" },
-            select: { id: true, status: true, billingPeriodId: true },
+            where: {
+                contractId: input.contractId,
+                purpose: "CONTRACT_PREPAYMENT",
+                status: { not: "CANCELLED" },
+            },
+            select: {
+                id: true,
+                invoiceNumber: true,
+                status: true,
+                purpose: true,
+                total: true,
+                revision: true,
+                billingPeriodId: true,
+            },
         });
         if (existing) {
             if (input.billingPeriodId && !existing.billingPeriodId) {
@@ -266,7 +300,14 @@ export class CustomerInvoicesService {
                     data: { billingPeriodId: input.billingPeriodId },
                 });
             }
-            return { id: existing.id, status: existing.status };
+            return {
+                id: existing.id,
+                invoiceNumber: existing.invoiceNumber,
+                status: existing.status,
+                purpose: existing.purpose,
+                total: Number(existing.total),
+                revision: existing.revision,
+            };
         }
 
         const now = new Date();
@@ -289,10 +330,11 @@ export class CustomerInvoicesService {
                             requiredPaymentCount: input.requiredPaymentCount,
                             createdAt: now,
                             updatedAt: now,
-                            items: { create: items.map((item) => ({ ...item, createdAt: now })) },
+                            items: { create: finalizedLines.map((item) => ({ ...item, createdAt: now })) },
                         },
                         select: {
                             id: true,
+                            invoiceNumber: true,
                             status: true,
                             contractId: true,
                             providerId: true,
@@ -303,12 +345,31 @@ export class CustomerInvoicesService {
                         },
                     });
                     await this.syncProducer?.enqueueInvoiceSummarySynced(tx, created);
-                    return { id: created.id, status: created.status };
+                    return {
+                        id: created.id,
+                        invoiceNumber: created.invoiceNumber,
+                        status: created.status,
+                        purpose: created.purpose,
+                        total: Number(created.total),
+                        revision: created.revision,
+                    };
                 });
             } catch (error) {
                 const duplicate = await this.prisma.invoice.findFirst({
-                    where: { contractId: input.contractId, purpose: "CONTRACT_PREPAYMENT" },
-                    select: { id: true, status: true, billingPeriodId: true },
+                    where: {
+                        contractId: input.contractId,
+                        purpose: "CONTRACT_PREPAYMENT",
+                        status: { not: "CANCELLED" },
+                    },
+                    select: {
+                        id: true,
+                        invoiceNumber: true,
+                        status: true,
+                        purpose: true,
+                        total: true,
+                        revision: true,
+                        billingPeriodId: true,
+                    },
                 });
                 if (duplicate) {
                     if (input.billingPeriodId && !duplicate.billingPeriodId) {
@@ -317,7 +378,14 @@ export class CustomerInvoicesService {
                             data: { billingPeriodId: input.billingPeriodId },
                         });
                     }
-                    return { id: duplicate.id, status: duplicate.status };
+                    return {
+                        id: duplicate.id,
+                        invoiceNumber: duplicate.invoiceNumber,
+                        status: duplicate.status,
+                        purpose: duplicate.purpose,
+                        total: Number(duplicate.total),
+                        revision: duplicate.revision,
+                    };
                 }
 
                 if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002" && attempt < 4) {
@@ -343,10 +411,30 @@ export class CustomerInvoicesService {
         }
 
         const existing = await this.prisma.invoice.findFirst({
-            where: { contractId: input.contractId, purpose: "CONTRACT_DEPOSIT" },
-            select: { id: true, status: true },
+            where: {
+                contractId: input.contractId,
+                purpose: "CONTRACT_DEPOSIT",
+                status: { not: "CANCELLED" },
+            },
+            select: {
+                id: true,
+                invoiceNumber: true,
+                status: true,
+                purpose: true,
+                total: true,
+                revision: true,
+            },
         });
-        if (existing) return existing;
+        if (existing) {
+            return {
+                id: existing.id,
+                invoiceNumber: existing.invoiceNumber,
+                status: existing.status,
+                purpose: existing.purpose,
+                total: Number(existing.total),
+                revision: existing.revision,
+            };
+        }
 
         const now = new Date();
         const month = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
@@ -378,6 +466,7 @@ export class CustomerInvoicesService {
                         },
                         select: {
                             id: true,
+                            invoiceNumber: true,
                             status: true,
                             contractId: true,
                             providerId: true,
@@ -388,14 +477,41 @@ export class CustomerInvoicesService {
                         },
                     });
                     await this.syncProducer?.enqueueInvoiceSummarySynced(tx, created);
-                    return { id: created.id, status: created.status };
+                    return {
+                        id: created.id,
+                        invoiceNumber: created.invoiceNumber,
+                        status: created.status,
+                        purpose: created.purpose,
+                        total: Number(created.total),
+                        revision: created.revision,
+                    };
                 });
             } catch (error) {
                 const duplicate = await this.prisma.invoice.findFirst({
-                    where: { contractId: input.contractId, purpose: "CONTRACT_DEPOSIT" },
-                    select: { id: true, status: true },
+                    where: {
+                        contractId: input.contractId,
+                        purpose: "CONTRACT_DEPOSIT",
+                        status: { not: "CANCELLED" },
+                    },
+                    select: {
+                        id: true,
+                        invoiceNumber: true,
+                        status: true,
+                        purpose: true,
+                        total: true,
+                        revision: true,
+                    },
                 });
-                if (duplicate) return duplicate;
+                if (duplicate) {
+                    return {
+                        id: duplicate.id,
+                        invoiceNumber: duplicate.invoiceNumber,
+                        status: duplicate.status,
+                        purpose: duplicate.purpose,
+                        total: Number(duplicate.total),
+                        revision: duplicate.revision,
+                    };
+                }
 
                 if (
                     error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -788,7 +904,8 @@ export class CustomerInvoicesService {
 
         const amountItems = invoice.items.map((item, index) => {
             const itemAmount = Number(item.amount);
-            if (!Number.isFinite(itemAmount) || itemAmount < 0) {
+            const isAdjustment = isVndRoundingAdjustmentLine(item);
+            if (!Number.isFinite(itemAmount) || (!isAdjustment && itemAmount < 0)) {
                 throw new RpcException({
                     statusCode: 400,
                     message: "Chi tiết hóa đơn có số tiền không hợp lệ.",
@@ -804,7 +921,17 @@ export class CustomerInvoicesService {
             };
         });
 
+        const hasFractionalOrAdjustment = invoice.items.some((item) => {
+            const itemAmount = Number(item.amount);
+            return (
+                isVndRoundingAdjustmentLine(item) ||
+                !Number.isInteger(itemAmount) ||
+                itemAmount <= 0
+            );
+        });
+
         const payOsItems =
+            !hasFractionalOrAdjustment &&
             amountItems.length > 0 &&
             amountItems.reduce((sum, item) => sum + item.price, 0) === amount
                 ? amountItems
@@ -886,6 +1013,7 @@ export class CustomerInvoicesService {
         const payment = invoice.payments[0];
         if (
             !payment ||
+            !payment.paymentLinkId ||
             payment.status !== "PENDING" ||
             invoice.status === "PAID" ||
             !["UNPAID", "OVERDUE"].includes(invoice.status)

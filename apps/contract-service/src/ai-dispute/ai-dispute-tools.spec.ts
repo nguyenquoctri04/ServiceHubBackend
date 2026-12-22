@@ -2,6 +2,7 @@ import {
   AiDisputeToolsService,
 } from './ai-dispute.tools';
 import { AiDisputeWorker } from './ai-dispute.worker';
+import { AiDisputeLeasedWorker } from './ai-dispute-leased.worker';
 import { AiDisputeService } from './ai-dispute.service';
 import { ContractRagService } from './contract-rag.service';
 import { EvidenceCollectorService } from './evidence-collector.service';
@@ -766,5 +767,119 @@ describe('AiDisputeToolsService, AiDisputeWorker & Shadow Mode 10-Trap Suite', (
         }),
       }),
     );
+  });
+
+  it('Model B LeasedWorkItem + Projection: AiDisputeWorker hands off AI pipeline via acceptLeased, AiDisputeLeasedWorker completes it, and AiDisputeToolsService reads ContractInvoiceSummaryProjection', async () => {
+    const captured: any[] = [];
+    const leasedPrisma: any = {
+      ...mockPrisma,
+      $queryRaw: jest.fn(),
+      $transaction: jest.fn(async (cb: any) => cb(leasedPrisma)),
+    };
+    const leasedInbox: any = {
+      acceptLeased: jest.fn(async (_tx: any, params: any) => {
+        captured.push(params);
+        return { duplicate: false };
+      }),
+      claimLeasedBatch: jest.fn(async () =>
+        captured.length
+          ? [
+              {
+                consumerName: 'ai-dispute-dossier-worker',
+                source: 'servicehub.contract',
+                messageId: '11111111-1111-4111-8111-111111111111',
+                claimGeneration: 1n,
+                payload: captured[0].payload,
+              },
+            ]
+          : [],
+      ),
+      markExternalStatus: jest.fn().mockResolvedValue(true),
+      completeLeased: jest.fn().mockResolvedValue(true),
+    };
+    const projSvc: any = {
+      isProjectionReady: jest.fn().mockResolvedValue(true),
+      getInvoiceSummariesByContract: jest.fn().mockResolvedValue({
+        data: [
+          { id: 'inv-1', status: 'OVERDUE', total: 400_000 },
+          { id: 'inv-2', status: 'UNPAID', total: 200_000 },
+        ],
+      }),
+    };
+
+    const toolsWithProj = new AiDisputeToolsService(
+      mockRagService,
+      {} as any,
+      {} as any,
+      mockSecureRpc,
+      projSvc,
+    );
+    const toolRes = await toolsWithProj.executeReadOnlyTool(
+      'get_contract_billing_summary',
+      {},
+      { caseId: 'c1', contractId: 'ctr-1', providerId: 'prv-1' },
+      createEntityVault(),
+    );
+    expect(toolRes.result.overdueCount).toBe(1);
+    expect(toolRes.result.totalOverdueAmount).toBe(400_000);
+    expect(toolRes.result.source).toBe('cqrs_projection');
+    expect(mockSecureRpc.send).not.toHaveBeenCalled();
+
+    const evidenceCollector = new EvidenceCollectorService(
+      leasedPrisma,
+      {} as any,
+      mockSecureRpc,
+      { get: () => 'servicehub-cloud' } as any,
+    );
+    const leasedWorkerHost = new AiDisputeWorker(
+      leasedPrisma,
+      leasedInbox,
+      evidenceCollector,
+      mockRagService,
+      new PenaltyCapValidatorService(),
+      new RuleBasedTimelineBuilder(),
+      toolsWithProj,
+      {} as any,
+      {} as any,
+      {} as any,
+      mockSecureRpc,
+      mockGeminiClient,
+      projSvc,
+    );
+    const executeSpy = jest
+      .spyOn(leasedWorkerHost, 'executeRequestedDossierPipeline')
+      .mockResolvedValueOnce(undefined);
+
+    await leasedWorkerHost.handleRequestedEvent({
+      id: '11111111-1111-4111-8111-111111111111',
+      specVersion: '1.0',
+      eventType: 'ai.dispute.requested.v1',
+      source: 'servicehub.contract',
+      subject: 'case-modelb',
+      orderingKey: 'contract-1',
+      aggregateType: 'ViolationCase',
+      aggregateId: '22222222-2222-4222-8222-222222222222',
+      aggregateRevision: 1,
+      payload: {
+        caseId: '22222222-2222-4222-8222-222222222222',
+        adminId: 'admin-1',
+        expectedJobTimestamp: new Date().toISOString(),
+      },
+      occurredAt: new Date().toISOString(),
+    });
+    expect(leasedInbox.acceptLeased).toHaveBeenCalledTimes(1);
+    expect(executeSpy).not.toHaveBeenCalled();
+
+    const leasedWorker = new AiDisputeLeasedWorker(leasedPrisma, leasedInbox, leasedWorkerHost);
+    const done = await leasedWorker.tick(3);
+    expect(done).toBe(1);
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(leasedInbox.markExternalStatus).toHaveBeenCalledWith(
+      leasedPrisma,
+      expect.objectContaining({ claimGeneration: 1n }),
+      'SENT',
+    );
+    expect(leasedInbox.completeLeased).toHaveBeenCalledTimes(1);
+    leasedWorker.onModuleDestroy();
   });
 });

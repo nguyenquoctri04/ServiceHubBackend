@@ -554,7 +554,7 @@ export class PayoutsService {
         const oldUnpaidCount = await this.prisma.invoice.count({
             where: {
                 contractId: input.previousContractId,
-                status: { not: "PAID" },
+                status: { notIn: ["PAID", "CANCELLED"] },
             },
         });
         if (oldUnpaidCount === 0)
@@ -596,7 +596,7 @@ export class PayoutsService {
             const currentUnpaidCount = await tx.invoice.count({
                 where: {
                     contractId: input.previousContractId,
-                    status: { not: "PAID" },
+                    status: { notIn: ["PAID", "CANCELLED"] },
                 },
             });
             if (currentUnpaidCount === 0) return;
@@ -609,7 +609,13 @@ export class PayoutsService {
                         in: ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"],
                     },
                 },
-                include: { settlementPlan: true },
+                include: {
+                    settlementPlan: true,
+                    payments: {
+                        where: { status: "SUCCESS" },
+                        select: { paymentMethod: true },
+                    },
+                },
             });
 
             for (const invoice of currentPaidUpfront) {
@@ -640,6 +646,17 @@ export class PayoutsService {
                     orderBy: { completedAt: "desc" },
                 });
                 if (!source) {
+                    if (
+                        (invoice as any).payments?.some(
+                            (p: { paymentMethod: string }) =>
+                                p.paymentMethod === "CASH",
+                        )
+                    ) {
+                        this.logger.warn(
+                            `Paid renewal invoice ${invoice.id} was collected via direct CASH; skipping platform PayOS refund ledger.`,
+                        );
+                        continue;
+                    }
                     throw new Error(
                         `Paid renewal invoice ${invoice.id} has no successful ${sourceType} ledger; renewal cancellation was rolled back.`,
                     );
@@ -1273,6 +1290,46 @@ export class PayoutsService {
                         updatedAt: now,
                     },
                 });
+
+                if (
+                    status === "SUCCEEDED" &&
+                    ledger.invoiceId &&
+                    (tx as any).refundReservation?.updateMany
+                ) {
+                    const keyCandidates = [
+                        ledger.referenceId,
+                        ledger.idempotencyKey,
+                    ].filter((v): v is string => Boolean(v));
+                    if (keyCandidates.length > 0 || ledger.violationCaseId) {
+                        await (tx as any).refundReservation.updateMany({
+                            where: {
+                                invoiceId: ledger.invoiceId,
+                                status: {
+                                    in: [
+                                        "RESERVED",
+                                        "SUBMITTED",
+                                        "UNKNOWN",
+                                        "RECONCILIATION_REQUIRED",
+                                    ],
+                                },
+                                OR: [
+                                    ...(keyCandidates.length > 0
+                                        ? [{ idempotencyKey: { in: keyCandidates } }]
+                                        : []),
+                                    ...(ledger.violationCaseId
+                                        ? [{ violationCaseId: ledger.violationCaseId }]
+                                        : []),
+                                ],
+                            },
+                            data: {
+                                status: "COMMITTED",
+                                transactionState: "SUCCEEDED",
+                                providerRefundId:
+                                    transaction.id ?? ledger.externalTransactionId ?? undefined,
+                            },
+                        });
+                    }
+                }
             }
         });
     }

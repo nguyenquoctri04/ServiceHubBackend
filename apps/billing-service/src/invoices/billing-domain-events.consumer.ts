@@ -5,6 +5,7 @@ import { BillingEventPatterns, EventEnvelope, InboxService, OutboxService, Secur
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { PrismaService } from '../prisma/prisma.service';
 import { BillingProjectionProducerService } from '../projections/billing-projection-producer.service';
+import { roundVndAmount, roundVndHalfUp } from './vnd-rounding.util';
 
 function startOfVietnamDay(value: Date): Date {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(value);
@@ -125,11 +126,12 @@ export class BillingDomainEventsConsumer {
           }, 0);
         }
         if (Number.isFinite(charge) && charge > 0) {
-          finalCharges.push({ servicePriceId: service.servicePriceId, amount: Math.round(charge) });
+          finalCharges.push({ servicePriceId: service.servicePriceId, amount: roundVndAmount(charge) });
         }
       }
 
-      const grossAmount = finalCharges.reduce((sum, charge) => sum + charge.amount, 0);
+      const rawGrossAmount = finalCharges.reduce((sum, charge) => sum + charge.amount, 0);
+      const grossAmount = roundVndHalfUp(rawGrossAmount);
       const paidDeposit = await this.prisma.ledger.aggregate({
         where: {
           type: 'DEPOSIT',
@@ -207,7 +209,7 @@ export class BillingDomainEventsConsumer {
           const invoiceNumber = `HDTT-${month}-${String(randomInt(1, 100000)).padStart(5, '0')}`;
           try {
             created = await this.prisma.$transaction(async (tx) => {
-              const duplicate = await tx.invoice.findFirst({ where: { contractId, purpose: 'CONTRACT_SETTLEMENT' }, select: { id: true } });
+              const duplicate = await tx.invoice.findFirst({ where: { contractId, purpose: 'CONTRACT_SETTLEMENT', status: { not: 'CANCELLED' } }, select: { id: true } });
               if (duplicate) return true;
               const created = await tx.invoice.create({
                 data: {
@@ -234,7 +236,7 @@ export class BillingDomainEventsConsumer {
               return true;
             });
           } catch (error: any) {
-            const duplicate = await this.prisma.invoice.findFirst({ where: { contractId, purpose: 'CONTRACT_SETTLEMENT' }, select: { id: true } });
+            const duplicate = await this.prisma.invoice.findFirst({ where: { contractId, purpose: 'CONTRACT_SETTLEMENT', status: { not: 'CANCELLED' } }, select: { id: true } });
             if (duplicate) { created = true; break; }
             if (error?.code === 'P2002' && attempt < 4) continue;
             throw error;
@@ -377,7 +379,9 @@ export class BillingDomainEventsConsumer {
   }
 
   /**
-   * Xử lý giải tỏa tiền bảo lãnh / ký quỹ khi nghiệm thu tự động hoặc hết bảo hành.
+   * Ghi nhận sự kiện giải tỏa bảo lãnh / nghiệm thu im lặng theo Inbox idempotency.
+   * Không tự tạo bút toán SUCCEEDED giả lập khi không có giao dịch thu/chi PayOS thực tế
+   * để tránh sai lệch tổng thu/số dư hoàn/chi trả của Provider.
    */
   async handleEscrowOrWarrantyRelease(
     envelope: EventEnvelope<{
@@ -385,8 +389,10 @@ export class BillingDomainEventsConsumer {
       providerId: string;
       customerId?: string;
       retainedDepositAmount?: number;
+      amountToRelease?: number;
       amount?: number;
       executionId?: string;
+      reason?: string;
     }>,
   ): Promise<void> {
     const consumerName = 'billing-release-settlement-consumer';
@@ -401,34 +407,12 @@ export class BillingDomainEventsConsumer {
 
     try {
       const payload = envelope.payload || ({} as any);
-      const releaseAmount = Number(payload.retainedDepositAmount ?? payload.amount ?? 0);
-      if (payload.providerId && Number.isFinite(releaseAmount) && releaseAmount > 0) {
-        const isWarrantyRelease = envelope.eventType === BillingEventPatterns.WARRANTY_DEPOSIT_RELEASED;
-        const referenceId = `${isWarrantyRelease ? 'WARRANTY_RELEASE' : 'ESCROW_RELEASE'}:${payload.executionId || envelope.id}`;
-        await this.prisma.$transaction(async (tx) => {
-          const existing = await tx.ledger.findUnique({ where: { referenceId } });
-          if (existing) return;
-
-          const now = new Date();
-          await tx.ledger.create({
-            data: {
-              providerId: payload.providerId,
-              invoiceId: null,
-              payoutBatchId: null,
-              type: isWarrantyRelease ? 'REFUND' : 'INCOME',
-              amount: releaseAmount,
-              currency: 'VND',
-              status: 'SUCCEEDED',
-              referenceId,
-              idempotencyKey: `REL_IDEMP:${envelope.id}`,
-              createdAt: now,
-              updatedAt: now,
-              completedAt: now,
-            },
-          });
-        });
-      }
-
+      const releaseAmount = Number(
+        payload.retainedDepositAmount ?? payload.amountToRelease ?? payload.amount ?? 0,
+      );
+      this.logger.log(
+        `[ReleaseAck] Ghi nhận ${envelope.eventType} cho hợp đồng ${payload.contractId || envelope.aggregateId} (amount=${Number.isFinite(releaseAmount) ? releaseAmount : 0}).`,
+      );
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
     } catch (err: any) {
       this.logger.error(`[handleEscrowOrWarrantyRelease] Failed ${envelope.id}: ${err?.message || err}`);
@@ -437,7 +421,110 @@ export class BillingDomainEventsConsumer {
     }
   }
 
-  /** Tạo ledger hoàn cọc cho khách hàng để worker payout hằng ngày xử lý. */
+  /** Tạo ledger hoàn cọc idempotent theo contractId từ TRIG_DEPOSIT_REFUND_DUE (không hoàn trùng với tất toán/cọc dư). */
+  async handleDepositRefundRequested(
+    envelope: EventEnvelope<{
+      contractId: string;
+      providerId?: string;
+      customerId?: string;
+      depositAmount?: number;
+      reason?: string;
+      executionId?: string;
+    }>,
+  ): Promise<void> {
+    const consumerName = 'billing-deposit-refund-consumer';
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId: envelope.id,
+      eventType: envelope.eventType,
+      producer: envelope.source || 'servicehub.contract',
+      orderingKey: envelope.orderingKey,
+    });
+    if (!claimed) return;
+
+    try {
+      const payload = envelope.payload || ({} as any);
+      const contractId = payload.contractId || envelope.aggregateId;
+      if (!contractId) {
+        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+        return;
+      }
+
+      const existingSettlement = await this.prisma.invoice.findFirst({
+        where: {
+          contractId,
+          purpose: 'CONTRACT_SETTLEMENT',
+          status: { not: 'CANCELLED' },
+        },
+        select: { id: true },
+      });
+      if (existingSettlement) {
+        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+        return;
+      }
+
+      const refundReference = `CONTRACT_DEPOSIT_REFUND:${contractId}`;
+      const surplusReference = `CONTRACT_DEPOSIT_SURPLUS_REFUND:${contractId}`;
+      const existingRefund = await this.prisma.ledger.findFirst({
+        where: { referenceId: { in: [refundReference, surplusReference] } },
+        select: { id: true },
+      });
+      if (!existingRefund) {
+        const paidDeposit = await this.prisma.ledger.aggregate({
+          where: {
+            type: 'DEPOSIT',
+            status: 'SUCCEEDED',
+            invoice: { is: { contractId, purpose: 'CONTRACT_DEPOSIT' } },
+          },
+          _sum: { amount: true },
+        });
+        const collectedDeposit = Math.max(0, Number(paidDeposit._sum.amount ?? 0));
+        const requestedDeposit = Number(payload.depositAmount ?? collectedDeposit);
+        const refundAmount = Math.round(
+          Math.min(
+            collectedDeposit,
+            Number.isFinite(requestedDeposit) && requestedDeposit > 0
+              ? requestedDeposit
+              : collectedDeposit,
+          ),
+        );
+
+        if (refundAmount > 0) {
+          const depositInvoice = await this.prisma.invoice.findFirst({
+            where: { contractId, purpose: 'CONTRACT_DEPOSIT', status: 'PAID' },
+            orderBy: { createdAt: 'asc' },
+            select: { id: true, providerId: true, customerId: true },
+          });
+          if (depositInvoice && (depositInvoice.customerId || payload.customerId)) {
+            await this.prisma.ledger.upsert({
+              where: { referenceId: refundReference },
+              create: {
+                providerId: depositInvoice.providerId || payload.providerId!,
+                customerId: depositInvoice.customerId || payload.customerId!,
+                invoiceId: depositInvoice.id,
+                type: 'REFUND',
+                amount: refundAmount,
+                currency: 'VND',
+                status: 'PENDING',
+                referenceId: refundReference,
+                idempotencyKey: refundReference,
+                errorMessage:
+                  payload.reason ||
+                  'Hoàn tiền cọc sau khi hợp đồng kết thúc; chờ khách hàng thanh toán đầy đủ hóa đơn.',
+              },
+              update: {},
+            });
+          }
+        }
+      }
+
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+    } catch (err: any) {
+      this.logger.error(`[handleDepositRefundRequested] Failed ${envelope.id}: ${err?.message || err}`);
+      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id).catch(() => undefined);
+      throw err;
+    }
+  }
 
   /**
    * Ghi nhận các sự kiện đối soát dịch vụ / phát sinh không có giao dịch tiền tệ trực tiếp để không mất ACK.

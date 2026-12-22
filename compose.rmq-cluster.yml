@@ -1,0 +1,77 @@
+name: servicehub_rmq_cluster
+services:
+  rmq1:
+    image: rabbitmq:4.4.2-management
+    container_name: sh-rmq-node1
+    hostname: rmq1
+    environment:
+      RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_CLUSTER_COOKIE:-servicehub_rmq442_cluster_cookie}
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-servicehub}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-servicehub_secret_2026}
+      RABBITMQ_NODENAME: rabbit@rmq1
+    volumes:
+      - ./docker/rabbitmq-cluster/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+    ports:
+      - "5674:5672"
+      - "15674:15672"
+    networks:
+      - rmq-cluster
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  rmq2:
+    image: rabbitmq:4.4.2-management
+    container_name: sh-rmq-node2
+    hostname: rmq2
+    depends_on:
+      rmq1:
+        condition: service_healthy
+    environment:
+      RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_CLUSTER_COOKIE:-servicehub_rmq442_cluster_cookie}
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-servicehub}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-servicehub_secret_2026}
+      RABBITMQ_NODENAME: rabbit@rmq2
+    volumes:
+      - ./docker/rabbitmq-cluster/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+    ports:
+      - "5675:5672"
+      - "15675:15672"
+    networks:
+      - rmq-cluster
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  rmq3:
+    image: rabbitmq:4.4.2-management
+    container_name: sh-rmq-node3
+    hostname: rmq3
+    depends_on:
+      rmq1:
+        condition: service_healthy
+    environment:
+      RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_CLUSTER_COOKIE:-servicehub_rmq442_cluster_cookie}
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-servicehub}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-servicehub_secret_2026}
+      RABBITMQ_NODENAME: rabbit@rmq3
+    volumes:
+      - ./docker/rabbitmq-cluster/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+    ports:
+      - "5676:5672"
+      - "15676:15672"
+    networks:
+      - rmq-cluster
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+networks:
+  rmq-cluster:
+    driver: bridge

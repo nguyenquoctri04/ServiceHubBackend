@@ -1,4 +1,4 @@
-import { Injectable, Optional, ConflictException, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, Optional, ConflictException, NotFoundException } from '@nestjs/common';
 import { RpcException } from '@nestjs/microservices';
 import { randomInt } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
@@ -12,6 +12,8 @@ import { RefundReservationService } from '../commands/refund-reservation.service
 
 @Injectable()
 export class InvoicesService {
+  private readonly logger = new Logger(InvoicesService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly outboxService: OutboxService,
@@ -340,6 +342,7 @@ export class InvoicesService {
               where: {
                 contractId: currentInvoice.contractId,
                 purpose: { in: ['CONTRACT_PREPAYMENT', 'CONTRACT_DEPOSIT'] },
+                status: { not: 'CANCELLED' },
               },
               _max: { requiredPaymentCount: true },
             });
@@ -377,6 +380,19 @@ export class InvoicesService {
                 paymentMethod: 'CASH',
                 paidAt: now,
               },
+            });
+          } else {
+            await this.syncProducer?.enqueueInvoiceSummarySynced(tx, {
+              id: currentInvoice.id,
+              contractId: currentInvoice.contractId,
+              providerId,
+              customerId: currentInvoice.customerId,
+              purpose: currentInvoice.purpose,
+              status: 'PAID',
+              total: currentInvoice.total,
+              paidAmount: Number(currentInvoice.total),
+              paidAt: now,
+              revision: (currentInvoice.revision || 1) + 1,
             });
           }
 
@@ -741,7 +757,16 @@ export class InvoicesService {
               purpose: { in: ['CONTRACT_PREPAYMENT', 'CONTRACT_DEPOSIT'] },
               status: 'PAID',
             },
-            select: { id: true, providerId: true, customerId: true, purpose: true },
+            select: {
+              id: true,
+              providerId: true,
+              customerId: true,
+              purpose: true,
+              payments: {
+                where: { status: 'SUCCESS' },
+                select: { paymentMethod: true },
+              },
+            },
           });
           for (const invoice of paidUpfrontInvoices) {
             if (!invoice.customerId) {
@@ -755,6 +780,12 @@ export class InvoicesService {
             });
             const refundAmount = Number(receivedLedger?.amount ?? 0);
             if (!Number.isSafeInteger(refundAmount) || refundAmount <= 0) {
+              if (invoice.payments?.some((p) => p.paymentMethod === 'CASH')) {
+                this.logger.warn(
+                  `Paid upfront invoice ${invoice.id} was collected via direct CASH; skipping platform PayOS refund ledger.`,
+                );
+                continue;
+              }
               throw new Error(`Paid upfront invoice ${invoice.id} has no valid successful ${sourceType} ledger.`);
             }
 
@@ -1393,7 +1424,7 @@ export class InvoicesService {
 
   async getContractInvoiceSettlementStatus(contractId: string) {
     const [totalInvoices, paidInvoices, unsettledInvoices] = await Promise.all([
-      this.prisma.invoice.count({ where: { contractId } }),
+      this.prisma.invoice.count({ where: { contractId, status: { not: 'CANCELLED' } } }),
       this.prisma.invoice.count({ where: { contractId, status: 'PAID' } }),
       this.prisma.invoice.count({
         where: { contractId, status: { in: ['UNPAID', 'OVERDUE'] } },

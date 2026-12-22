@@ -4,7 +4,9 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { getRabbitMqClientOptions, SERVICE_QUEUES } from '@app/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import { InvoicesModule } from '../invoices/invoices.module';
+import { PayOSModule } from '../payos/payos.module';
 import { BillingProjectionsModule } from '../projections/billing-projections.module';
+import { BillingLeasedWorker } from './billing-leased.worker';
 import { RefundReservationService } from './refund-reservation.service';
 import { BillingCommandsController } from './billing-commands.controller';
 
@@ -13,6 +15,7 @@ import { BillingCommandsController } from './billing-commands.controller';
   imports: [
     PrismaModule,
     InvoicesModule,
+    PayOSModule,
     BillingProjectionsModule,
     ClientsModule.registerAsync([
       {
@@ -28,7 +31,7 @@ import { BillingCommandsController } from './billing-commands.controller';
     ]),
   ],
   controllers: [BillingCommandsController],
-  providers: [RefundReservationService],
-  exports: [RefundReservationService],
+  providers: [RefundReservationService, BillingLeasedWorker],
+  exports: [RefundReservationService, BillingLeasedWorker],
 })
 export class BillingCommandsModule {}

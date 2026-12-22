@@ -8,6 +8,10 @@ import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { createHash, randomUUID } from 'node:crypto';
 import { ContractPdfRendererService } from './contract-pdf-renderer.service';
 import { ContractRealtimeService } from './contract-realtime.service';
+import {
+  CONTRACT_PROJECTION_NAMES,
+  ContractProjectionService,
+} from '../projections/contract-projection.service';
 import { ContractProjectionProducerService } from '../projections/contract-projection-producer.service';
 import { PenaltyCapValidatorService } from '../triggers/validators/penalty-cap-validator.service';
 import { SagaOrchestratorService } from '../sagas/saga-orchestrator.service';
@@ -157,7 +161,125 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     @Optional() @Inject('BILLING_SERVICE') private readonly billingClient?: ClientProxy,
     @Optional() private readonly syncProducer?: ContractProjectionProducerService,
     @Optional() private readonly sagaOrchestrator?: SagaOrchestratorService,
+    @Optional() private readonly projectionService?: ContractProjectionService,
   ) { }
+
+  private async resolveProviderRooms(providerId: string, roomIds: string[]): Promise<any[]> {
+    const uniqueIds = [...new Set(roomIds.filter(Boolean))];
+    if (!uniqueIds.length) return [];
+
+    const byId = new Map<string, any>();
+    if (
+      this.projectionService &&
+      (await this.projectionService.isProjectionReady(CONTRACT_PROJECTION_NAMES.ROOM))
+    ) {
+      const projRooms = await this.projectionService.getRoomsByIdsFromProjection(uniqueIds);
+      for (const r of projRooms) {
+        if (r.providerId === providerId) {
+          byId.set(r.id, r);
+        }
+      }
+    }
+
+    const missingIds = uniqueIds.filter((id) => !byId.has(id));
+    if (missingIds.length > 0) {
+      const rpcRooms = await this.secureRpc
+        .send<any[]>(
+          this.catalogClient,
+          { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER },
+          { providerId, roomIds: missingIds },
+        )
+        .catch(() => []);
+      for (const r of rpcRooms || []) {
+        if (r?.id) byId.set(r.id, r);
+      }
+    }
+    return uniqueIds.map((id) => byId.get(id)).filter(Boolean);
+  }
+
+  private async resolveUserDisplayIdentities(identityIds: string[]): Promise<CustomerIdentity[]> {
+    const uniqueIds = [...new Set(identityIds.filter(Boolean))];
+    if (!uniqueIds.length) return [];
+
+    const byId = new Map<string, CustomerIdentity>();
+    if (
+      this.projectionService &&
+      (await this.projectionService.isProjectionReady(CONTRACT_PROJECTION_NAMES.USER_DISPLAY))
+    ) {
+      const projUsers = await this.projectionService.getUserDisplaysByIdsFromProjection(uniqueIds);
+      for (const u of projUsers) {
+        byId.set(u.id, { id: u.id, fullName: u.fullName });
+      }
+    }
+
+    const missingIds = uniqueIds.filter((id) => !byId.has(id));
+    if (missingIds.length > 0) {
+      const rpcUsers = await this.secureRpc
+        .send<CustomerIdentity[]>(
+          this.identityClient,
+          { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
+          { identityIds: missingIds },
+        )
+        .catch(() => []);
+      for (const u of rpcUsers || []) {
+        if (u?.id) byId.set(u.id, u);
+      }
+    }
+    return uniqueIds.map((id) => byId.get(id)).filter((u): u is CustomerIdentity => Boolean(u));
+  }
+
+  private async resolveProviderCatalogPrices(
+    providerId: string,
+    priceIds: string[],
+    options?: { throwOnRpcError?: boolean },
+  ): Promise<any[]> {
+    const uniqueIds = [...new Set(priceIds.filter(Boolean))];
+    if (!uniqueIds.length) return [];
+
+    const byId = new Map<string, any>();
+    if (
+      this.projectionService &&
+      (await this.projectionService.isProjectionReady(CONTRACT_PROJECTION_NAMES.CATALOG_PRICE))
+    ) {
+      const projRes = await this.projectionService.getCatalogPricesFromProjection(uniqueIds);
+      for (const row of projRes.data || []) {
+        if (row.providerId === providerId) {
+          byId.set(row.id, {
+            id: row.id,
+            price: row.price,
+            unit: row.unit,
+            service: {
+              id: row.serviceId,
+              name: row.serviceName,
+              serviceType: row.serviceType,
+              status: row.serviceStatus,
+              roomTypeId: row.roomTypeId,
+              contractTemplateId: row.contractTemplateId,
+              billingRule: row.billingRuleJson ?? null,
+              requirements: Array.isArray(row.requirementsJson) ? row.requirementsJson : [],
+            },
+          });
+        }
+      }
+    }
+
+    const missingIds = uniqueIds.filter((id) => !byId.has(id));
+    if (missingIds.length > 0) {
+      const rpcPromise = this.secureRpc.send<any[]>(
+        this.catalogClient,
+        { cmd: CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER },
+        { providerId, priceIds: missingIds },
+        10_000,
+      );
+      const rpcPrices = options?.throwOnRpcError
+        ? await rpcPromise
+        : await rpcPromise.catch(() => []);
+      for (const p of rpcPrices || []) {
+        if (p?.id) byId.set(p.id, p);
+      }
+    }
+    return uniqueIds.map((id) => byId.get(id)).filter(Boolean);
+  }
 
   private runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
     return this.syncProducer ? this.syncProducer.runInTx(fn) : fn(this.prisma);
@@ -1635,20 +1757,8 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           { identityIds: missingCustomerIds },
         ).catch(() => [])
         : [],
-      roomIds.length > 0
-        ? this.secureRpc.send<any[]>(
-          this.catalogClient,
-          { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER },
-          { providerId, roomIds },
-        ).catch(() => [])
-        : [],
-      priceIds.length > 0
-        ? this.secureRpc.send<any[]>(
-          this.catalogClient,
-          { cmd: CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER },
-          { providerId, priceIds },
-        ).catch(() => [])
-        : [],
+      roomIds.length > 0 ? this.resolveProviderRooms(providerId, roomIds) : [],
+      priceIds.length > 0 ? this.resolveProviderCatalogPrices(providerId, priceIds) : [],
     ]);
     const identitiesById = new Map<string, any>([
       ...preloadedMap.entries(),
@@ -2093,20 +2203,8 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     const customerIds = contracts.map((contract) => contract.customerId);
     const roomIds = contracts.flatMap((contract) => contract.roomId ? [contract.roomId] : []);
     const [identities, rooms] = await Promise.all([
-      customerIds.length > 0
-        ? this.secureRpc.send<CustomerIdentity[]>(
-          this.identityClient,
-          { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
-          { identityIds: customerIds },
-        ).catch(() => [])
-        : [],
-      roomIds.length > 0
-        ? this.secureRpc.send<any[]>(
-          this.catalogClient,
-          { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER },
-          { providerId, roomIds },
-        ).catch(() => [])
-        : [],
+      customerIds.length > 0 ? this.resolveUserDisplayIdentities(customerIds) : [],
+      roomIds.length > 0 ? this.resolveProviderRooms(providerId, roomIds) : [],
     ]);
     const identitiesById = new Map<string, CustomerIdentity>(
       identities.map((identity) => [identity.id, identity] as const),
@@ -2141,13 +2239,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       orderBy: { createdAt: 'desc' },
     });
     const customerIds = [...new Set(contracts.map((c) => c.customerId))];
-    const identities = customerIds.length > 0
-      ? await this.secureRpc.send<CustomerIdentity[]>(
-        this.identityClient,
-        { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
-        { identityIds: customerIds },
-      ).catch(() => [])
-      : [];
+    const identities = customerIds.length > 0 ? await this.resolveUserDisplayIdentities(customerIds) : [];
     const identitiesById = new Map(identities.map((identity) => [identity.id, identity] as const));
     return contracts.map((contract) => {
       const customer = identitiesById.get(contract.customerId);
@@ -2226,13 +2318,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     });
 
     const customerIds = [...new Set(restrictions.flatMap((restriction) => restriction.customerId ? [restriction.customerId] : []))];
-    const identities = customerIds.length > 0
-      ? await this.secureRpc.send<CustomerIdentity[]>(
-        this.identityClient,
-        { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
-        { identityIds: customerIds },
-      ).catch(() => [])
-      : [];
+    const identities = customerIds.length > 0 ? await this.resolveUserDisplayIdentities(customerIds) : [];
     const identitiesById = new Map(identities.map((identity) => [identity.id, identity]));
 
     return restrictions.map((restriction) => {
@@ -2697,6 +2783,26 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       }
 
       const now = new Date();
+      if (!fullySigned) {
+        this.logger.warn(`[handleInvoicePaidEvent] Hợp đồng ${contractId} đã thanh toán nhưng chưa đủ chữ ký số.`);
+        await this.prisma.$transaction(async (tx) => {
+          await this.outboxService.publishLocal(tx, {
+            aggregateType: 'Contract',
+            aggregateId: contract.id,
+            aggregateRevision: contract.revision,
+            orderingKey: contract.id,
+            eventType: ContractEventPatterns.ACTIVATION_FAILED,
+            payload: {
+              contractId: contract.id,
+              invoiceId,
+              reason: 'Chưa hoàn tất chữ ký số 2 bên trước khi kích hoạt.',
+            },
+          });
+        });
+        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+        return;
+      }
+
       const today = new Intl.DateTimeFormat('en-CA', {
         timeZone: 'Asia/Ho_Chi_Minh',
         year: 'numeric',
@@ -2764,26 +2870,6 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
           return;
         }
-      }
-
-      if (!fullySigned) {
-        this.logger.warn(`[handleInvoicePaidEvent] Hợp đồng ${contractId} đã thanh toán nhưng chưa đủ chữ ký số.`);
-        await this.prisma.$transaction(async (tx) => {
-          await this.outboxService.publishLocal(tx, {
-            aggregateType: 'Contract',
-            aggregateId: contract.id,
-            aggregateRevision: contract.revision,
-            orderingKey: contract.id,
-            eventType: ContractEventPatterns.ACTIVATION_FAILED,
-            payload: {
-              contractId: contract.id,
-              invoiceId,
-              reason: 'Chưa hoàn tất chữ ký số 2 bên trước khi kích hoạt.',
-            },
-          });
-        });
-        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
-        return;
       }
 
       // Đã đủ điều kiện: Chuyển sang ACTIVE và phát Outbox ContractEventPatterns.ACTIVATED
@@ -4085,12 +4171,9 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
 
     let prices: Array<{ id: string; service?: { billingRule?: { billingFrequency?: string } | null } | null }>;
     try {
-      prices = await this.secureRpc.send<any[]>(
-        this.catalogClient,
-        { cmd: CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER },
-        { providerId, priceIds },
-        10_000,
-      );
+      prices = await this.resolveProviderCatalogPrices(providerId, priceIds, {
+        throwOnRpcError: true,
+      });
     } catch (error) {
       this.logger.warn(`Could not verify billing frequency for deposit validation: ${(error as any)?.message || error}`);
       throw new RpcException({

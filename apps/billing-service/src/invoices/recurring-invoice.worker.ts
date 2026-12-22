@@ -8,9 +8,10 @@ import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { NotificationPatterns } from "@app/common/constants/notification.patterns";
 import { PrismaService } from "../prisma/prisma.service";
 import { BillingProjectionProducerService } from "../projections/billing-projection-producer.service";
+import { finalizeVndInvoiceLines, roundVndAmount } from "./vnd-rounding.util";
 
-// Tạm bật để test hóa đơn khi chưa có chỉ số. Đổi thành false để dùng dữ liệu thật.
-const isTest = true;
+// Mặc định dùng chỉ số công tơ thật; chỉ bật synthetic usage khi gán env TEST.
+const isTest = process.env.RECURRING_INVOICE_SYNTHETIC_METER_TEST === "true";
 const TEST_METERED_USAGE_QUANTITY = 1;
 
 function calculateTieredAmount(quantity: number, tiers: Array<{ fromValue: number | null; toValue: number | null; price: number }>, basePrice: number) {
@@ -243,22 +244,27 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                     // A service with no recorded consumption contributes no metered line.
                         if (isMetered && quantity <= 0) continue;
                         const tiers = Array.isArray(detail.tiers) ? detail.tiers : [];
-                        const amount = isMetered
-                            ? calculateTieredAmount(quantity, tiers, unitPrice)
-                            : quantity * unitPrice;
+                        const exactAmount = roundVndAmount(
+                            isMetered
+                                ? calculateTieredAmount(quantity, tiers, unitPrice)
+                                : quantity * unitPrice,
+                        );
+                        if (!Number.isFinite(exactAmount) || exactAmount <= 0) continue;
                         items.push({
                             servicePriceId: service.servicePriceId,
                             quantity,
                             unit: detail.unit || "Lần",
-                            unitPrice: quantity > 0 ? amount / quantity : unitPrice,
-                            amount: new Prisma.Decimal(amount).toNumber(),
+                            unitPrice:
+                                isMetered && tiers.length > 0 && quantity > 0
+                                    ? roundVndAmount(exactAmount / quantity)
+                                    : roundVndAmount(unitPrice),
+                            amount: exactAmount,
                         });
                     }
                     if (items.length === 0) {
                         result.skipped++;
                         continue;
                     }
-                    const total = items.reduce((sum, item) => sum + item.amount, 0);
                     const periodStart = new Date(candidate.billingPeriod.periodStart);
                     const now = new Date();
 
@@ -278,7 +284,8 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                                 const duplicateIds = new Set(duplicateLines.map((item) => item.servicePriceId).filter(Boolean));
                                 const freshItems = items.filter((item) => !duplicateIds.has(item.servicePriceId));
                                 if (freshItems.length === 0) return false;
-                                const freshTotal = freshItems.reduce((sum, item) => sum + item.amount, 0);
+                                const { lines: finalizedLines, total: freshTotal } = finalizeVndInvoiceLines(freshItems);
+                                if (!Number.isSafeInteger(freshTotal) || freshTotal <= 0) return false;
                                 const created = await tx.invoice.create({
                                     data: {
                                         invoiceNumber,
@@ -292,7 +299,7 @@ export class RecurringInvoiceWorker implements OnModuleInit, OnModuleDestroy {
                                         revision: 1,
                                         createdAt: now,
                                         updatedAt: now,
-                                        items: { create: freshItems.map((item) => ({
+                                        items: { create: finalizedLines.map((item) => ({
                                             servicePriceId: item.servicePriceId,
                                             quantity: item.quantity,
                                             unit: item.unit,

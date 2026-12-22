@@ -1255,4 +1255,95 @@ describe('ProviderContractsService', () => {
       ).rejects.toThrow(RpcException);
     });
   });
+
+  describe('handleInvoicePaidEvent renewal signature gate', () => {
+    it('blocks renewal contract starting today when signatures are incomplete instead of launching ContractRenewalFinalizationSaga', async () => {
+      const todayIso = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Ho_Chi_Minh',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date());
+
+      const prisma: any = {
+        sagaInstance: {},
+        outboxMessage: {},
+        contract: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'ctr-ren-1',
+            providerId: 'prov-1',
+            customerId: 'cust-1',
+            status: 'PENDING_PAYMENT',
+            requireSignature: true,
+            startDate: new Date(`${todayIso}T00:00:00.000Z`),
+            revision: 3,
+            renewedFromContractId: 'ctr-old-1',
+            files: [{ id: 'file-1' }],
+          }),
+          updateMany: jest.fn(),
+        },
+        $transaction: jest.fn((cb: any) => cb(prisma)),
+      };
+      const secureRpc = {
+        send: jest.fn().mockResolvedValue({ providerSigned: true, customerSigned: false }),
+      };
+      const outboxService = { publishLocal: jest.fn().mockResolvedValue({ id: 'out-1' }) };
+      const inboxService = {
+        claim: jest.fn().mockResolvedValue(true),
+        markProcessed: jest.fn().mockResolvedValue(undefined),
+        markFailed: jest.fn().mockResolvedValue(undefined),
+      };
+      const sagaOrchestrator = {
+        startContractRenewalFinalizationSaga: jest.fn(),
+      };
+
+      const service = new ProviderContractsService(
+        prisma,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        secureRpc as any,
+        {} as any,
+        { renderContractPdf: jest.fn() } as any,
+        { emitStatusChanged: jest.fn() } as any,
+        outboxService as any,
+        inboxService as any,
+        { validateClauseParameters: jest.fn().mockReturnValue({ isValid: true, errors: [], warnings: [] }) } as any,
+        undefined,
+        undefined,
+        undefined,
+        sagaOrchestrator as any,
+      );
+
+      await service.handleInvoicePaidEvent({
+        id: 'evt-paid-ren-1',
+        specVersion: '1.0',
+        eventType: 'billing.invoice_paid.v1',
+        source: 'servicehub.billing',
+        aggregateType: 'Invoice',
+        aggregateId: 'inv-ren-1',
+        aggregateRevision: 2,
+        subject: 'inv-ren-1',
+        orderingKey: 'ctr-ren-1',
+        occurredAt: new Date().toISOString(),
+        payload: {
+          contractId: 'ctr-ren-1',
+          invoiceId: 'inv-ren-1',
+          requiredPaymentsComplete: true,
+        },
+      });
+
+      expect(sagaOrchestrator.startContractRenewalFinalizationSaga).not.toHaveBeenCalled();
+      expect(prisma.contract.updateMany).not.toHaveBeenCalled();
+      expect(outboxService.publishLocal).toHaveBeenCalledWith(
+        prisma,
+        expect.objectContaining({
+          eventType: 'contract.activation_failed.v1',
+          aggregateId: 'ctr-ren-1',
+        }),
+      );
+      expect(inboxService.markProcessed).toHaveBeenCalled();
+    });
+  });
 });

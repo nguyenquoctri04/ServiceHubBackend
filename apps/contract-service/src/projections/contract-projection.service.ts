@@ -1034,4 +1034,34 @@ export class ContractProjectionService {
     ]);
     return { data: rows, ...(_meta ? { _meta } : {}) };
   }
+
+  async getProvidersByIdsFromProjection(providerIds: string[]): Promise<Array<any>> {
+    if (!providerIds.length) return [];
+    return this.prisma.contractProviderProjection.findMany({
+      where: { id: { in: providerIds }, isDeleted: false },
+    });
+  }
+
+  async getUserDisplaysByIdsFromProjection(identityIds: string[]): Promise<Array<any>> {
+    if (!identityIds.length) return [];
+    return this.prisma.contractUserDisplayProjection.findMany({
+      where: { id: { in: identityIds }, isDeleted: false },
+    });
+  }
+
+  async getRoomsByIdsFromProjection(roomIds: string[]): Promise<Array<any>> {
+    if (!roomIds.length) return [];
+    return this.prisma.contractRoomProjection.findMany({
+      where: { id: { in: roomIds }, isDeleted: false },
+    });
+  }
+
+  async getSignaturesByContractFileIdsFromProjection(
+    contractFileIds: string[],
+  ): Promise<Array<any>> {
+    if (!contractFileIds.length) return [];
+    return this.prisma.contractFileSignatureProjection.findMany({
+      where: { contractFileId: { in: contractFileIds } },
+    });
+  }
 }

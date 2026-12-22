@@ -662,6 +662,7 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
                 where: {
                     contractId: payment.invoice.contractId,
                     purpose: { in: ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"] },
+                    status: { not: "CANCELLED" },
                 },
                 _max: { requiredPaymentCount: true },
             });
@@ -863,7 +864,7 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
         } else {
             const thresholdEnd =
                 isFinalSettlement || paymentKind === "ONE_TIME" || isFinalContractPeriod
-                    ? contractEndAt
+                    ? (contractEndAt ?? periodEndAt ?? paidAt)
                     : periodEndAt;
             if (!thresholdEnd) {
                 throw new Error(`Invoice ${invoice.id} has no contract/period end date for payout scheduling.`);

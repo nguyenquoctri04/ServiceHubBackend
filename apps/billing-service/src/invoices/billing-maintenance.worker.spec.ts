@@ -351,5 +351,83 @@ describe('BillingMaintenanceWorker', () => {
       expect(outboxService.publishLocal).not.toHaveBeenCalled();
     });
   });
+
+  describe('CQRS Projection reads & RefundReservation.UNKNOWN PayOS reconciliation', () => {
+    it('prefers BillingContractProjection when COMPLETED instead of calling CONTRACT_SERVICE RPC', async () => {
+      const pastDate = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+      prisma.invoice.findMany.mockResolvedValueOnce([
+        {
+          id: 'inv-proj-1',
+          invoiceNumber: 'INV-PROJ-01',
+          contractId: 'ctr-proj-1',
+          providerId: 'prv-1',
+          customerId: 'cus-1',
+          total: 500000,
+          status: 'UNPAID',
+          revision: 1,
+          createdAt: pastDate,
+        },
+      ]);
+
+      const mockProjection: any = {
+        isProjectionReady: jest.fn().mockResolvedValue(true),
+        getContractsByIdsFromProjection: jest.fn().mockResolvedValue({
+          data: {
+            'ctr-proj-1': {
+              id: 'ctr-proj-1',
+              status: 'ACTIVE',
+              termsParameters: { paymentDueDays: 5 },
+            },
+          },
+        }),
+      };
+      const projWorker = new BillingMaintenanceWorker(
+        prisma,
+        retentionService,
+        outboxService,
+        secureRpc,
+        contractClient,
+        undefined,
+        mockProjection,
+      );
+
+      await projWorker.markOverdueInvoices();
+
+      expect(mockProjection.getContractsByIdsFromProjection).toHaveBeenCalledWith('prv-1', [
+        'ctr-proj-1',
+      ]);
+      expect(secureRpc.send).not.toHaveBeenCalled();
+      expect(prisma.invoice.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'inv-proj-1', status: 'UNPAID' },
+          data: expect.objectContaining({ status: 'OVERDUE' }),
+        }),
+      );
+      projWorker.onModuleDestroy();
+    });
+
+    it('reconcileUnknownRefundReservations triggers RefundReservationService PayOS inquiry', async () => {
+      const refundMock: any = {
+        reconcileUnknownRefundReservationsWithPayOS: jest
+          .fn()
+          .mockResolvedValue({ checked: 2, committed: 1, released: 1 }),
+      };
+      const refundWorker = new BillingMaintenanceWorker(
+        prisma,
+        retentionService,
+        outboxService,
+        secureRpc,
+        contractClient,
+        undefined,
+        undefined,
+        refundMock,
+      );
+
+      const summary = await refundWorker.reconcileUnknownRefundReservations();
+      expect(summary).toEqual({ checked: 2, committed: 1, released: 1 });
+      expect(refundMock.reconcileUnknownRefundReservationsWithPayOS).toHaveBeenCalledTimes(1);
+      refundWorker.onModuleDestroy();
+    });
+  });
 });
 

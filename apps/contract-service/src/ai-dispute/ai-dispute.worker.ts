@@ -1,7 +1,9 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
+import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client-contract';
 import {
+  canonicalJson,
   createEntityVault,
   EntityVault,
   EventEnvelope,
@@ -19,6 +21,10 @@ import {
   tokenizeAndPseudonymizeWithVault,
 } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
+import {
+  CONTRACT_PROJECTION_NAMES,
+  ContractProjectionService,
+} from '../projections/contract-projection.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PenaltyCapValidatorService } from '../triggers/validators/penalty-cap-validator.service';
 import { AiDisputeToolsService, DISPUTE_READONLY_TOOLS, DISPUTE_TOOL_CONFIG_AUTO, DISPUTE_TOOL_CONFIG_NONE } from './ai-dispute.tools';
@@ -48,6 +54,10 @@ export interface AiDisputeRequestedPayload {
 
 const MAX_TOOL_TURNS = 1;
 
+export const AI_DISPUTE_LEASED_CONSUMER = 'ai-dispute-dossier-worker';
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ZERO_UUID = '00000000-0000-0000-0000-000000000000';
+
 @Injectable()
 export class AiDisputeWorker {
   private readonly logger = new Logger(AiDisputeWorker.name);
@@ -66,16 +76,139 @@ export class AiDisputeWorker {
     @Inject('NOTIFICATION_SERVICE') private readonly notificationClient: ClientProxy,
     private readonly secureRpc: SecureRpcService,
     @Optional() private readonly geminiClient?: GeminiSharedClientService,
+    @Optional() private readonly contractProjection?: ContractProjectionService,
   ) {}
+
+  async executeRequestedDossierPipeline(
+    envelope: EventEnvelope<AiDisputeRequestedPayload>,
+  ): Promise<void> {
+    const payload = (envelope.payload !== undefined ? envelope.payload : (envelope as any)?.data) as AiDisputeRequestedPayload;
+    if (!payload?.caseId || !payload?.expectedJobTimestamp) {
+      return;
+    }
+
+    const expectedTimestamp = new Date(payload.expectedJobTimestamp);
+
+    // CAS transition: ENQUEUED -> PROCESSING only if timestamp matches & case is not already finalized
+    const casClaim = await this.prisma.violationCase.updateMany({
+      where: {
+        id: payload.caseId,
+        aiAnalysisStatus: 'ENQUEUED',
+        aiDossierUpdatedAt: expectedTimestamp,
+      },
+      data: {
+        aiAnalysisStatus: 'PROCESSING',
+        updatedAt: new Date(),
+      },
+    });
+
+    if (casClaim.count !== 1) {
+      this.logger.warn(
+        `[AiDisputeWorker] CAS ENQUEUED->PROCESSING skipped for case ${payload.caseId} (superseded or resolved).`,
+      );
+      return;
+    }
+
+    const result = await this.processCasePipeline({
+      caseId: payload.caseId,
+      adminId: payload.adminId,
+      claimedAmount: payload.claimedAmount ?? null,
+      includeEvidenceImages: Boolean(payload.includeEvidenceImages),
+      idempotencyKey: payload.idempotencyKey,
+    });
+
+    if (!result) {
+      return;
+    }
+
+    const finalStatus = result.dossier.aiAnalysisStatus;
+    const persistedDossier = {
+      ...result.dossier,
+      __meta: {
+        idempotencyKey: payload.idempotencyKey ?? null,
+        claimedAmount: payload.claimedAmount ?? null,
+        includeEvidenceImages: Boolean(payload.includeEvidenceImages),
+      },
+    };
+
+    // Stage 5: Optimistic CAS write so slow worker never overwrites resolveDispute or a newer job
+    const casWrite = await this.prisma.violationCase.updateMany({
+      where: {
+        id: payload.caseId,
+        aiAnalysisStatus: 'PROCESSING',
+        aiDossierUpdatedAt: expectedTimestamp,
+        status: 'REPORTED',
+      },
+      data: {
+        aiDossier: persistedDossier as unknown as Prisma.InputJsonValue,
+        aiAnalysisStatus: finalStatus,
+        aiDossierUpdatedAt: new Date(),
+        updatedAt: new Date(),
+      },
+    });
+
+    if (casWrite.count === 1) {
+      await this.emitDossierReadySocket(
+        payload.caseId,
+        finalStatus,
+        result.recipientUserIds,
+      );
+    } else {
+      this.logger.warn(
+        `[AiDisputeWorker] CAS PROCESSING->${finalStatus} skipped for case ${payload.caseId} (resolved or superseded during LLM execution).`,
+      );
+    }
+  }
 
   async handleRequestedEvent(
     envelope: EventEnvelope<AiDisputeRequestedPayload>,
   ): Promise<void> {
-    const consumerName = 'ai-dispute-dossier-worker';
+    const consumerName = AI_DISPUTE_LEASED_CONSUMER;
+    const eventType = envelope?.eventType || (envelope as any)?.type || 'ai.dispute.requested.v1';
+
+    // Model B (Leased Processing) in PostgreSQL runtime: accept in short TX & ACK RMQ immediately
+    if (
+      typeof (this.prisma as any).$queryRaw === 'function' &&
+      typeof (this.inboxService as any).acceptLeased === 'function'
+    ) {
+      const payload = (envelope.payload !== undefined ? envelope.payload : (envelope as any)?.data ?? {}) as AiDisputeRequestedPayload;
+      const payloadHash = createHash('sha256').update(canonicalJson(payload)).digest('hex');
+      const rawAggId = String(payload?.caseId || envelope.aggregateId || envelope.id || '');
+      const aggregateId = UUID_REGEX.test(rawAggId) ? rawAggId : ZERO_UUID;
+      const acceptFn = async (tx: any) =>
+        this.inboxService.acceptLeased(tx, {
+          consumerName,
+          source: envelope.source || 'servicehub.contract',
+          messageId: envelope.id,
+          messageKind: 'EVENT',
+          messageType: eventType,
+          payloadHash,
+          aggregateType: envelope.aggregateType || 'ViolationCase',
+          aggregateId,
+          streamName: envelope.streamName ?? null,
+          streamSequence:
+            envelope.streamSequence !== undefined && envelope.streamSequence !== null
+              ? BigInt(envelope.streamSequence)
+              : null,
+          durableRef: String(payload?.caseId || aggregateId),
+          payload: {
+            envelope: {
+              ...envelope,
+              eventType,
+              payload,
+            },
+          },
+        });
+      await (typeof (this.prisma as any).$transaction === 'function'
+        ? (this.prisma as any).$transaction(acceptFn)
+        : acceptFn(this.prisma));
+      return;
+    }
+
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
+      eventType,
       producer: envelope.source || 'servicehub.contract',
       orderingKey: envelope.orderingKey,
     });
@@ -88,90 +221,12 @@ export class AiDisputeWorker {
     }
 
     const payload = envelope.payload;
-    if (!payload?.caseId || !payload?.expectedJobTimestamp) {
-      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
-      return;
-    }
-
-    const expectedTimestamp = new Date(payload.expectedJobTimestamp);
-
     try {
-      // CAS transition: ENQUEUED -> PROCESSING only if timestamp matches & case is not already finalized
-      const casClaim = await this.prisma.violationCase.updateMany({
-        where: {
-          id: payload.caseId,
-          aiAnalysisStatus: 'ENQUEUED',
-          aiDossierUpdatedAt: expectedTimestamp,
-        },
-        data: {
-          aiAnalysisStatus: 'PROCESSING',
-          updatedAt: new Date(),
-        },
-      });
-
-      if (casClaim.count !== 1) {
-        this.logger.warn(
-          `[AiDisputeWorker] CAS ENQUEUED->PROCESSING skipped for case ${payload.caseId} (superseded or resolved).`,
-        );
-        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
-        return;
-      }
-
-      const result = await this.processCasePipeline({
-        caseId: payload.caseId,
-        adminId: payload.adminId,
-        claimedAmount: payload.claimedAmount ?? null,
-        includeEvidenceImages: Boolean(payload.includeEvidenceImages),
-        idempotencyKey: payload.idempotencyKey,
-      });
-
-      if (!result) {
-        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
-        return;
-      }
-
-      const finalStatus = result.dossier.aiAnalysisStatus;
-      const persistedDossier = {
-        ...result.dossier,
-        __meta: {
-          idempotencyKey: payload.idempotencyKey ?? null,
-          claimedAmount: payload.claimedAmount ?? null,
-          includeEvidenceImages: Boolean(payload.includeEvidenceImages),
-        },
-      };
-
-      // Stage 5: Optimistic CAS write so slow worker never overwrites resolveDispute or a newer job
-      const casWrite = await this.prisma.violationCase.updateMany({
-        where: {
-          id: payload.caseId,
-          aiAnalysisStatus: 'PROCESSING',
-          aiDossierUpdatedAt: expectedTimestamp,
-          status: 'REPORTED',
-        },
-        data: {
-          aiDossier: persistedDossier as unknown as Prisma.InputJsonValue,
-          aiAnalysisStatus: finalStatus,
-          aiDossierUpdatedAt: new Date(),
-          updatedAt: new Date(),
-        },
-      });
-
-      if (casWrite.count === 1) {
-        await this.emitDossierReadySocket(
-          payload.caseId,
-          finalStatus,
-          result.recipientUserIds,
-        );
-      } else {
-        this.logger.warn(
-          `[AiDisputeWorker] CAS PROCESSING->${finalStatus} skipped for case ${payload.caseId} (resolved or superseded during LLM execution).`,
-        );
-      }
-
+      await this.executeRequestedDossierPipeline(envelope);
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
     } catch (err: any) {
       this.logger.error(
-        `[AiDisputeWorker] Pipeline failed for case ${payload.caseId}: ${err?.message || err}`,
+        `[AiDisputeWorker] Pipeline failed for case ${payload?.caseId}: ${err?.message || err}`,
       );
       await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
       throw err;
@@ -750,12 +805,27 @@ Hãy phân tích hồ sơ và trả về kết quả JSON theo schema. Nếu kh�
     if (!servicePriceIds.length) return null;
 
     try {
-      const priceDetails = await this.secureRpc.send<any[]>(
-        this.catalogClient,
-        { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
-        { servicePriceIds },
-        4000,
-      );
+      let priceDetails: any[] = [];
+      if (
+        this.contractProjection &&
+        (await this.contractProjection.isProjectionReady(CONTRACT_PROJECTION_NAMES.CATALOG_PRICE))
+      ) {
+        const proj = await this.contractProjection.getCatalogPricesFromProjection(servicePriceIds);
+        priceDetails = (proj.data || []).map((row: any) => ({
+          id: row.id,
+          price: row.price,
+        }));
+      }
+
+      if (priceDetails.length < servicePriceIds.length) {
+        priceDetails = await this.secureRpc.send<any[]>(
+          this.catalogClient,
+          { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
+          { servicePriceIds },
+          4000,
+        );
+      }
+
       if (Array.isArray(priceDetails) && priceDetails.length > 0) {
         let total = 0;
         for (const item of contract.services) {
@@ -792,15 +862,30 @@ Hãy phân tích hồ sơ và trả về kết quả JSON theo schema. Nếu kh�
     const extraSenderNames: string[] = [];
 
     try {
-      const provider = await this.secureRpc.send<any>(
-        this.identityClient,
-        { cmd: ProviderIdentityPatterns.GET_BY_ID },
-        providerId,
-        3000,
-      );
-      providerIdentityId = provider?.identityId || null;
-      providerName =
-        provider?.providerName || provider?.companyName || provider?.representativeName || null;
+      if (
+        this.contractProjection &&
+        (await this.contractProjection.isProjectionReady(CONTRACT_PROJECTION_NAMES.PROVIDER))
+      ) {
+        const providers = await this.contractProjection.getProvidersByIdsFromProjection([providerId]);
+        const provider = providers[0];
+        if (provider) {
+          providerIdentityId = provider.identityId || null;
+          providerName =
+            provider.providerName || provider.companyName || provider.representativeName || null;
+        }
+      }
+
+      if (!providerIdentityId) {
+        const provider = await this.secureRpc.send<any>(
+          this.identityClient,
+          { cmd: ProviderIdentityPatterns.GET_BY_ID },
+          providerId,
+          3000,
+        );
+        providerIdentityId = provider?.identityId || null;
+        providerName =
+          provider?.providerName || provider?.companyName || provider?.representativeName || null;
+      }
     } catch {
       // ignore non-fatal identity lookup errors
     }
@@ -810,20 +895,41 @@ Hãy phân tích hồ sơ và trả về kết quả JSON theo schema. Nếu kh�
     );
     if (identityIds.length > 0) {
       try {
-        const namesMap = await this.secureRpc.send<Record<string, string>>(
-          this.identityClient,
-          { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES },
-          {
-            identityIds,
-            providerIdentityIds: providerIdentityId ? [providerIdentityId] : [],
-          },
-          3000,
-        );
-        customerName = namesMap?.[customerId] || null;
-        if (!providerName && providerIdentityId) {
-          providerName = namesMap?.[providerIdentityId] || null;
+        const namesMap: Record<string, string> = {};
+        if (
+          this.contractProjection &&
+          (await this.contractProjection.isProjectionReady(CONTRACT_PROJECTION_NAMES.USER_DISPLAY))
+        ) {
+          const projUsers = await this.contractProjection.getUserDisplaysByIdsFromProjection(identityIds);
+          for (const u of projUsers) {
+            if (u.id && u.fullName) {
+              namesMap[u.id] = u.fullName;
+            }
+          }
         }
-        for (const [id, name] of Object.entries(namesMap || {})) {
+
+        const missingIds = identityIds.filter((id) => !namesMap[id]);
+        if (missingIds.length > 0) {
+          const rpcMap = await this.secureRpc.send<Record<string, string>>(
+            this.identityClient,
+            { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES },
+            {
+              identityIds: missingIds,
+              providerIdentityIds:
+                providerIdentityId && missingIds.includes(providerIdentityId)
+                  ? [providerIdentityId]
+                  : [],
+            },
+            3000,
+          );
+          Object.assign(namesMap, rpcMap || {});
+        }
+
+        customerName = namesMap[customerId] || null;
+        if (!providerName && providerIdentityId) {
+          providerName = namesMap[providerIdentityId] || null;
+        }
+        for (const [id, name] of Object.entries(namesMap)) {
           if (id !== customerId && id !== providerIdentityId && name) {
             extraSenderNames.push(name);
           }

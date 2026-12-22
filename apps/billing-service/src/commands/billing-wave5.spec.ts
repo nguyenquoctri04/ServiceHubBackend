@@ -1,5 +1,7 @@
 import { BillingEventPatterns, InboxService } from '@app/common';
+import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { BillingCommandsController } from './billing-commands.controller';
+import { BillingLeasedWorker } from './billing-leased.worker';
 import { RefundReservationService } from './refund-reservation.service';
 
 const CONTRACT_ID = '11111111-1111-4111-8111-111111111111';
@@ -275,6 +277,240 @@ describe('CQRS Wave 5 — Soft-Void & RefundReservation Safety (Chaos #12 & #13)
       expect.objectContaining({
         payoutDestinationRef: 'dest:v4:wired',
         payoutProfileVersion: 4,
+      }),
+    );
+  });
+
+  it('Model B LeasedWorkItem + PayOS reconcile: command accepts leased work item, worker marks UNKNOWN on timeout without double-payout, and PayOS inquiry finalizes COMMITTED', async () => {
+    const { prisma, outboxService, stores } = makeInMemoryBillingWave5Prisma();
+    const paidInv = stores.invoices.get(INVOICE_ID);
+    paidInv.status = 'PAID';
+
+    const leasedStore: any[] = [];
+    const baseQueryRaw = prisma.$queryRaw;
+    prisma.$queryRaw = jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
+      const sql = strings.join(' ');
+      if (sql.includes('WITH ready_items')) {
+        const consumerName = values[0];
+        const due = leasedStore.filter(
+          (item) =>
+            item.consumer_name === consumerName &&
+            ['RECEIVED', 'RETRY'].includes(item.status),
+        );
+        for (const row of due) {
+          row.status = 'PROCESSING';
+          row.claim_generation = BigInt(row.claim_generation) + 1n;
+        }
+        return due;
+      }
+      return baseQueryRaw(strings, ...values);
+    });
+    prisma.$executeRaw = jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
+      const sql = strings.join(' ');
+      if (sql.includes('INSERT INTO leased_work_item')) {
+        const [id, consumerName, source, messageId, payloadJson, durableRef] = values;
+        leasedStore.push({
+          id,
+          consumer_name: consumerName,
+          source,
+          message_id: messageId,
+          status: 'RECEIVED',
+          payload: JSON.parse(payloadJson),
+          durable_ref: durableRef,
+          claim_generation: 0n,
+          external_status: null,
+        });
+        return 1;
+      }
+      if (sql.includes('UPDATE leased_work_item')) {
+        const last3 = values.slice(-3);
+        const match = leasedStore.find(
+          (r) => r.consumer_name === last3[0] && r.source === last3[1] && r.message_id === last3[2],
+        );
+        if (!match && sql.includes('claim_generation =')) {
+          const tail = values.slice(-4);
+          const row = leasedStore.find(
+            (r) => r.consumer_name === tail[0] && r.source === tail[1] && r.message_id === tail[2],
+          );
+          if (row) {
+            if (sql.includes("status = 'PROCESSED'")) row.status = 'PROCESSED';
+            if (sql.includes("status = 'FAILED'")) row.status = 'FAILED';
+            if (sql.includes('external_status')) row.external_status = values[0];
+            return 1;
+          }
+        }
+      }
+      return 1;
+    });
+
+    const identityClient: any = {};
+    const secureRpc: any = {
+      send: jest.fn(async (_c: any, pattern: any) => {
+        if (pattern.cmd === CustomerPatterns.GET_CUSTOMER_REFUND_PAYOUT_PROFILE) {
+          return { bin: '970436', accountNumber: '0123456789' };
+        }
+        return { payoutDestinationRef: 'dest:v9:immutable', payoutProfileVersion: 9 };
+      }),
+    };
+    const payosPayoutMock: any = {
+      payouts: {
+        create: jest.fn().mockRejectedValueOnce(new Error('ETIMEDOUT')),
+        list: jest.fn().mockResolvedValueOnce({
+          data: [{ id: 'po-batch-1', referenceId: 'res-1' }],
+        }),
+        get: jest.fn().mockResolvedValueOnce({
+          id: 'po-batch-1',
+          referenceId: 'res-1',
+          approvalState: 'COMPLETED',
+          transactions: [{ id: 'po-tx-99', referenceId: 'res-1', state: 'SUCCEEDED', amount: 300_000 }],
+        }),
+      },
+    };
+
+    const refundSvc = new RefundReservationService(
+      prisma,
+      outboxService,
+      identityClient,
+      secureRpc,
+      payosPayoutMock,
+    );
+    const controller = new BillingCommandsController(
+      prisma,
+      new InboxService(),
+      outboxService,
+      {} as any,
+      {} as any,
+      refundSvc,
+    );
+
+    const cmdRes = await controller.handleReserveAndExecuteViolationRefund({
+      commandId: 'cmd-refund-modelb-1',
+      source: 'servicehub.contract',
+      idempotencyKey: 'idem-refund-modelb-1',
+      payload: {
+        invoiceId: INVOICE_ID,
+        providerId: PROVIDER_ID,
+        customerId: CUSTOMER_ID,
+        amount: 300_000,
+      },
+    });
+    expect(cmdRes.reservation.status).toBe('RESERVED');
+    expect(leasedStore).toHaveLength(1);
+
+    const worker = new BillingLeasedWorker(prisma, new InboxService(), refundSvc);
+    const ticked = await worker.tick(5);
+    expect(ticked).toBe(1);
+
+    // Timeout during executeRefundReservationWithPayOS must lock reservation & leased item to UNKNOWN
+    expect((await prisma.refundReservation.findUnique({ where: { id: 'res-1' } })).status).toBe('UNKNOWN');
+    expect(leasedStore[0].external_status).toBe('UNKNOWN');
+    expect(leasedStore[0].status).toBe('FAILED');
+
+    // Cron PayOS reconciliation resolves UNKNOWN -> COMMITTED + Ledger without creating duplicate payout
+    const rec = await refundSvc.reconcileUnknownRefundReservationsWithPayOS();
+    expect(rec).toEqual({ checked: 1, committed: 1, released: 0 });
+    expect(payosPayoutMock.payouts.create).toHaveBeenCalledTimes(1);
+    expect((await prisma.refundReservation.findUnique({ where: { id: 'res-1' } })).status).toBe('COMMITTED');
+    worker.onModuleDestroy();
+  });
+
+  it('Financial Safety: prevents over-refund across standalone REFUND Ledger + RefundReservation, blocks double-payout, and creates SettlementAdjustment recovery', async () => {
+    const { prisma, outboxService, stores } = makeInMemoryBillingWave5Prisma();
+    const inv = stores.invoices.get(INVOICE_ID);
+    inv.status = 'PAID';
+
+    // Simulate standalone refund ledger (e.g., CUSTOMER_CANCEL / ACTIVATION_FAIL = 600k)
+    // AND an unpaired RefundReservation (400k) -> total 1,000,000 (full invoice total!)
+    const activeReservations: any[] = [
+      {
+        id: 'res-paired-1',
+        invoiceId: INVOICE_ID,
+        providerId: PROVIDER_ID,
+        customerId: CUSTOMER_ID,
+        violationCaseId: 'vc-1',
+        idempotencyKey: 'cmd:refund:vc-1',
+        amount: 400_000,
+        status: 'RESERVED',
+      },
+    ];
+    const activeLedgers: any[] = [
+      {
+        id: 'led-standalone-1',
+        invoiceId: INVOICE_ID,
+        violationCaseId: null,
+        referenceId: `REFUND-${INVOICE_ID}`,
+        idempotencyKey: `REFUND-${INVOICE_ID}`,
+        type: 'REFUND',
+        status: 'PENDING',
+        amount: 600_000,
+      },
+    ];
+    const createdAdjustments: any[] = [];
+
+    prisma.refundReservation.findMany = jest.fn(async () => activeReservations);
+    prisma.refundReservation.findUnique = jest.fn(async ({ where }: any) =>
+      activeReservations.find(
+        (r) =>
+          (where.id && r.id === where.id) ||
+          (where.idempotencyKey && r.idempotencyKey === where.idempotencyKey),
+      ) ?? null,
+    );
+    prisma.refundReservation.update = jest.fn(async ({ where, data }: any) => {
+      const idx = activeReservations.findIndex((r) => r.id === where.id);
+      activeReservations[idx] = { ...activeReservations[idx], ...data };
+      return activeReservations[idx];
+    });
+    prisma.ledger.findMany = jest.fn(async () => activeLedgers);
+    prisma.ledger.findFirst = jest.fn(async () => null);
+    prisma.settlementPlan = {
+      findUnique: jest.fn(async () => ({ id: 'plan-1', grossPaidAmount: 1_000_000 })),
+    };
+    prisma.settlementAdjustment = {
+      findFirst: jest.fn(async () => null),
+      create: jest.fn(async ({ data }: any) => {
+        createdAdjustments.push(data);
+        return { id: 'adj-1', ...data };
+      }),
+    };
+
+    const svc = new RefundReservationService(prisma, outboxService);
+
+    // Must REJECT even 1 VND more because 400k + 600k = 1,000,000!
+    await expect(
+      svc.reserveRefund({
+        invoiceId: INVOICE_ID,
+        providerId: PROVIDER_ID,
+        customerId: CUSTOMER_ID,
+        amount: 1,
+        idempotencyKey: 'over-refund-attempt',
+      }),
+    ).rejects.toThrow('vượt quá hạn mức khả dụng (0)');
+
+    // When PayoutsService already owns a PENDING ledger for vc-1, executeRefundReservation refuses duplicate PSP call
+    prisma.ledger.findFirst = jest.fn(async () => ({
+      id: 'led-owned-by-batch',
+      referenceId: `VIOLATION_REFUND:vc-1:${INVOICE_ID}`,
+      status: 'PENDING',
+    }));
+    const pspSpy = jest.fn();
+    await expect(svc.executeRefundReservation('res-paired-1', pspSpy)).rejects.toThrow(
+      'REFUND_ALREADY_OWNED_BY_LEDGER_BATCH',
+    );
+    expect(pspSpy).not.toHaveBeenCalled();
+
+    // When no existing batch Ledger owns it, executeRefundReservation succeeds & records provider recovery adjustment
+    prisma.ledger.findFirst = jest.fn(async () => null);
+    const committed = await svc.executeRefundReservation('res-paired-1', async () => ({
+      outcome: 'SUCCESS',
+      providerRefundId: 'po-tx-safe-1',
+    }));
+    expect(committed.status).toBe('COMMITTED');
+    expect(createdAdjustments).toHaveLength(1);
+    expect(createdAdjustments[0]).toEqual(
+      expect.objectContaining({
+        type: 'CUSTOMER_REFUND',
+        providerRecoveryAmount: 400_000,
+        referenceId: 'REFUND_RES_ADJ:res-paired-1',
       }),
     );
   });

@@ -7,6 +7,7 @@ import {
 } from '@app/common';
 import { TriggersModule } from '../triggers/triggers.module';
 import { AiDisputeController } from './ai-dispute.controller';
+import { AiDisputeLeasedWorker } from './ai-dispute-leased.worker';
 import { AiDisputeService } from './ai-dispute.service';
 import { AiDisputeToolsService } from './ai-dispute.tools';
 import { AiDisputeWorker } from './ai-dispute.worker';
@@ -68,6 +69,7 @@ import { RuleBasedTimelineBuilder } from './rule-based-timeline.builder';
     AiDisputeToolsService,
     AiDisputeService,
     AiDisputeWorker,
+    AiDisputeLeasedWorker,
   ],
   exports: [ContractRagService, AiDisputeService],
 })

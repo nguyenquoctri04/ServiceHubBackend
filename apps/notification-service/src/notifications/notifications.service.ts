@@ -757,6 +757,24 @@ export class NotificationsService implements OnModuleInit {
     targetRole?: string;
     recipientIds?: string[];
   }): Promise<NotificationRecipient[]> {
+    // D-06: For explicit recipientIds (excluding ALL/ROLE broadcasts), resolve active IDs
+    // via NotificationRecipientProjection first before IDENTITY_SERVICE RPC fallback.
+    if (
+      payload.targetType !== 'ALL' &&
+      payload.targetType !== 'ROLE' &&
+      Array.isArray(payload.recipientIds) &&
+      payload.recipientIds.length > 0 &&
+      this.projectionService &&
+      (await this.projectionService.isProjectionReady())
+    ) {
+      const activeIds = await this.projectionService.getActiveRecipientIdsFromProjection(
+        payload.recipientIds,
+      );
+      if (activeIds.length > 0) {
+        return activeIds.map((id) => ({ id, email: '', role: '' }));
+      }
+    }
+
     return this.secureRpc.send<NotificationRecipient[]>(
       this.identityClient,
       { cmd: IdentityNotificationPatterns.RESOLVE_RECIPIENTS },

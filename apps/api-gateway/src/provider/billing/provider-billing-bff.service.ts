@@ -144,7 +144,7 @@ export class ProviderBillingBffService {
         updated_at: inv.updatedAt,
         items: inv.items?.map((item: any) => ({
           id: item.id,
-          service_name: item.servicePriceId ? (serviceNameByPriceId.get(item.servicePriceId) || 'Dịch vụ') : 'Dịch vụ',
+          service_name: item.servicePriceId ? (serviceNameByPriceId.get(item.servicePriceId) || 'Dịch vụ') : (item.unit || 'Dịch vụ'),
           quantity: item.quantity,
           unit: item.unit,
           unit_price: item.unitPrice,

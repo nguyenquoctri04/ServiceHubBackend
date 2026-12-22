@@ -64,7 +64,7 @@ export class CustomerInvoicesService {
                 ...item,
                 serviceName: item.servicePriceId
                     ? (serviceNames.get(item.servicePriceId) ?? "")
-                    : "",
+                    : (item.unit ?? ""),
             })),
         }));
     }

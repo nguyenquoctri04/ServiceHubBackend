@@ -2,6 +2,11 @@ import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Inject, Optional } f
 import { ClientProxy } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  BILLING_PROJECTION_NAMES,
+  BillingProjectionService,
+} from '../projections/billing-projection.service';
+import { RefundReservationService } from '../commands/refund-reservation.service';
+import {
   ReliabilityRetentionService,
   OutboxService,
   BillingEventPatterns,
@@ -22,10 +27,13 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
   private overdueTimer?: NodeJS.Timeout;
   private issuedStartupTimer?: NodeJS.Timeout;
   private issuedTimer?: NodeJS.Timeout;
+  private refundReconcileStartupTimer?: NodeJS.Timeout;
+  private refundReconcileTimer?: NodeJS.Timeout;
   private isPurging = false;
   private isReconciling = false;
   private isCheckingOverdue = false;
   private isEmittingIssued = false;
+  private isReconcilingRefunds = false;
   private lastPurgeDate?: string;
 
   constructor(
@@ -35,6 +43,8 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
     private readonly secureRpc: SecureRpcService,
     @Inject('CONTRACT_SERVICE') private readonly contractClient: ClientProxy,
     @Optional() private readonly redisService?: RedisService,
+    @Optional() private readonly billingProjection?: BillingProjectionService,
+    @Optional() private readonly refundReservationService?: RefundReservationService,
   ) {}
 
   onModuleInit() {
@@ -77,8 +87,19 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
     }, 5 * 60 * 1000);
     this.issuedTimer.unref();
 
+    // 5. Tự động đối soát RefundReservation.UNKNOWN qua PayOS mỗi 5 phút (§4.2)
+    this.refundReconcileStartupTimer = setTimeout(() => {
+      void this.reconcileUnknownRefundReservations();
+    }, 90 * 1000);
+    this.refundReconcileStartupTimer.unref();
+
+    this.refundReconcileTimer = setInterval(() => {
+      void this.reconcileUnknownRefundReservations();
+    }, 5 * 60 * 1000);
+    this.refundReconcileTimer.unref();
+
     this.logger.log(
-      'BillingMaintenanceWorker đã khởi động (Retention: hàng ngày lúc 02:00, Reconciliation: 30m/lần, OverdueCheck: 15m/lần, IssuedCheck: 5m/lần)',
+      'BillingMaintenanceWorker đã khởi động (Retention: 02:00, Reconciliation: 30m, OverdueCheck: 15m, IssuedCheck: 5m, RefundUnknownReconcile: 5m)',
     );
   }
 
@@ -90,6 +111,60 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
     if (this.overdueTimer) clearInterval(this.overdueTimer);
     if (this.issuedStartupTimer) clearTimeout(this.issuedStartupTimer);
     if (this.issuedTimer) clearInterval(this.issuedTimer);
+    if (this.refundReconcileStartupTimer) clearTimeout(this.refundReconcileStartupTimer);
+    if (this.refundReconcileTimer) clearInterval(this.refundReconcileTimer);
+  }
+
+  private async resolveContractSnapshot(providerId: string, contractId: string): Promise<any | null> {
+    if (
+      this.billingProjection &&
+      (await this.billingProjection.isProjectionReady(BILLING_PROJECTION_NAMES.CONTRACT))
+    ) {
+      const projRes = await this.billingProjection.getContractsByIdsFromProjection(providerId, [
+        contractId,
+      ]);
+      if (projRes.data?.[contractId]) {
+        return projRes.data[contractId];
+      }
+    }
+    return this.secureRpc.send<any>(
+      this.contractClient,
+      { cmd: ProviderContractPatterns.FIND_ONE },
+      { providerId, contractId },
+      5000,
+    );
+  }
+
+  async reconcileUnknownRefundReservations(): Promise<{
+    checked: number;
+    committed: number;
+    released: number;
+  }> {
+    if (this.isReconcilingRefunds || !this.refundReservationService) {
+      return { checked: 0, committed: 0, released: 0 };
+    }
+    const lockKey = 'sh:lock:billing:refund-reservation-reconcile';
+    const lockToken = await this.tryAcquireDistributedLock(lockKey, 180);
+    if (!lockToken) return { checked: 0, committed: 0, released: 0 };
+    this.isReconcilingRefunds = true;
+
+    try {
+      const summary = await this.refundReservationService.reconcileUnknownRefundReservationsWithPayOS();
+      if (summary.checked > 0) {
+        this.logger.log(
+          `[RefundUnknownReconcile] checked=${summary.checked}, committed=${summary.committed}, released=${summary.released}`,
+        );
+      }
+      return summary;
+    } catch (error: any) {
+      this.logger.warn(
+        `[RefundUnknownReconcile] Lỗi đối soát PayOS: ${error?.message || error}`,
+      );
+      return { checked: 0, committed: 0, released: 0 };
+    } finally {
+      this.isReconcilingRefunds = false;
+      await this.releaseDistributedLock(lockKey, lockToken);
+    }
   }
 
   private async tryAcquireDistributedLock(lockKey: string, ttlSeconds: number): Promise<string | null> {
@@ -180,12 +255,7 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
             if (contractCache.has(cacheKey)) {
               contract = contractCache.get(cacheKey);
             } else {
-              contract = await this.secureRpc.send<any>(
-                this.contractClient,
-                { cmd: ProviderContractPatterns.FIND_ONE },
-                { providerId: invoice.providerId, contractId: invoice.contractId },
-                5000,
-              );
+              contract = await this.resolveContractSnapshot(invoice.providerId, invoice.contractId);
               contractCache.set(cacheKey, contract ?? null);
             }
 
@@ -194,6 +264,7 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
                 where: {
                   contractId: invoice.contractId,
                   purpose: { in: ['CONTRACT_PREPAYMENT', 'CONTRACT_DEPOSIT'] },
+                  status: { not: 'CANCELLED' },
                 },
                 _max: { requiredPaymentCount: true },
               });
@@ -324,12 +395,7 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
               paymentDueDays = contractTermsCache.get(invoice.contractId)!;
             } else {
               try {
-                const contract = await this.secureRpc.send<any>(
-                  this.contractClient,
-                  { cmd: ProviderContractPatterns.FIND_ONE },
-                  { providerId: invoice.providerId, contractId: invoice.contractId },
-                  5000,
-                );
+                const contract = await this.resolveContractSnapshot(invoice.providerId, invoice.contractId);
                 const customDueDays = Number(contract?.termsParameters?.paymentDueDays);
                 if (Number.isFinite(customDueDays) && customDueDays > 0) {
                   paymentDueDays = customDueDays;
@@ -470,12 +536,7 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
             paymentDueDays = contractDueDays.get(inv.contractId)!;
           } else {
             try {
-              const contract = await this.secureRpc.send<any>(
-                this.contractClient,
-                { cmd: ProviderContractPatterns.FIND_ONE },
-                { providerId: inv.providerId, contractId: inv.contractId },
-                5000,
-              );
+              const contract = await this.resolveContractSnapshot(inv.providerId, inv.contractId);
               const customDays = Number(contract?.termsParameters?.paymentDueDays);
               if (Number.isFinite(customDays) && customDays > 0) {
                 paymentDueDays = customDays;

@@ -5,6 +5,7 @@ import { BillingEventPatterns, CommandPatterns, canonicalJson, InboxService, Out
 import { PrismaService } from '../prisma/prisma.service';
 import { BillingProjectionProducerService } from '../projections/billing-projection-producer.service';
 import { CustomerInvoicesService } from '../invoices/customer.invoices.service';
+import { BILLING_REFUND_LEASED_CONSUMER } from './billing-leased.worker';
 import { RefundReservationService } from './refund-reservation.service';
 
 @Controller()
@@ -296,6 +297,7 @@ export class BillingCommandsController {
     const payload = raw?.payload || raw?.data || raw || {};
     let reservation: any = null;
 
+    const payloadHash = createHash('sha256').update(canonicalJson(payload)).digest('hex');
     const inboxRes = await this.inboxService.executeAtomic({
       prisma: this.prisma,
       consumerName: 'billing-reserve-violation-refund-cmd',
@@ -303,7 +305,7 @@ export class BillingCommandsController {
       messageId: commandId,
       messageKind: 'COMMAND',
       messageType: CommandPatterns.RESERVE_AND_EXECUTE_VIOLATION_REFUND,
-      payloadHash: createHash('sha256').update(canonicalJson(payload)).digest('hex'),
+      payloadHash,
       aggregateType: 'Invoice',
       aggregateId: payload.invoiceId,
       handler: async () => {
@@ -320,6 +322,36 @@ export class BillingCommandsController {
         return true;
       },
     });
+
+    if (
+      reservation?.id &&
+      reservation.status === 'RESERVED' &&
+      typeof (this.prisma as any).$queryRaw === 'function' &&
+      typeof (this.inboxService as any).acceptLeased === 'function'
+    ) {
+      const handoffFn = async (tx: any) =>
+        this.inboxService.acceptLeased(tx, {
+          consumerName: BILLING_REFUND_LEASED_CONSUMER,
+          source,
+          messageId: commandId,
+          messageKind: 'COMMAND',
+          messageType: CommandPatterns.RESERVE_AND_EXECUTE_VIOLATION_REFUND,
+          payloadHash,
+          aggregateType: 'Invoice',
+          aggregateId: payload.invoiceId,
+          durableRef: reservation.id,
+          payload: {
+            reservationId: reservation.id,
+            invoiceId: reservation.invoiceId,
+            providerId: reservation.providerId,
+            customerId: reservation.customerId,
+            amount: reservation.amount,
+          },
+        });
+      await (typeof (this.prisma as any).$transaction === 'function'
+        ? (this.prisma as any).$transaction(handoffFn)
+        : handoffFn(this.prisma));
+    }
 
     return { duplicate: inboxRes.duplicate, reservation };
   }

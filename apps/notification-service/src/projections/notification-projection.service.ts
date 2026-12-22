@@ -375,4 +375,26 @@ export class NotificationProjectionService {
     ]);
     return { data: rows, ...(_meta ? { _meta } : {}) };
   }
+
+  async getIdentityIdByProviderIdFromProjection(providerId: string): Promise<string | null> {
+    if (!providerId) return null;
+    const row = await this.prisma.notificationRecipientProjection.findFirst({
+      where: { providerId, isDeleted: false },
+      select: { identityId: true },
+    });
+    return row?.identityId ?? null;
+  }
+
+  async getActiveRecipientIdsFromProjection(identityIds: string[]): Promise<string[]> {
+    if (!identityIds.length) return [];
+    const rows = await this.prisma.notificationRecipientProjection.findMany({
+      where: {
+        identityId: { in: identityIds },
+        status: 'ACTIVE',
+        isDeleted: false,
+      },
+      select: { identityId: true },
+    });
+    return rows.map((r) => r.identityId);
+  }
 }

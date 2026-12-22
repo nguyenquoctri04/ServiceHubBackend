@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import {
   EntityVault,
@@ -7,6 +7,10 @@ import {
   SecureRpcService,
   tokenizeAndPseudonymizeWithVault,
 } from '@app/common';
+import {
+  CONTRACT_PROJECTION_NAMES,
+  ContractProjectionService,
+} from '../projections/contract-projection.service';
 import { ContractRagService } from './contract-rag.service';
 
 export interface ServerToolScope {
@@ -78,6 +82,7 @@ export class AiDisputeToolsService {
     @Inject('NOTIFICATION_SERVICE') private readonly notificationClient: ClientProxy,
     @Inject('BILLING_SERVICE') private readonly billingClient: ClientProxy,
     private readonly secureRpc: SecureRpcService,
+    @Optional() private readonly contractProjection?: ContractProjectionService,
   ) {}
 
   /**
@@ -186,15 +191,39 @@ export class AiDisputeToolsService {
 
     if (toolName === 'get_contract_billing_summary') {
       try {
-        const summary = await this.secureRpc.send<Record<string, any>>(
-          this.billingClient,
-          { cmd: ProviderBillingPatterns.CONTRACT_BILLING_SUMMARY },
-          {
-            contractId: scope.contractId,
-            providerId: scope.providerId,
-          },
-          4000,
-        );
+        let summary: Record<string, any> | null = null;
+        if (
+          this.contractProjection &&
+          (await this.contractProjection.isProjectionReady(
+            CONTRACT_PROJECTION_NAMES.INVOICE_SUMMARY,
+          ))
+        ) {
+          const proj = await this.contractProjection.getInvoiceSummariesByContract(
+            scope.contractId,
+          );
+          if (proj.data.length > 0) {
+            const overdue = proj.data.filter((inv: any) => inv.status === 'OVERDUE');
+            const unpaid = proj.data.filter((inv: any) => inv.status === 'UNPAID');
+            summary = {
+              overdueCount: overdue.length,
+              totalOverdueAmount: overdue.reduce((acc: number, inv: any) => acc + Number(inv.total || 0), 0),
+              unpaidCount: unpaid.length,
+              source: 'cqrs_projection',
+            };
+          }
+        }
+
+        if (!summary) {
+          summary = await this.secureRpc.send<Record<string, any>>(
+            this.billingClient,
+            { cmd: ProviderBillingPatterns.CONTRACT_BILLING_SUMMARY },
+            {
+              contractId: scope.contractId,
+              providerId: scope.providerId,
+            },
+            4000,
+          );
+        }
         return {
           result: {
             tool: 'get_contract_billing_summary',

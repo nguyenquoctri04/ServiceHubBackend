@@ -15,6 +15,7 @@ import { NotificationsGateway } from './notifications.gateway';
 import { ConversationsController } from './conversations.controller';
 import { ConversationsService } from './conversations.service';
 import { NotificationCommandsController } from './notification-commands.controller';
+import { NotificationLeasedWorker } from './notification-leased.worker';
 
 const clientProviders: ClientsModuleAsyncOptions = [
   {
@@ -55,7 +56,8 @@ const clientProviders: ClientsModuleAsyncOptions = [
     NotificationEventsService,
     NotificationsGateway,
     ConversationsService,
+    NotificationLeasedWorker,
   ],
-  exports: [NotificationsGateway],
+  exports: [NotificationsGateway, NotificationLeasedWorker],
 })
 export class NotificationsModule {}

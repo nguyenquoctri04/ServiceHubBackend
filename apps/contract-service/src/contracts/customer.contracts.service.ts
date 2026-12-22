@@ -96,6 +96,122 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         return this.syncProducer ? this.syncProducer.runInTx(fn) : fn(this.prisma);
     }
 
+    private async resolveServicePriceDetails(servicePriceIds: string[]): Promise<any[]> {
+        const uniqueIds = [...new Set(servicePriceIds.filter(Boolean))];
+        if (uniqueIds.length === 0) return [];
+
+        const byId = new Map<string, any>();
+        if (
+            this.projectionService &&
+            (await this.projectionService.isProjectionReady(CONTRACT_PROJECTION_NAMES.CATALOG_PRICE))
+        ) {
+            const projRes = await this.projectionService.getCatalogPricesFromProjection(uniqueIds);
+            for (const row of projRes.data || []) {
+                byId.set(row.id, {
+                    id: row.id,
+                    servicePriceId: row.id,
+                    price: Number(row.price),
+                    unit: row.unit,
+                    effectiveFrom: row.effectiveFrom,
+                    effectiveTo: row.effectiveTo,
+                    tiers: row.tiersJson ?? [],
+                    service: {
+                        id: row.serviceId,
+                        providerId: row.providerId,
+                        name: row.serviceName,
+                        serviceType: row.serviceType,
+                        status: row.serviceStatus,
+                        billingRule: row.billingRuleJson ?? null,
+                        requirements: Array.isArray(row.requirementsJson) ? row.requirementsJson : [],
+                        roomTypeId: row.roomTypeId,
+                        contractTemplateId: row.contractTemplateId,
+                        requiresPrepayment: row.requiresPrepayment,
+                        requiresContract: row.requiresContract,
+                        category: row.categoryName ? { name: row.categoryName } : null,
+                        thumbnailUrl: row.thumbnailUrl,
+                    },
+                });
+            }
+        }
+
+        const missingIds = uniqueIds.filter((id) => !byId.has(id));
+        if (missingIds.length > 0) {
+            const rpcDetails = await this.secureRpc.send<any[]>(
+                this.catalogClient,
+                { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
+                { servicePriceIds: missingIds },
+            );
+            for (const detail of rpcDetails || []) {
+                const key = detail?.servicePriceId || detail?.id;
+                if (key) byId.set(key, detail);
+            }
+        }
+        return uniqueIds.map((id) => byId.get(id)).filter(Boolean);
+    }
+
+    private async resolveProvidersFull(providerIds: string[]): Promise<any[]> {
+        const uniqueIds = [...new Set(providerIds.filter(Boolean))];
+        if (uniqueIds.length === 0) return [];
+
+        const byId = new Map<string, any>();
+        if (
+            this.projectionService &&
+            (await this.projectionService.isProjectionReady(CONTRACT_PROJECTION_NAMES.PROVIDER))
+        ) {
+            const projRows = await this.projectionService.getProvidersByIdsFromProjection(uniqueIds);
+            for (const row of projRows) {
+                byId.set(row.id, {
+                    id: row.id,
+                    identityId: row.identityId,
+                    providerName: row.providerName,
+                    status: row.status,
+                    businessType: row.businessType,
+                    providerType: row.providerType,
+                    companyName: row.companyName,
+                    taxCode: row.taxCode,
+                    address: row.address,
+                    phone: row.phone,
+                    representativeName: row.representativeName,
+                    logoUrl: row.logoUrl,
+                });
+            }
+        }
+
+        const missingIds = uniqueIds.filter((id) => !byId.has(id));
+        if (missingIds.length > 0) {
+            const rpcProviders = await this.secureRpc.send<any[]>(
+                this.identityClient,
+                { cmd: CustomerPatterns.GET_PROVIDERS_FULL },
+                { providerIds: missingIds },
+            );
+            for (const p of rpcProviders || []) {
+                if (p?.id) byId.set(p.id, p);
+            }
+        }
+        return uniqueIds.map((id) => byId.get(id)).filter(Boolean);
+    }
+
+    private async resolveContractFileSignatures(contractFileIds: string[]): Promise<any[]> {
+        const uniqueIds = [...new Set(contractFileIds.filter(Boolean))];
+        if (uniqueIds.length === 0) return [];
+
+        if (
+            this.projectionService &&
+            (await this.projectionService.isProjectionReady(CONTRACT_PROJECTION_NAMES.FILE_SIGNATURE))
+        ) {
+            const projRows = await this.projectionService.getSignaturesByContractFileIdsFromProjection(uniqueIds);
+            if (projRows.length > 0) {
+                return projRows;
+            }
+        }
+
+        return this.secureRpc.send<any[]>(
+            this.signatureClient,
+            { cmd: CustomerPatterns.GET_SIGNATURES_BY_CONTRACT_FILE_IDS },
+            { contractFileIds: uniqueIds },
+        );
+    }
+
     onModuleInit() {
         this.paymentExpiryTimer = setInterval(() => {
             if (this.isProcessingPrepaymentDeadlines) return;
@@ -177,11 +293,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         ))];
         if (servicePriceIds.length === 0) return [];
 
-        const priceDetails = await this.secureRpc.send<any[]>(
-            this.catalogClient,
-            { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
-            { servicePriceIds },
-        );
+        const priceDetails = await this.resolveServicePriceDetails(servicePriceIds);
         const priceMap = new Map((priceDetails ?? []).map((price) => [price.servicePriceId, price]));
         const candidates: Array<Record<string, any>> = [];
 
@@ -338,11 +450,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
 
         const servicePriceIds = [...new Set(contract.services.map((service) => service.servicePriceId))];
         const prices = servicePriceIds.length
-            ? await this.secureRpc.send<any[]>(
-                this.catalogClient,
-                { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
-                { servicePriceIds },
-            )
+            ? await this.resolveServicePriceDetails(servicePriceIds)
             : [];
         const attachedServiceIds = new Set(
             (prices ?? []).flatMap((price: any) =>
@@ -411,11 +519,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
 
         const servicePriceIds = [...new Set(contract.services.map((service) => service.servicePriceId))];
         const prices = servicePriceIds.length
-            ? await this.secureRpc.send<any[]>(
-                this.catalogClient,
-                { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
-                { servicePriceIds },
-            )
+            ? await this.resolveServicePriceDetails(servicePriceIds)
             : [];
         const priceById = new Map((prices ?? []).map((price) => [price.servicePriceId, price]));
         const attachedServiceIds = new Set(
@@ -926,11 +1030,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             ),
         )];
         if (draftServicePriceIds.length > 0) {
-            const draftPriceDetails = await this.secureRpc.send<any[]>(
-                this.catalogClient,
-                { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
-                { servicePriceIds: draftServicePriceIds },
-            );
+            const draftPriceDetails = await this.resolveServicePriceDetails(draftServicePriceIds);
             if (draftPriceDetails.some((price) => price.service?.id === priceInfo.serviceId)) {
                 throw new ConflictException(
                     "Bạn đã có yêu cầu đăng ký dịch vụ này đang ở trạng thái nháp.",
@@ -1315,29 +1415,9 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         );
 
         const [priceDetails, providers, signatures] = await Promise.all([
-            servicePriceIds.length > 0
-                ? this.secureRpc.send<any[]>(
-                    this.catalogClient,
-                    { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
-                    { servicePriceIds },
-                )
-                : Promise.resolve([]),
-            providerIds.length > 0
-                ? this.secureRpc.send<any[]>(
-                    this.identityClient,
-                    { cmd: CustomerPatterns.GET_PROVIDERS_FULL },
-                    { providerIds },
-                )
-                : Promise.resolve([]),
-            contractFileIds.length > 0
-                ? this.secureRpc.send<any[]>(
-                    this.signatureClient,
-                    {
-                        cmd: CustomerPatterns.GET_SIGNATURES_BY_CONTRACT_FILE_IDS,
-                    },
-                    { contractFileIds },
-                )
-                : Promise.resolve([]),
+            this.resolveServicePriceDetails(servicePriceIds),
+            this.resolveProvidersFull(providerIds),
+            this.resolveContractFileSignatures(contractFileIds),
         ]);
 
         const priceMap = new Map(
@@ -2346,10 +2426,8 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 "Thiếu thông tin dịch vụ để tạo hóa đơn trả trước.",
             ));
         }
-        const priceDetails = await this.secureRpc.send<any[]>(
-            this.catalogClient,
-            { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
-            { servicePriceIds: [...new Set(contract.services.map((item) => item.servicePriceId))] },
+        const priceDetails = await this.resolveServicePriceDetails(
+            contract.services.map((item) => item.servicePriceId),
         );
         const detailsByPriceId = new Map((priceDetails ?? []).map((detail) => [detail.servicePriceId, detail]));
         const attachedServiceIds = new Set(

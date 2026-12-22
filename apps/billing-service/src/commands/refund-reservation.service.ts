@@ -6,9 +6,12 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
+import type { PayOS, Payout, PayoutTransaction } from '@payos/node';
 import { Prisma } from '@prisma/client-billing';
 import { OutboxService, SecureRpcService } from '@app/common';
+import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { ProviderIdentityPatterns } from '@app/common/constants/provider.patterns';
+import { PAYOS_PAYOUT_CLIENT } from '../payos/payos.provider';
 import { PrismaService } from '../prisma/prisma.service';
 
 export interface ReserveRefundInput {
@@ -38,6 +41,7 @@ export class RefundReservationService {
     private readonly outboxService: OutboxService,
     @Optional() @Inject('IDENTITY_SERVICE') private readonly identityClient?: ClientProxy,
     @Optional() private readonly secureRpc?: SecureRpcService,
+    @Optional() @Inject(PAYOS_PAYOUT_CLIENT) private readonly payosPayout?: PayOS,
   ) {}
 
   private runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
@@ -137,30 +141,99 @@ export class RefundReservationService {
         throw new ConflictException('Hóa đơn không tồn tại hoặc chưa ở trạng thái PAID để hoàn tiền.');
       }
 
-      const [activeReservations, activeLedgers] = await Promise.all([
-        tx.refundReservation.aggregate({
-          where: {
-            invoiceId: input.invoiceId,
-            status: {
-              in: ['RESERVED', 'SUBMITTED', 'COMMITTED', 'UNKNOWN', 'RECONCILIATION_REQUIRED'],
-            },
-          },
-          _sum: { amount: true },
-        }),
-        tx.ledger.aggregate({
-          where: {
-            invoiceId: input.invoiceId,
-            type: 'REFUND',
-            status: { in: ['PENDING', 'PROCESSING', 'UNKNOWN', 'SUCCEEDED'] },
-          },
-          _sum: { amount: true },
-        }),
-      ]);
+      const activeResStatuses = [
+        'RESERVED',
+        'SUBMITTED',
+        'COMMITTED',
+        'UNKNOWN',
+        'RECONCILIATION_REQUIRED',
+      ];
+      const activeLedgerStatuses = ['PENDING', 'PROCESSING', 'UNKNOWN', 'SUCCEEDED'];
 
-      const reservedSum = Math.max(
-        Number(activeReservations?._sum?.amount ?? 0),
-        Number(activeLedgers?._sum?.amount ?? 0),
-      );
+      let reservedSum = 0;
+      if (
+        typeof tx.refundReservation?.findMany === 'function' &&
+        typeof tx.ledger?.findMany === 'function'
+      ) {
+        const [activeResRows, activeLedgerRows] = await Promise.all([
+          tx.refundReservation.findMany({
+            where: {
+              invoiceId: input.invoiceId,
+              status: { in: activeResStatuses },
+            },
+            select: { id: true, violationCaseId: true, idempotencyKey: true, amount: true },
+          }),
+          tx.ledger.findMany({
+            where: {
+              invoiceId: input.invoiceId,
+              type: 'REFUND',
+              status: { in: activeLedgerStatuses },
+            },
+            select: {
+              id: true,
+              violationCaseId: true,
+              referenceId: true,
+              idempotencyKey: true,
+              amount: true,
+            },
+          }),
+        ]);
+
+        const reservationsSum = (activeResRows || []).reduce(
+          (sum: number, row: any) => sum + Number(row.amount || 0),
+          0,
+        );
+        const resByRef = new Set(
+          (activeResRows || []).map((row: any) => `REFUND_RES:${row.id}`),
+        );
+        const resKeys = new Set(
+          (activeResRows || []).map((row: any) => row.idempotencyKey).filter(Boolean),
+        );
+
+        const standaloneLedgersSum = (activeLedgerRows || []).reduce((sum: number, ledger: any) => {
+          const pairedByResId = ledger.referenceId && resByRef.has(ledger.referenceId);
+          const pairedByIdemp =
+            (ledger.referenceId && resKeys.has(ledger.referenceId)) ||
+            (ledger.idempotencyKey && resKeys.has(ledger.idempotencyKey));
+          const pairedByViolation =
+            ledger.violationCaseId &&
+            (activeResRows || []).some(
+              (r: any) =>
+                r.violationCaseId === ledger.violationCaseId &&
+                Math.round(Number(r.amount)) === Math.round(Number(ledger.amount)),
+            );
+          if (pairedByResId || pairedByIdemp || pairedByViolation) {
+            return sum;
+          }
+          return sum + Number(ledger.amount || 0);
+        }, 0);
+
+        reservedSum = reservationsSum + standaloneLedgersSum;
+      } else {
+        const [activeReservations, activeLedgers] = await Promise.all([
+          tx.refundReservation.aggregate({
+            where: {
+              invoiceId: input.invoiceId,
+              status: { in: activeResStatuses },
+            },
+            _sum: { amount: true },
+          }),
+          tx.ledger.aggregate({
+            where: {
+              invoiceId: input.invoiceId,
+              type: 'REFUND',
+              status: { in: activeLedgerStatuses },
+            },
+            _sum: { amount: true },
+          }),
+        ]);
+
+        reservedSum = Math.max(
+          Number(activeReservations?._sum?.amount ?? 0),
+          Number(activeLedgers?._sum?.amount ?? 0),
+        );
+      }
+
       const availableRefundAmount = Math.max(0, Number(invoice.total) - reservedSum);
 
       if (requestedAmount > availableRefundAmount) {
@@ -213,6 +286,40 @@ export class RefundReservationService {
       throw new ConflictException(
         'Giao dịch hoàn tiền đang ở trạng thái UNKNOWN — bắt buộc đối soát PSP trước khi thử lại.',
       );
+    }
+
+    // Prevent double refund if PayoutsService or InvoicesService already owns a REFUND Ledger
+    // for the same idempotency key or violation case on this invoice.
+    if (typeof (this.prisma as any).ledger?.findFirst === 'function') {
+      const existingLedger = await (this.prisma as any).ledger.findFirst({
+        where: {
+          invoiceId: claim.invoiceId,
+          type: 'REFUND',
+          status: { in: ['PENDING', 'PROCESSING', 'UNKNOWN', 'SUCCEEDED'] },
+          referenceId: { not: `REFUND_RES:${reservationId}` },
+          OR: [
+            ...(claim.idempotencyKey
+              ? [{ referenceId: claim.idempotencyKey }, { idempotencyKey: claim.idempotencyKey }]
+              : []),
+            ...(claim.violationCaseId ? [{ violationCaseId: claim.violationCaseId }] : []),
+          ],
+        },
+      });
+      if (existingLedger) {
+        if (existingLedger.status === 'SUCCEEDED') {
+          return (this.prisma as any).refundReservation.update({
+            where: { id: reservationId },
+            data: {
+              status: 'COMMITTED',
+              transactionState: 'SUCCEEDED',
+              providerRefundId: existingLedger.externalTransactionId ?? claim.providerRefundId,
+            },
+          });
+        }
+        throw new ConflictException(
+          `REFUND_ALREADY_OWNED_BY_LEDGER_BATCH:${existingLedger.referenceId}`,
+        );
+      }
     }
 
     await (this.prisma as any).refundReservation.updateMany({
@@ -270,6 +377,8 @@ export class RefundReservationService {
             completedAt: now,
           },
         });
+
+        await this.ensureProviderRefundRecoveryInTx(tx, updated, now);
 
         return updated;
       });
@@ -351,6 +460,7 @@ export class RefundReservationService {
             },
             update: { status: 'SUCCEEDED', completedAt: now },
           });
+          await this.ensureProviderRefundRecoveryInTx(tx, row, now);
         });
         committed++;
       } else if (statusRes.outcome === 'FAILED') {
@@ -363,5 +473,237 @@ export class RefundReservationService {
     }
 
     return { checked: unknownRows.length, committed, released };
+  }
+
+  /**
+   * Ensures a SettlementAdjustment (provider recovery) and cancels unreserved SCHEDULED tranches
+   * whenever a RefundReservation settles via direct PayOS disbursement so the provider is never
+   * paid twice alongside a customer refund.
+   */
+  private async ensureProviderRefundRecoveryInTx(
+    tx: any,
+    reservation: any,
+    now: Date,
+  ): Promise<void> {
+    if (typeof tx.settlementPlan?.findUnique !== 'function') return;
+    const plan = await tx.settlementPlan.findUnique({
+      where: reservation.settlementPlanId
+        ? { id: reservation.settlementPlanId }
+        : { invoiceId: reservation.invoiceId },
+      select: { id: true, grossPaidAmount: true },
+    });
+    if (!plan || typeof tx.settlementAdjustment?.findFirst !== 'function') return;
+
+    const existingAdj = await tx.settlementAdjustment.findFirst({
+      where: {
+        settlementPlanId: plan.id,
+        type: 'CUSTOMER_REFUND',
+        OR: [
+          { referenceId: `REFUND_RES_ADJ:${reservation.id}` },
+          ...(reservation.violationCaseId
+            ? [{ referenceId: `REFUND_ADJUSTMENT:${reservation.violationCaseId}:${reservation.invoiceId}` }]
+            : []),
+        ],
+      },
+      select: { id: true },
+    });
+    if (!existingAdj && typeof tx.settlementAdjustment?.create === 'function') {
+      await tx.settlementAdjustment.create({
+        data: {
+          settlementPlan: { connect: { id: plan.id } },
+          invoiceId: reservation.invoiceId,
+          providerId: reservation.providerId,
+          type: 'CUSTOMER_REFUND',
+          basisAmount: Number(plan.grossPaidAmount ?? reservation.amount),
+          ratePercent: 0,
+          amount: reservation.amount,
+          providerRecoveryAmount: reservation.amount,
+          providerRecoveredAmount: 0,
+          status: 'PENDING',
+          referenceId: `REFUND_RES_ADJ:${reservation.id}`,
+          reason: `Hoàn tiền khách hàng theo RefundReservation ${reservation.id}`,
+          completedAt: null,
+        },
+      });
+    }
+  }
+
+  private mapPayosPayoutToCallResult(
+    payout: Payout | null | undefined,
+    reservationId: string,
+  ): PspRefundCallResult {
+    if (!payout) {
+      return { outcome: 'TIMEOUT', errorMessage: 'PAYOS_PAYOUT_NOT_FOUND' };
+    }
+    const tx: PayoutTransaction | undefined =
+      (payout.transactions ?? []).find((item) => item.referenceId === reservationId) ??
+      payout.transactions?.[0];
+    const txState = tx?.state;
+
+    if (txState === 'SUCCEEDED' || payout.approvalState === 'COMPLETED') {
+      return {
+        outcome: 'SUCCESS',
+        providerRefundId: tx?.id || payout.id,
+        rawResponse: payout,
+      };
+    }
+
+    if (
+      txState === 'FAILED' ||
+      txState === 'CANCELLED' ||
+      txState === 'REVERSED' ||
+      payout.approvalState === 'FAILED' ||
+      payout.approvalState === 'CANCELLED' ||
+      payout.approvalState === 'REJECTED'
+    ) {
+      return {
+        outcome: 'FAILED',
+        errorMessage: tx?.errorMessage || payout.approvalState || 'PAYOS_REFUND_FAILED',
+        rawResponse: payout,
+      };
+    }
+
+    return {
+      outcome: 'TIMEOUT',
+      errorMessage: `PAYOS_PAYOUT_PENDING:${txState || payout.approvalState || 'PROCESSING'}`,
+      rawResponse: payout,
+    };
+  }
+
+  private async resolveCustomerRefundBankProfile(
+    customerId: string,
+  ): Promise<{ bin: string | null; accountNumber: string | null }> {
+    if (!this.identityClient || !this.secureRpc) {
+      return { bin: null, accountNumber: null };
+    }
+    const profile = await this.secureRpc.send<{
+      bin?: string | null;
+      accountNumber?: string | null;
+    }>(
+      this.identityClient,
+      { cmd: CustomerPatterns.GET_CUSTOMER_REFUND_PAYOUT_PROFILE },
+      { customerId },
+      5000,
+    );
+    return {
+      bin: profile?.bin ?? null,
+      accountNumber: profile?.accountNumber ?? null,
+    };
+  }
+
+  /**
+   * Executes a RESERVED RefundReservation through PayOS Payouts API (`Model B` Leased Worker entry).
+   */
+  async executeRefundReservationWithPayOS(reservationId: string) {
+    if (!this.payosPayout) {
+      throw new ConflictException('PAYOS_PAYOUT_CLIENT_UNAVAILABLE');
+    }
+
+    const existing = await (this.prisma as any).refundReservation.findUnique({
+      where: { id: reservationId },
+    });
+    if (!existing) {
+      throw new ConflictException('Không tìm thấy RefundReservation.');
+    }
+    if (['COMMITTED', 'RELEASED'].includes(existing.status)) {
+      return existing;
+    }
+
+    let bankProfile: { bin: string | null; accountNumber: string | null } = {
+      bin: null,
+      accountNumber: null,
+    };
+    if (existing.customerId && existing.status === 'RESERVED') {
+      bankProfile = await this.resolveCustomerRefundBankProfile(existing.customerId);
+      if (!bankProfile.bin || !bankProfile.accountNumber) {
+        throw new ConflictException('CUSTOMER_REFUND_BANK_PROFILE_MISSING');
+      }
+    }
+
+    return this.executeRefundReservation(reservationId, async (claim) => {
+      if (!claim.customerId) {
+        return { outcome: 'FAILED', errorMessage: 'MISSING_CUSTOMER_ID' };
+      }
+
+      const payout = await Promise.race<Payout>([
+        this.payosPayout!.payouts.create(
+          {
+            referenceId: claim.id,
+            amount: Math.round(Number(claim.amount)),
+            description: 'Hoan tien ServiceHub',
+            toBin: bankProfile.bin!,
+            toAccountNumber: bankProfile.accountNumber!,
+          },
+          claim.idempotencyKey,
+        ),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('PAYOS_PAYOUT_TIMEOUT')), 30_000),
+        ),
+      ]);
+
+      return this.mapPayosPayoutToCallResult(payout, claim.id);
+    });
+  }
+
+  /**
+   * Cron target: polls PayOS payouts API for every UNKNOWN / RECONCILIATION_REQUIRED
+   * RefundReservation and finalizes COMMITTED + Ledger or RELEASED cleanly.
+   */
+  async reconcileUnknownRefundReservationsWithPayOS(): Promise<{
+    checked: number;
+    committed: number;
+    released: number;
+  }> {
+    if (!this.payosPayout) {
+      return { checked: 0, committed: 0, released: 0 };
+    }
+
+    return this.reconcileUnknownReservations(async (row) => {
+      try {
+        const page = await Promise.race([
+          this.payosPayout!.payouts.list({
+            referenceId: row.id,
+            limit: 10,
+            offset: 0,
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('PAYOS_LIST_TIMEOUT')), 15_000),
+          ),
+        ]);
+
+        const matched = (page?.data ?? []).find((item) => item.referenceId === row.id);
+        if (!matched) {
+          const ageMs = row.lastAttemptAt
+            ? Date.now() - new Date(row.lastAttemptAt).getTime()
+            : 0;
+          if (ageMs > 10 * 60 * 1000) {
+            return {
+              outcome: 'FAILED',
+              errorMessage: 'PAYOS_PAYOUT_NOT_FOUND_AFTER_GRACE',
+            };
+          }
+          return {
+            outcome: 'TIMEOUT',
+            errorMessage: 'PAYOS_PAYOUT_STILL_INDEXING',
+          };
+        }
+
+        const detailed = await Promise.race([
+          this.payosPayout!.payouts.get(matched.id),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('PAYOS_GET_TIMEOUT')), 15_000),
+          ),
+        ]);
+        return this.mapPayosPayoutToCallResult(detailed, row.id);
+      } catch (err: any) {
+        this.logger.warn(
+          `[RefundReservation] PayOS status inquiry failed for ${row.id}: ${err?.message || err}`,
+        );
+        return {
+          outcome: 'TIMEOUT',
+          errorMessage: err?.message || 'PAYOS_INQUIRY_ERROR',
+        };
+      }
+    });
   }
 }

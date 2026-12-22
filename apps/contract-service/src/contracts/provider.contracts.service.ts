@@ -2873,10 +2873,13 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      // Đã đủ điều kiện: Chuyển sang ACTIVE và phát Outbox ContractEventPatterns.ACTIVATED
+      // Đã đủ điều kiện: Chỉ chuyển PENDING_PAYMENT -> ACTIVE/WAIT (CAS tránh event trễ ghi đè CANCELLED)
       const updated = await this.prisma.$transaction(async (tx) => {
-        const c = await tx.contract.update({
-          where: { id: contractId },
+        const transitioned = await tx.contract.updateMany({
+          where: {
+            id: contractId,
+            status: ContractStatus.PENDING_PAYMENT,
+          },
           data: {
             status: nextStatus,
             signedAt: contract.signedAt || now,
@@ -2884,6 +2887,14 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
             revision: { increment: 1 },
           },
         });
+        if (transitioned.count !== 1) {
+          return null;
+        }
+
+        const c = await tx.contract.findUnique({ where: { id: contractId } });
+        if (!c) {
+          return null;
+        }
 
         if (nextStatus === ContractStatus.ACTIVE) await this.outboxService.publishLocal(tx, {
           aggregateType: 'Contract',
@@ -2906,6 +2917,11 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
 
         return c;
       });
+
+      if (!updated) {
+        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+        return;
+      }
 
       // Phát Socket Invalidation Realtime cho hai bên giao diện
       this.contractRealtime.emitStatusChanged({

@@ -159,7 +159,7 @@ export class ContractProjectionProducerService {
       revision?: number;
       updatedAt?: Date;
     },
-    contractMeta?: { providerId?: string; customerId?: string },
+    contractMeta?: { providerId?: string; customerId?: string; providerIdentityId?: string | null },
   ): Promise<void> {
     if (
       !this.outboxService ||
@@ -169,13 +169,24 @@ export class ContractProjectionProducerService {
       return;
     }
 
-    let resolvedMeta = contractMeta;
+    let resolvedMeta = contractMeta ? { ...contractMeta } : undefined;
     if (!resolvedMeta && tx.contract?.findUnique) {
       const c = await tx.contract.findUnique({
         where: { id: file.contractId },
         select: { providerId: true, customerId: true },
       });
-      if (c) resolvedMeta = c;
+      if (c) resolvedMeta = { ...c };
+    }
+
+    let providerIdentityId = resolvedMeta?.providerIdentityId ?? null;
+    if (!providerIdentityId && resolvedMeta?.providerId && tx.contractProviderProjection?.findUnique) {
+      const prov = await tx.contractProviderProjection
+        .findUnique({
+          where: { id: resolvedMeta.providerId },
+          select: { identityId: true },
+        })
+        .catch(() => null);
+      providerIdentityId = prov?.identityId ?? null;
     }
 
     const rev = file.revision ?? 1;
@@ -192,6 +203,7 @@ export class ContractProjectionProducerService {
         contractId: file.contractId,
         documentRevision: rev,
         hashContract: file.hashContract || '',
+        providerIdentityId,
         customerId: resolvedMeta?.customerId ?? file.contractId,
         status: file.status || 'PENDING_SIGNATURE',
         revision: rev,

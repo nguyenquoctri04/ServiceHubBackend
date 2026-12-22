@@ -878,13 +878,17 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             ? await this.projectionService.getUserDisplayFromProjection(customerId)
             : null;
 
-        const isEkycVerified = userDisplayRes?.data
-            ? userDisplayRes.data.isEkycVerified
-            : (await this.secureRpc.send<{ identity?: { isEkycVerified?: boolean } }>(
-                this.identityClient,
-                { cmd: CustomerPatterns.GET_CUSTOMER_INFORMATION },
-                { customerId },
-            ))?.identity?.isEkycVerified === true;
+        let isEkycVerified = userDisplayRes?.data
+            ? Boolean(userDisplayRes.data.isEkycVerified)
+            : false;
+        if (!isEkycVerified) {
+            isEkycVerified =
+                (await this.secureRpc.send<{ identity?: { isEkycVerified?: boolean } }>(
+                    this.identityClient,
+                    { cmd: CustomerPatterns.GET_CUSTOMER_INFORMATION },
+                    { customerId },
+                ))?.identity?.isEkycVerified === true;
+        }
 
         if (!isEkycVerified) {
             throw new ForbiddenException(
@@ -899,28 +903,24 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             ? await this.projectionService.getIdentityKeyFromProjection(customerId)
             : null;
 
-        const keyStatus = keyProjRes?.data
-            ? keyProjRes.data.keyStatus
-            : (await this.secureRpc.send<{ status?: string }>(
+        let keyStatus = keyProjRes?.data?.keyStatus;
+        if (keyStatus !== "ACTIVE") {
+            keyStatus = (await this.secureRpc.send<{ status?: string }>(
                 this.signatureClient,
                 { cmd: CustomerPatterns.GET_DIGITAL_SIGNATURE_IN_SETTING },
                 { identityId: customerId },
             ))?.status;
+        }
         if (keyStatus !== "ACTIVE") {
             throw new ForbiddenException(
                 "Tài khoản cần có chữ ký số đang hoạt động trước khi đăng ký dịch vụ.",
             );
         }
 
-        const hasRefundBank = userDisplayRes?.data
-            ? userDisplayRes.data.hasRefundBankProfile
-            : (() => null)();
-        if (hasRefundBank === false) {
-            throw new BadRequestException(
-                "Vui lòng cập nhật ngân hàng và số tài khoản trước khi đăng ký dịch vụ.",
-            );
-        }
-        if (hasRefundBank === null) {
+        let hasRefundBank: boolean | null = userDisplayRes?.data
+            ? Boolean(userDisplayRes.data.hasRefundBankProfile)
+            : null;
+        if (hasRefundBank !== true) {
             const refundPayoutProfile = await this.secureRpc.send<{
                 bin?: string | null;
                 accountNumber?: string | null;
@@ -929,11 +929,12 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 { cmd: CustomerPatterns.GET_CUSTOMER_REFUND_PAYOUT_PROFILE },
                 { customerId },
             );
-            if (!refundPayoutProfile?.bin || !refundPayoutProfile?.accountNumber) {
-                throw new BadRequestException(
-                    "Vui lòng cập nhật ngân hàng và số tài khoản trước khi đăng ký dịch vụ.",
-                );
-            }
+            hasRefundBank = Boolean(refundPayoutProfile?.bin && refundPayoutProfile?.accountNumber);
+        }
+        if (!hasRefundBank) {
+            throw new BadRequestException(
+                "Vui lòng cập nhật ngân hàng và số tài khoản trước khi đăng ký dịch vụ.",
+            );
         }
 
         if (quantity < 1) {
@@ -947,8 +948,15 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             ? await this.projectionService.getCatalogPricesFromProjection([servicePriceId])
             : null;
         const projPrice = projPricesRes?.data?.[0];
+        const priceCheckNow = new Date();
+        const isProjPriceValid = Boolean(
+            projPrice &&
+            (!projPrice.serviceStatus || projPrice.serviceStatus === "ACTIVE") &&
+            (!projPrice.effectiveFrom || new Date(projPrice.effectiveFrom) <= priceCheckNow) &&
+            (!projPrice.effectiveTo || new Date(projPrice.effectiveTo) >= priceCheckNow),
+        );
 
-        const priceInfo = projPrice
+        const priceInfo = isProjPriceValid
             ? {
                 serviceId: projPrice.serviceId,
                 providerId: projPrice.providerId,
@@ -1190,6 +1198,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         return {
             hashContract: file.hashContract,
             contractId: file.contractId,
+            documentRevision: (file as any).revision ?? 1,
             providerId: file.contract.providerId,
             providerIdentityId,
             customerId: file.contract.customerId,

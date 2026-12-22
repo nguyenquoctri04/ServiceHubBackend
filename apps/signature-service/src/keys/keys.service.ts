@@ -191,7 +191,7 @@ export class KeysService {
             throw new RpcException({
                 statusCode: claim.statusCode,
                 errorCode: claim.errorCode,
-                message: "YÃªu cáº§u táº¡o chá»¯ kÃ½ sá»‘ trÆ°á»›c Ä‘Ã£ tháº¥t báº¡i.",
+                message: "Yêu cầu tạo chữ ký số trước đã thất bại.",
                 retryable: false,
             });
         }
@@ -199,7 +199,7 @@ export class KeysService {
             throw new RpcException(new ServiceUnavailableException({
                 statusCode: 503,
                 errorCode: ServiceHubErrorCode.OPERATION_OUTCOME_UNKNOWN,
-                message: "ChÆ°a xÃ¡c Ä‘á»‹nh Ä‘Æ°á»£c káº¿t quáº£ táº¡o khÃ³a; cáº§n Ä‘á»‘i soÃ¡t trÆ°á»›c khi thá»­ láº¡i.",
+                message: "Chưa xác định được kết quả tạo khóa; cần đối soát trước khi thử lại.",
                 outcome: "UNKNOWN",
                 retryable: false,
             }));
@@ -208,7 +208,7 @@ export class KeysService {
             throw new RpcException(new ConflictException({
                 statusCode: 409,
                 errorCode: ServiceHubErrorCode.IDEMPOTENCY_IN_PROGRESS,
-                message: "YÃªu cáº§u táº¡o khÃ³a Ä‘ang Ä‘Æ°á»£c xá»­ lÃ½.",
+                message: "Yêu cầu tạo khóa đang được xử lý.",
                 retryable: true,
                 retryAfterMs: claim.retryAfterMs,
             }));
@@ -227,7 +227,7 @@ export class KeysService {
             select: { id: true },
         });
         if (activeKey) {
-            const failureBody = { message: "TÃ i khoáº£n Ä‘Ã£ cÃ³ chá»¯ kÃ½ sá»‘." };
+            const failureBody = { message: "Tài khoản đã có chữ ký số." };
             await this.prisma.$transaction((tx) => this.idempotency.failFinalExternalOperation(tx, {
                 scope: "signature.create-key.v1",
                 actorId: identityId,

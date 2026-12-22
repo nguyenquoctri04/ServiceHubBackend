@@ -170,4 +170,30 @@ describe('CustomerContractsService', () => {
       }),
     );
   });
+
+  it('returns documentRevision from getContractFileHashForSigning so edits sync cleanly with SigningActivationSaga', async () => {
+    const { createHash } = require('node:crypto');
+    const pdfContent = Buffer.from('%PDF-1.4\ntest-contract\n', 'utf8');
+    const expectedHash = createHash('sha256').update(pdfContent).digest('hex');
+    const dataUri = `data:application/pdf;base64,${pdfContent.toString('base64')}`;
+
+    prisma.contractFile.findUnique = jest.fn().mockResolvedValue({
+      id: 'file-rev-3',
+      contractId: 'contract-1',
+      revision: 3,
+      hashContract: expectedHash,
+      pdfUrl: dataUri,
+      contract: {
+        id: 'contract-1',
+        providerId: 'provider-1',
+        customerId: 'customer-1',
+      },
+    });
+    secureRpc.send.mockResolvedValue([{ id: 'provider-1', identityId: 'ident-prov-1' }]);
+
+    const res = await service.getContractFileHashForSigning('file-rev-3', 'customer-1');
+    expect(res.documentRevision).toBe(3);
+    expect(res.hashContract).toBe(expectedHash);
+    expect(res.providerIdentityId).toBe('ident-prov-1');
+  });
 });

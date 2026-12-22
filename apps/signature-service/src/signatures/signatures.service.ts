@@ -410,7 +410,7 @@ export class SignaturesService {
             }
             if (error instanceof RpcException) throw error;
             console.error("[SignaturesService.signContract]", error);
-            throw new RpcException({ statusCode: 500, message: "KhÃ´ng thá»ƒ kÃ½ file há»£p Ä‘á»“ng." });
+            throw new RpcException({ statusCode: 500, message: "Không thể ký file hợp đồng." });
         }
     }
 

@@ -332,39 +332,39 @@ export class EkycService {
             '/ekyc/verify-face',
         );
 
-        // 3. Nếu face match → lưu DB + set isEkycVerified = true
+        // 3. Nếu face match → lưu DB + set isEkycVerified = true trong cùng 1 transaction nguyên tử
         if (aiResult.success && aiResult.face_matched) {
-            const verification = await this.prisma.identityVerification.create({
-                data: {
-                    identity:          { connect: { id: dto.identityId } },
-                    provider:          'INTERNAL_AI',
-                    verificationLevel: 'LEVEL_1',
-                    faceSimilarity:    aiResult.face_similarity,
-                    livenessScore:     null,
-                    providerResponse:  aiResult as any,
-                    status:            'VERIFIED',
-                    failureReason:     null,
-                    verifiedAt:        new Date(),
-                    expiredAt:         new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
-                    createdAt:         new Date(),
-                    documents: {
-                        create: {
-                            documentType:       'CCCD',
-                            documentNumber:     aiResult.ocr_info?.card_id      ?? null,
-                            fullName:           aiResult.ocr_info?.full_name     ?? null,
-                            dateOfBirth:        this.parseDate(aiResult.ocr_info?.date_of_birth),
-                            gender:             aiResult.ocr_info?.gender        ?? null,
-                            nationality:        aiResult.ocr_info?.nationality   ?? null,
-                            placeOfOrigin:      aiResult.ocr_info?.place_of_origin    ?? null,
-                            placeOfResidence:   aiResult.ocr_info?.place_of_residence ?? null,
-                            ocrRawData:         aiResult.ocr_info as any ?? null,
-                            createdAt:          new Date(),
+            const verification = await this.runInTx(async (tx) => {
+                const createdVerification = await tx.identityVerification.create({
+                    data: {
+                        identity:          { connect: { id: dto.identityId } },
+                        provider:          'INTERNAL_AI',
+                        verificationLevel: 'LEVEL_1',
+                        faceSimilarity:    aiResult.face_similarity,
+                        livenessScore:     null,
+                        providerResponse:  aiResult as any,
+                        status:            'VERIFIED',
+                        failureReason:     null,
+                        verifiedAt:        new Date(),
+                        expiredAt:         new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
+                        createdAt:         new Date(),
+                        documents: {
+                            create: {
+                                documentType:       'CCCD',
+                                documentNumber:     aiResult.ocr_info?.card_id      ?? null,
+                                fullName:           aiResult.ocr_info?.full_name     ?? null,
+                                dateOfBirth:        this.parseDate(aiResult.ocr_info?.date_of_birth),
+                                gender:             aiResult.ocr_info?.gender        ?? null,
+                                nationality:        aiResult.ocr_info?.nationality   ?? null,
+                                placeOfOrigin:      aiResult.ocr_info?.place_of_origin    ?? null,
+                                placeOfResidence:   aiResult.ocr_info?.place_of_residence ?? null,
+                                ocrRawData:         aiResult.ocr_info as any ?? null,
+                                createdAt:          new Date(),
+                            },
                         },
                     },
-                },
-            });
+                });
 
-            await this.runInTx(async (tx) => {
                 const updatedIdentity = await tx.identity.update({
                     where: { id: dto.identityId },
                     data: { isEkycVerified: true, revision: { increment: 1 }, updatedAt: new Date() },
@@ -375,6 +375,7 @@ export class EkycService {
                         fullName: aiResult.ocr_info?.full_name ?? null,
                     });
                 }
+                return createdVerification;
             });
 
             this.logger.log(`eKYC PASSED for identity: ${dto.identityId}, similarity: ${aiResult.face_similarity}`);

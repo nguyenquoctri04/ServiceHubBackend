@@ -487,6 +487,18 @@ export class ContractProjectionService {
               ...(meta.data.requirementsJson !== undefined || meta.data.requirements !== undefined
                 ? { requirementsJson: meta.data.requirementsJson ?? meta.data.requirements }
                 : {}),
+              ...(meta.data.effectiveFrom !== undefined ? { effectiveFrom: new Date(meta.data.effectiveFrom) } : {}),
+              ...(meta.data.effectiveTo !== undefined
+                ? { effectiveTo: meta.data.effectiveTo ? new Date(meta.data.effectiveTo) : null }
+                : {}),
+              ...(meta.data.roomTypeId !== undefined ? { roomTypeId: meta.data.roomTypeId } : {}),
+              ...(meta.data.contractTemplateId !== undefined ? { contractTemplateId: meta.data.contractTemplateId } : {}),
+              ...(meta.data.requiresPrepayment !== undefined
+                ? { requiresPrepayment: Boolean(meta.data.requiresPrepayment) }
+                : {}),
+              ...(meta.data.requiresContract !== undefined
+                ? { requiresContract: Boolean(meta.data.requiresContract) }
+                : {}),
               sourceRevision: meta.aggregateRevision,
               sourceUpdatedAt: meta.occurredAt,
               lastEventId: meta.messageId,

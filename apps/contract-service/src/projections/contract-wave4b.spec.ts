@@ -376,7 +376,12 @@ describe('ContractService Wave 4B Projections & Producers Scenarios', () => {
 
   it('Scenario S7: ContractProjectionProducerService enqueues CONTRACT_SYNCED and FILE_SYNCED inside local TX', async () => {
     const outboxEvents: any[] = [];
-    const tx: any = { outboxMessage: {} };
+    const tx: any = {
+      outboxMessage: {},
+      contractProviderProjection: {
+        findUnique: jest.fn(async () => ({ identityId: 'ident-prov-1' })),
+      },
+    };
     const outboxService: any = {
       enqueueEvent: jest.fn(async (_tx: any, evt: any) => {
         outboxEvents.push(evt);
@@ -408,6 +413,8 @@ describe('ContractService Wave 4B Projections & Producers Scenarios', () => {
       ContractSyncEventPatterns.CONTRACT_SYNCED,
       ContractSyncEventPatterns.FILE_SYNCED,
     ]);
+    expect(outboxEvents[1].payload.providerIdentityId).toBe('ident-prov-1');
+    expect(outboxEvents[1].payload.documentRevision).toBe(3);
   });
 
   it('Scenario S8: handleInvoiceSummaryEvent parses INVOICE_ISSUED (totalAmount/dueDate) and preserves purpose', async () => {

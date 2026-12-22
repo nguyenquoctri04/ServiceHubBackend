@@ -168,34 +168,35 @@ export class HmacService implements IHmacDurableKeyResolver {
       this.getEnv(`HMAC_SECRET_${serviceToken}`) ||
       this.getEnv(`${serviceToken}_SECRET`);
 
-    const sharedSecret =
-      perSourceSecret ||
-      this.getEnv('OUTBOX_HMAC_SECRET') ||
-      this.getEnv('HMAC_SECRET') ||
-      this.getEnv('API_GATEWAY_SECRET');
-
-    if (!sharedSecret || sharedSecret.trim().length === 0) {
+    if (!perSourceSecret || perSourceSecret.trim().length === 0) {
       throw new Error(`Missing durable HMAC signing secret for source="${source}"`);
     }
 
-    return { keyId, secret: sharedSecret };
+    return { keyId, secret: perSourceSecret };
   }
 
   getVerificationKey(source: string, keyId: string): string | null {
+    return this.getVerificationKeys(source, keyId)[0] || null;
+  }
+
+  private getVerificationKeys(source: string, keyId: string): string[] {
     const serviceToken = this.normalizeSourceEnvToken(source);
     const keyToken = this.normalizeKeyIdEnvToken(keyId || 'default');
-
-    const candidate =
-      this.getEnv(`HMAC_KEY_${serviceToken}_${keyToken}`) ||
-      this.getEnv(`HMAC_PREVIOUS_KEY_${serviceToken}`) ||
-      this.getEnv(`HMAC_SECRET_${serviceToken}`) ||
-      this.getEnv(`${serviceToken}_SECRET`) ||
-      this.getEnv('OUTBOX_HMAC_SECRET') ||
-      this.getEnv('OUTBOX_HMAC_PREVIOUS_SECRET') ||
-      this.getEnv('HMAC_SECRET') ||
-      this.getEnv('API_GATEWAY_SECRET');
-
-    return candidate && candidate.trim().length > 0 ? candidate : null;
+    const candidates = [
+      this.getEnv(`HMAC_KEY_${serviceToken}_${keyToken}`),
+      this.getEnv(`HMAC_PREVIOUS_KEY_${serviceToken}`),
+      this.getEnv(`HMAC_SECRET_${serviceToken}`),
+      this.getEnv(`${serviceToken}_SECRET`),
+    ];
+    if (!this.isLegacyEventCompatibilityRemoved()) {
+      candidates.push(
+        this.getEnv('OUTBOX_HMAC_SECRET'),
+        this.getEnv('OUTBOX_HMAC_PREVIOUS_SECRET'),
+        this.getEnv('HMAC_SECRET'),
+        this.getEnv('API_GATEWAY_SECRET'),
+      );
+    }
+    return [...new Set(candidates.filter((value): value is string => Boolean(value?.trim())))];
   }
 
   computeDurableEventSignature(
@@ -236,25 +237,13 @@ export class HmacService implements IHmacDurableKeyResolver {
     if (!envelope?.eventsignature || typeof envelope.eventsignature !== 'string') {
       return false;
     }
-    const secret =
-      secretOverride ||
-      this.getVerificationKey(envelope.source, envelope.keyid);
-    if (!secret) {
-      return false;
-    }
-    const expected = this.computeDurableEventSignature(envelope, secret);
-    if (this.safeCompare(envelope.eventsignature, expected)) {
-      return true;
-    }
-    // Check previous key during keyId rotation window
-    const prevSecret = this.getEnv('OUTBOX_HMAC_PREVIOUS_SECRET');
-    if (prevSecret) {
-      return this.safeCompare(
-        envelope.eventsignature,
-        this.computeDurableEventSignature(envelope, prevSecret),
-      );
-    }
-    return false;
+    const secrets = secretOverride
+      ? [secretOverride]
+      : this.getVerificationKeys(envelope.source, envelope.keyid);
+    return secrets.some((secret) => this.safeCompare(
+      envelope.eventsignature,
+      this.computeDurableEventSignature(envelope, secret),
+    ));
   }
 
   computeDurableCommandSignature(
@@ -298,28 +287,22 @@ export class HmacService implements IHmacDurableKeyResolver {
     if (!envelope?.signature || typeof envelope.signature !== 'string') {
       return false;
     }
-    const secret =
-      secretOverride ||
-      this.getVerificationKey(envelope.source, envelope.keyId);
-    if (!secret) {
-      return false;
-    }
-    const expected = this.computeDurableCommandSignature(envelope, secret);
-    if (this.safeCompare(envelope.signature, expected)) {
-      return true;
-    }
-    const prevSecret = this.getEnv('OUTBOX_HMAC_PREVIOUS_SECRET');
-    if (prevSecret) {
-      return this.safeCompare(
-        envelope.signature,
-        this.computeDurableCommandSignature(envelope, prevSecret),
-      );
-    }
-    return false;
+    const secrets = secretOverride
+      ? [secretOverride]
+      : this.getVerificationKeys(envelope.source, envelope.keyId);
+    return secrets.some((secret) => this.safeCompare(
+      envelope.signature,
+      this.computeDurableCommandSignature(envelope, secret),
+    ));
   }
 
   private getEnv(key: string): string | undefined {
     return this.configService?.get<string>(key) || process.env[key];
+  }
+
+  private isLegacyEventCompatibilityRemoved(): boolean {
+    return this.getEnv('EVENT_AUDIT_SOURCE_COMPAT_REMOVED') === 'true' ||
+      this.getEnv('EVENT_AUDIT_LEGACY_COMPAT_REMOVED') === 'true';
   }
 
   private normalizeSourceEnvToken(source: string): string {

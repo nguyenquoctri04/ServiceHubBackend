@@ -347,12 +347,17 @@ export class PayoutsService {
         refundAmount: number;
         refundMode: "PERCENTAGE" | "AMOUNT";
         reason: string;
-    }): Promise<void> {
+    }, onProcessedInTransaction?: (tx: any) => Promise<void>): Promise<void> {
         const referenceId = `VIOLATION_REFUND:${data.violationCaseId}:${data.invoiceId}`;
         const existing = await this.prisma.ledger.findUnique({
             where: { referenceId },
         });
-        if (existing) return;
+        if (existing) {
+            if (onProcessedInTransaction) {
+                await this.prisma.$transaction((tx) => onProcessedInTransaction(tx));
+            }
+            return;
+        }
 
         const invoice = await this.prisma.invoice.findUnique({
             where: { id: data.invoiceId },
@@ -429,7 +434,10 @@ export class PayoutsService {
             const duplicate = await tx.ledger.findUnique({
                 where: { referenceId },
             });
-            if (duplicate) return;
+            if (duplicate) {
+                await onProcessedInTransaction?.(tx);
+                return;
+            }
 
             const existingRefunds = await tx.ledger.aggregate({
                 where: {
@@ -496,6 +504,7 @@ export class PayoutsService {
                     errorMessage: data.reason,
                 },
             });
+            await onProcessedInTransaction?.(tx);
         });
     }
 

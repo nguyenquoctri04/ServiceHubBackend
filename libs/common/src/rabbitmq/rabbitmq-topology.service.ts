@@ -221,11 +221,20 @@ export class RabbitMqTopologyService implements OnModuleInit {
         [SERVICE_QUEUES.NOTIFICATION, 'trigger.#'],
         [SERVICE_QUEUES.NOTIFICATION, 'violation.#'],
       ];
-      for (const [queue, routingKey] of staleBindings) {
-        try {
-          await ch.unbindQueue(queue, TOPIC_EXCHANGE, routingKey);
-        } catch {
-          // Ignore if already unbound
+      const staleBindingsDrained =
+        this.config.get<string>('EVENT_AUDIT_STALE_BINDINGS_REMOVED') === 'true' ||
+        this.config.get<string>('EVENT_AUDIT_LEGACY_COMPAT_REMOVED') === 'true';
+      if (!staleBindingsDrained) {
+        this.logger.warn(
+          'Keeping stale event bindings: set EVENT_AUDIT_STALE_BINDINGS_REMOVED=true only after the affected queues, retry queues, and DLQs have been drained or quarantined. Source/HMAC compatibility uses EVENT_AUDIT_SOURCE_COMPAT_REMOVED separately.',
+        );
+      } else {
+        for (const [queue, routingKey] of staleBindings) {
+          try {
+            await ch.unbindQueue(queue, TOPIC_EXCHANGE, routingKey);
+          } catch {
+            // Ignore if already unbound
+          }
         }
       }
 

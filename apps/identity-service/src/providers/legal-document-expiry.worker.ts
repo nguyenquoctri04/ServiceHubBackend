@@ -167,13 +167,25 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
           const dedupeKey = `expired_${doc.id}_${todayStr}`;
           if (!this.processedToday.has(dedupeKey)) {
             await this.prisma.$transaction(async (tx) => {
+              const idempotencyKey = `identity:document-expired:${doc.id}:${doc.expiryDate.toISOString().slice(0, 10)}`;
+              const existing = await tx.outboxMessage.findFirst({
+                where: { messageKind: 'EVENT', messageType: ComplianceEventPatterns.DOCUMENT_EXPIRED, idempotencyKey },
+                select: { id: true },
+              });
+              if (existing) return;
+
+              const updatedDocument = await tx.providerLegalDocument.update({
+                where: { id: doc.id },
+                data: { revision: { increment: 1 } },
+                select: { revision: true },
+              });
               await this.outboxService.publishLocal(tx, {
                 aggregateType: 'ProviderLegalDocument',
                 aggregateId: doc.id,
-                aggregateRevision: doc.revision,
+                aggregateRevision: updatedDocument.revision,
                 orderingKey: doc.providerId,
                 subject: `expiry:${doc.id}:${doc.expiryDate.toISOString().slice(0, 10)}:expired`,
-                idempotencyKey: `identity:document-expired:${doc.id}:${doc.expiryDate.toISOString().slice(0, 10)}`,
+                idempotencyKey,
                 eventType: ComplianceEventPatterns.DOCUMENT_EXPIRED,
                 payload: {
                 providerId: doc.providerId,
@@ -198,13 +210,25 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
           const dedupeKey = `expiring_${doc.id}_${todayStr}`;
           if (!this.processedToday.has(dedupeKey)) {
             await this.prisma.$transaction(async (tx) => {
+              const idempotencyKey = `identity:document-expiring:${doc.id}:${doc.expiryDate.toISOString().slice(0, 10)}:${diffDays}`;
+              const existing = await tx.outboxMessage.findFirst({
+                where: { messageKind: 'EVENT', messageType: ComplianceEventPatterns.DOCUMENT_EXPIRING, idempotencyKey },
+                select: { id: true },
+              });
+              if (existing) return;
+
+              const updatedDocument = await tx.providerLegalDocument.update({
+                where: { id: doc.id },
+                data: { revision: { increment: 1 } },
+                select: { revision: true },
+              });
               await this.outboxService.publishLocal(tx, {
                 aggregateType: 'ProviderLegalDocument',
                 aggregateId: doc.id,
-                aggregateRevision: doc.revision,
+                aggregateRevision: updatedDocument.revision,
                 orderingKey: doc.providerId,
                 subject: `expiry:${doc.id}:${doc.expiryDate.toISOString().slice(0, 10)}:warn:${diffDays}`,
-                idempotencyKey: `identity:document-expiring:${doc.id}:${doc.expiryDate.toISOString().slice(0, 10)}:${diffDays}`,
+                idempotencyKey,
                 eventType: ComplianceEventPatterns.DOCUMENT_EXPIRING,
                 payload: {
                 providerId: doc.providerId,

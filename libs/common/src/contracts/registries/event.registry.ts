@@ -1,10 +1,15 @@
 import {
   AiDisputeEventPatterns,
   BillingEventPatterns,
+  BILLING_SOURCES,
+  CATALOG_SOURCES,
   ComplianceEventPatterns,
+  CONTRACT_SOURCES,
   ContractEventPatterns,
+  IDENTITY_SOURCES,
   MeteringEventPatterns,
   SecurityEventPatterns,
+  SIGNATURE_SOURCES,
   ServicesEventPatterns,
   TriggerEventPatterns,
   ViolationEventPatterns,
@@ -40,11 +45,11 @@ const Q = {
 } as const;
 
 const SOURCES: Record<ServiceSourceName, string[]> = {
-  'contract-service': ['urn:servicehub:contract-service', 'contract-service', 'servicehub.contract', 'servicehub.internal'],
-  'billing-service': ['urn:servicehub:billing-service', 'billing-service', 'servicehub.billing', 'servicehub.internal'],
-  'catalog-service': ['urn:servicehub:catalog-service', 'catalog-service', 'servicehub.catalog', 'servicehub.internal'],
-  'identity-service': ['urn:servicehub:identity-service', 'identity-service', 'servicehub.identity', 'servicehub.internal'],
-  'signature-service': ['urn:servicehub:signature-service', 'signature-service', 'servicehub.signature', 'servicehub.internal'],
+  'contract-service': CONTRACT_SOURCES,
+  'billing-service': BILLING_SOURCES,
+  'catalog-service': CATALOG_SOURCES,
+  'identity-service': IDENTITY_SOURCES,
+  'signature-service': SIGNATURE_SOURCES,
 };
 
 /**

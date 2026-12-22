@@ -6,6 +6,7 @@ import { OutboxService } from '@app/common/reliability/outbox.service';
 import { DisputeFreezeService } from '../dispute/dispute-freeze.service';
 import { TriggerExecutionLedgerService } from '../ledger/trigger-execution-ledger.service';
 import { TriggerExecutionStatus } from '@prisma/client-contract';
+import { ViolationEventPatterns } from '@app/common/constants/event.patterns';
 
 describe('TriggerEventsService', () => {
   let service: TriggerEventsService;
@@ -229,8 +230,8 @@ describe('TriggerEventsService', () => {
     it('should freeze contract triggers on dispute.opened event', async () => {
       const envelope: EventEnvelope<any> = {
         id: 'evt-disp-1',
-        eventType: 'dispute.opened.v1',
-        source: 'violation-service',
+        eventType: ViolationEventPatterns.CASE_CREATED,
+        source: 'urn:servicehub:contract-service',
         timestamp: new Date().toISOString(),
         payload: { contractId: 'cont-99', reason: 'Tranh chấp tiền cọc', disputeId: 'disp-001' },
       };
@@ -241,6 +242,7 @@ describe('TriggerEventsService', () => {
         'cont-99',
         'Tranh chấp tiền cọc',
         'disp-001',
+        'COMPLIANCE',
       );
       expect(mockInbox.markProcessed).toHaveBeenCalledWith(mockPrisma, 'trigger-dispute-opened-consumer', 'evt-disp-1');
     });
@@ -248,8 +250,8 @@ describe('TriggerEventsService', () => {
     it('should unfreeze contract triggers on dispute.resolved event', async () => {
       const envelope: EventEnvelope<any> = {
         id: 'evt-disp-res-1',
-        eventType: 'dispute.resolved.v1',
-        source: 'violation-service',
+        eventType: ViolationEventPatterns.APPEAL_RESOLVED,
+        source: 'urn:servicehub:contract-service',
         timestamp: new Date().toISOString(),
         payload: { contractId: 'cont-99', resolvedBy: 'arbitrator@servicehub.vn', notes: 'Đã hòa giải' },
       };
@@ -260,6 +262,8 @@ describe('TriggerEventsService', () => {
         'cont-99',
         'arbitrator@servicehub.vn',
         'Đã hòa giải',
+        'COMPLIANCE',
+        undefined,
       );
       expect(mockInbox.markProcessed).toHaveBeenCalledWith(mockPrisma, 'trigger-dispute-resolved-consumer', 'evt-disp-res-1');
     });
@@ -333,16 +337,8 @@ describe('TriggerEventsService', () => {
           contractId: 'cont-prov-1',
         }),
       );
-      expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({
-          eventType: 'compliance.document_expiring.v1',
-          aggregateId: 'cont-prov-1',
-          payload: expect.objectContaining({
-            documentId: 'doc-123',
-          }),
-        }),
-      );
+      // Identity is the only producer of document_expiring; Contract only consumes it.
+      expect(mockOutbox.publishLocal).not.toHaveBeenCalled();
       expect(mockLedger.transitionStatus).toHaveBeenNthCalledWith(
         1,
         'exec-1',
@@ -370,7 +366,7 @@ describe('TriggerEventsService', () => {
       const envelope: EventEnvelope<any> = {
         id: 'evt-self-echo',
         eventType: 'compliance.document_expiring.v1',
-        source: 'servicehub.internal',
+        source: 'urn:servicehub:contract-service',
         timestamp: new Date().toISOString(),
         payload: { providerId: 'prov-1', contractId: 'cont-prov-1' },
       };
@@ -451,11 +447,10 @@ describe('TriggerEventsService', () => {
           }),
         }),
       );
-      expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
+      // AWAITING_APPROVAL is not proof that Identity has suspended the Provider.
+      expect(mockOutbox.publishLocal).not.toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({
-          eventType: 'compliance.provider_locked.v1',
-        }),
+        expect.objectContaining({ eventType: 'compliance.provider_locked.v1' }),
       );
       expect(mockInbox.markProcessed).toHaveBeenCalledWith(
         mockPrisma,

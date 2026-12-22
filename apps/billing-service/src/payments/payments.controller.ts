@@ -39,8 +39,10 @@ export class PaymentsController {
     });
     if (!claimed) return { deduplicated: true };
     try {
-      const result = await this.payoutsService.handleViolationRefundApproved(envelope.payload);
-      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+      const result = await this.payoutsService.handleViolationRefundApproved(
+        envelope.payload,
+        (tx) => this.inboxService.markProcessed(tx, consumerName, envelope.id),
+      );
       return result;
     } catch (error) {
       await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);

@@ -403,10 +403,8 @@ describe('Subphase 4.1: Lifecycle & Signing Triggers (10 Triggers)', () => {
         mockTx,
         expect.objectContaining({ eventType: 'contract.deposit_refund_due.v1' }),
       );
-      expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
-        mockTx,
-        expect.objectContaining({ eventType: 'billing.deposit_refund_requested.v1' }),
-      );
+      expect(result.resultPayload?.depositRefundRequested).toBe(false);
+      expect(mockOutbox.publishLocal).toHaveBeenCalledTimes(1);
     });
   });
 });

@@ -170,7 +170,6 @@ export class AiDisputeService {
         aggregateRevision: Math.max(1, Math.floor(jobTimestamp.getTime() / 1000)),
         subject,
         orderingKey: caseRow.contractId,
-        source: 'servicehub.contract',
         eventType: AiDisputeEventPatterns.REQUESTED,
         payload: {
           caseId: params.caseId,

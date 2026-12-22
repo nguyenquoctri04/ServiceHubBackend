@@ -382,7 +382,6 @@ export class ViolationsService {
           aggregateRevision: 1,
           subject: appeal.id,
           orderingKey: appeal.violationCase.contractId,
-          source: 'servicehub.contract',
           eventType: ViolationEventPatterns.APPEAL_RESOLVED,
           payload: {
             appealId: appeal.id,
@@ -525,7 +524,6 @@ export class ViolationsService {
           aggregateRevision: 1,
           subject: createdViolation.id,
           orderingKey: contract.id,
-          source: 'urn:servicehub:contract-service',
           eventType: ViolationEventPatterns.CASE_CREATED,
           payload: {
             violationCaseId: createdViolation.id,

@@ -1,31 +1,34 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { ConfigService } from '@nestjs/config';
 import { LegalDocumentExpiryWorker } from './legal-document-expiry.worker';
 import { PrismaService } from '../prisma/prisma.service';
-import { ComplianceEventPatterns } from '@app/common';
+import { ComplianceEventPatterns, OutboxService } from '@app/common';
 
 describe('LegalDocumentExpiryWorker', () => {
   let worker: LegalDocumentExpiryWorker;
   let mockPrisma: any;
-  let mockContractClient: any;
+  let mockOutbox: any;
 
   beforeEach(async () => {
     mockPrisma = {
       providerLegalDocument: {
         findMany: jest.fn(),
+        update: jest.fn().mockResolvedValue({ revision: 2 }),
       },
+      outboxMessage: {
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      $transaction: jest.fn((callback) => callback(mockPrisma)),
     };
 
-    mockContractClient = {
-      emit: jest.fn(),
+    mockOutbox = {
+      publishLocal: jest.fn().mockResolvedValue({ id: 'outbox-1' }),
     };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         LegalDocumentExpiryWorker,
         { provide: PrismaService, useValue: mockPrisma },
-        { provide: 'CONTRACT_SERVICE', useValue: mockContractClient },
-        { provide: ConfigService, useValue: { get: () => 'unit-test-hmac-secret' } },
+        { provide: OutboxService, useValue: mockOutbox },
       ],
     }).compile();
 
@@ -62,13 +65,12 @@ describe('LegalDocumentExpiryWorker', () => {
     expect(result.expiredLocked).toBe(1);
     expect(result.expiringWarned).toBe(0);
 
-    expect(mockContractClient.emit).toHaveBeenCalledWith(
-      ComplianceEventPatterns.DOCUMENT_EXPIRED,
+    expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
+      mockPrisma,
       expect.objectContaining({
-        id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/),
-        specVersion: '1.0',
         eventType: ComplianceEventPatterns.DOCUMENT_EXPIRED,
-        source: 'identity-service',
+        aggregateRevision: 2,
+        idempotencyKey: expect.stringContaining('identity:document-expired:doc-expired-1:'),
         payload: expect.objectContaining({
           providerId: 'prov-1',
           documentId: 'doc-expired-1',
@@ -76,6 +78,11 @@ describe('LegalDocumentExpiryWorker', () => {
         }),
       }),
     );
+    expect(mockPrisma.providerLegalDocument.update).toHaveBeenCalledWith({
+      where: { id: 'doc-expired-1' },
+      data: { revision: { increment: 1 } },
+      select: { revision: true },
+    });
   });
 
   it('should scan and detect documents expiring in <= 30 days, emitting DOCUMENT_EXPIRING', async () => {
@@ -103,13 +110,12 @@ describe('LegalDocumentExpiryWorker', () => {
     expect(result.expiringWarned).toBe(1);
     expect(result.expiredLocked).toBe(0);
 
-    expect(mockContractClient.emit).toHaveBeenCalledWith(
-      ComplianceEventPatterns.DOCUMENT_EXPIRING,
+    expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
+      mockPrisma,
       expect.objectContaining({
-        id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/),
-        specVersion: '1.0',
         eventType: ComplianceEventPatterns.DOCUMENT_EXPIRING,
-        source: 'identity-service',
+        aggregateRevision: 2,
+        idempotencyKey: expect.stringContaining('identity:document-expiring:doc-expiring-1:'),
         payload: expect.objectContaining({
           providerId: 'prov-2',
           documentId: 'doc-expiring-1',
@@ -117,6 +123,7 @@ describe('LegalDocumentExpiryWorker', () => {
         }),
       }),
     );
+    expect(mockPrisma.providerLegalDocument.update).toHaveBeenCalledTimes(1);
   });
 
   it('should ignore documents with expiry > 30 days in the future', async () => {
@@ -143,7 +150,7 @@ describe('LegalDocumentExpiryWorker', () => {
     expect(result.scanned).toBe(1);
     expect(result.expiringWarned).toBe(0);
     expect(result.expiredLocked).toBe(0);
-    expect(mockContractClient.emit).not.toHaveBeenCalled();
+    expect(mockOutbox.publishLocal).not.toHaveBeenCalled();
   });
 
   it('should deduplicate and not re-emit events for the same document on the same day', async () => {
@@ -162,12 +169,12 @@ describe('LegalDocumentExpiryWorker', () => {
     // Lần chạy 1
     const res1 = await worker.scanAndProcessLegalDocuments();
     expect(res1.expiredLocked).toBe(1);
-    expect(mockContractClient.emit).toHaveBeenCalledTimes(1);
+    expect(mockOutbox.publishLocal).toHaveBeenCalledTimes(1);
 
     // Lần chạy 2 ngay sau đó
     const res2 = await worker.scanAndProcessLegalDocuments();
     expect(res2.expiredLocked).toBe(0);
-    expect(mockContractClient.emit).toHaveBeenCalledTimes(1); // Vẫn chỉ là 1 lần
+    expect(mockOutbox.publishLocal).toHaveBeenCalledTimes(1); // Vẫn chỉ là 1 lần
   });
 
   it('should only check the latest document and NOT flag an old expired document if a renewed verified document exists', async () => {
@@ -203,6 +210,6 @@ describe('LegalDocumentExpiryWorker', () => {
     expect(result.scanned).toBe(1);
     expect(result.expiredLocked).toBe(0);
     expect(result.expiringWarned).toBe(0);
-    expect(mockContractClient.emit).not.toHaveBeenCalled();
+    expect(mockOutbox.publishLocal).not.toHaveBeenCalled();
   });
 });

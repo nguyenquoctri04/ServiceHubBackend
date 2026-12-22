@@ -148,8 +148,10 @@ export class ConversationsController {
         });
         if (!claimed) return { deduplicated: true };
         try {
-            const result = await this.conversationsService.closeDisputeConversation(violationCaseId);
-            await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+            const result = await this.conversationsService.closeDisputeConversation(
+                violationCaseId,
+                (tx) => this.inboxService.markProcessed(tx, consumerName, envelope.id),
+            );
             return result;
         } catch (error) {
             await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);

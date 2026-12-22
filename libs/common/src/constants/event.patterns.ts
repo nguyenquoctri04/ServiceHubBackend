@@ -84,36 +84,27 @@ export class AiDisputeEventPatterns {
   public static readonly REQUESTED = 'ai.dispute.requested.v1';
 }
 
-export const CONTRACT_SOURCES = [
-  'urn:servicehub:contract-service',
-  'contract-service',
-  'servicehub.contract',
-  'servicehub.internal',
-];
-export const BILLING_SOURCES = [
-  'urn:servicehub:billing-service',
-  'billing-service',
-  'servicehub.billing',
-  'servicehub.internal',
-];
-export const CATALOG_SOURCES = [
-  'urn:servicehub:catalog-service',
-  'catalog-service',
-  'servicehub.catalog',
-  'servicehub.internal',
-];
-export const IDENTITY_SOURCES = [
-  'urn:servicehub:identity-service',
-  'identity-service',
-  'servicehub.identity',
-  'servicehub.internal',
-];
-export const SIGNATURE_SOURCES = [
-  'urn:servicehub:signature-service',
-  'signature-service',
-  'servicehub.signature',
-  'servicehub.internal',
-];
+/**
+ * Set true only after legacy Outbox rows and broker messages have been drained
+ * or quarantined. Kept as a compatibility alias for the former combined switch.
+ */
+export function isLegacyEventCompatibilityRemoved(): boolean {
+  return process.env.EVENT_AUDIT_SOURCE_COMPAT_REMOVED === 'true' ||
+    process.env.EVENT_AUDIT_LEGACY_COMPAT_REMOVED === 'true';
+}
+
+function sourcesFor(serviceName: string, legacyAlias: string): string[] {
+  const canonical = `urn:servicehub:${serviceName}`;
+  return isLegacyEventCompatibilityRemoved()
+    ? [canonical]
+    : [canonical, serviceName, legacyAlias, 'servicehub.internal'];
+}
+
+export const CONTRACT_SOURCES = sourcesFor('contract-service', 'servicehub.contract');
+export const BILLING_SOURCES = sourcesFor('billing-service', 'servicehub.billing');
+export const CATALOG_SOURCES = sourcesFor('catalog-service', 'servicehub.catalog');
+export const IDENTITY_SOURCES = sourcesFor('identity-service', 'servicehub.identity');
+export const SIGNATURE_SOURCES = sourcesFor('signature-service', 'servicehub.signature');
 
 /**
  * Allowlist nguồn phát đáng tin cậy cho từng Domain Event, chống giả mạo event (spoofing).
@@ -191,6 +182,9 @@ export function isAllowedEventSource(eventType: string, source?: string): boolea
   const allowed = ALLOWED_EVENT_SOURCES[eventType];
   if (!allowed) {
     return false;
+  }
+  if (isLegacyEventCompatibilityRemoved()) {
+    return Boolean(source && source.startsWith('urn:servicehub:') && allowed.includes(source));
   }
   return Boolean(source && allowed.includes(source));
 }

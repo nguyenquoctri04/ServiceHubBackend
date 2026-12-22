@@ -57,7 +57,10 @@ export class IdentityComplianceService {
       if (!outboxService) throw new Error('Identity OutboxService unavailable; provider lock remains unconfirmed.');
       const provider = await this.prisma.$transaction(async (tx) => {
         const current = await tx.provider.findUnique({ where: { id: payload.providerId } });
-        if (!current) return null;
+        if (!current) {
+          await this.inboxService.markProcessed(tx, consumerName, envelope.id);
+          return null;
+        }
         const updated = current.status === ProviderStatus.SUSPENDED
           ? current
           : await tx.provider.update({
@@ -65,32 +68,32 @@ export class IdentityComplianceService {
               data: { status: ProviderStatus.SUSPENDED, revision: { increment: 1 }, updatedAt: new Date() },
             });
 
-        if (current.status !== ProviderStatus.SUSPENDED) {
-          await outboxService.publishLocal(tx, {
-            aggregateType: 'Provider',
-            aggregateId: updated.id,
-            aggregateRevision: updated.revision,
-            orderingKey: updated.id,
-            subject: `provider-lock:${payload.decisionId}`,
-            idempotencyKey: `identity:provider-locked:${payload.decisionId}`,
-            eventType: ComplianceEventPatterns.PROVIDER_LOCKED,
-            payload: {
-              decisionId: payload.decisionId,
-              approvedBy: payload.approvedBy,
-              approvedAt: payload.approvedAt,
-              providerId: updated.id,
-              contractId: payload.contractId,
-              violationCaseId: payload.violationCaseId,
-              restrictionId: payload.restrictionId,
-              reason: payload.reason,
-              status: ProviderStatus.SUSPENDED,
-            },
-          });
-        }
+        // Always enqueue by decision id. This repairs a pre-existing suspended state
+        // if the provider update succeeded before an older publisher emitted its event.
+        await outboxService.publishLocal(tx, {
+          aggregateType: 'Provider',
+          aggregateId: updated.id,
+          aggregateRevision: updated.revision,
+          orderingKey: updated.id,
+          subject: `provider-lock:${payload.decisionId}`,
+          idempotencyKey: `identity:provider-locked:${payload.decisionId}`,
+          eventType: ComplianceEventPatterns.PROVIDER_LOCKED,
+          payload: {
+            decisionId: payload.decisionId,
+            approvedBy: payload.approvedBy,
+            approvedAt: payload.approvedAt,
+            providerId: updated.id,
+            contractId: payload.contractId,
+            violationCaseId: payload.violationCaseId,
+            restrictionId: payload.restrictionId,
+            reason: payload.reason,
+            status: ProviderStatus.SUSPENDED,
+          },
+        });
+        await this.inboxService.markProcessed(tx, consumerName, envelope.id);
         return updated;
       });
 
-      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
       return { suspended: Boolean(provider), providerId: provider?.id };
     } catch (err: any) {
       await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);

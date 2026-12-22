@@ -556,7 +556,6 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
             aggregateRevision: 1,
             subject: inv.id,
             orderingKey: inv.contractId || inv.id,
-            source: 'servicehub.billing',
             eventType: BillingEventPatterns.INVOICE_ISSUED,
             payload: {
               invoiceId: inv.id,

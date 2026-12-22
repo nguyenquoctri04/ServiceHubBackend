@@ -120,4 +120,47 @@ describe('CustomerContractsService', () => {
 
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
+
+  it('schedules TRIG_LATE_CANCELLATION in local TX when customer cancels standalone service late', async () => {
+    const startSoon = new Date(Date.now() + 30 * 60 * 1000);
+    prisma.contract.findFirst = jest.fn().mockResolvedValue({
+      id: 'contract-late-1',
+      status: 'WAIT',
+      providerId: 'provider-1',
+      roomId: null,
+      startDate: startSoon,
+      isExecutionPaused: false,
+      termsParameters: { cancellationFreeHours: 2 },
+      revision: 1,
+      contractNumber: 'HD-LATE-001',
+    });
+    prisma.triggerDefinition = {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'td-late-1',
+        code: 'TRIG_LATE_CANCELLATION',
+        versions: [{ id: 'tv-late-1', version: 1, status: 'EFFECTIVE' }],
+      }),
+    };
+    prisma.triggerExecution = { upsert: jest.fn().mockResolvedValue({ id: 'exec-late-1' }) };
+
+    await service.cancelService('customer-1', 'contract-late-1');
+
+    expect(prisma.triggerExecution.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { executionKey: 'TRIG_LATE_CANCELLATION_contract-late-1' },
+        create: expect.objectContaining({
+          contractId: 'contract-late-1',
+          triggerVersionId: 'tv-late-1',
+          status: 'SCHEDULED',
+        }),
+      }),
+    );
+    expect(outboxService.publishLocal).toHaveBeenCalledWith(
+      prisma,
+      expect.objectContaining({
+        eventType: ContractEventPatterns.CANCELLED,
+        aggregateId: 'contract-late-1',
+      }),
+    );
+  });
 });

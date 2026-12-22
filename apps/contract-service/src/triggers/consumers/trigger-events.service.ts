@@ -5,7 +5,7 @@ import { OutboxService } from '@app/common/reliability/outbox.service';
 import { DisputeFreezeService } from '../dispute/dispute-freeze.service';
 import { TriggerExecutionLedgerService } from '../ledger/trigger-execution-ledger.service';
 import { BusinessHoursFilter } from '../scheduler/business-hours.filter';
-import { TriggerExecutionStatus, ContractStatus, ViolationCaseStatus, ViolationTargetType } from '@prisma/client-contract';
+import { TriggerExecutionStatus, ContractStatus, ViolationCaseStatus, ViolationTargetType, ContractFreezeReasonType } from '@prisma/client-contract';
 
 export interface EventEnvelope<T = any> {
   id: string;
@@ -318,7 +318,7 @@ export class TriggerEventsService {
    * Lắng nghe sự kiện mở tranh chấp (dispute.opened.v1 hoặc violation.case_created.v1)
    * Kích hoạt Dispute Freeze Hook: Đóng băng toàn bộ trigger của hợp đồng
    */
-  async handleDisputeOpened(envelope: EventEnvelope<{ contractId: string; reason: string; disputeId?: string }>) {
+  async handleDisputeOpened(envelope: EventEnvelope<{ contractId: string; reason?: string; disputeId?: string; violationCaseId?: string }>) {
     const consumerName = 'trigger-dispute-opened-consumer';
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
@@ -330,14 +330,20 @@ export class TriggerEventsService {
 
     if (!claimed) return;
 
-    const { contractId, reason, disputeId } = envelope.payload || {};
+    const { contractId, reason, disputeId, violationCaseId } = envelope.payload || {};
     if (!contractId) {
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
       return;
     }
 
     try {
-      await this.disputeFreezeService.freezeContractTriggers(contractId, reason || 'Tranh chấp hợp đồng', disputeId);
+      const isViolation = envelope.eventType === 'violation.case_created.v1';
+      await this.disputeFreezeService.freezeContractTriggers(
+        contractId,
+        reason || 'Tranh chấp hợp đồng',
+        disputeId || violationCaseId,
+        isViolation ? ContractFreezeReasonType.COMPLIANCE : ContractFreezeReasonType.DISPUTE,
+      );
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
     } catch (err: any) {
       this.logger.error(`[handleDisputeOpened] Failed to freeze contract ${contractId}: ${err?.message || err}`);
@@ -350,7 +356,30 @@ export class TriggerEventsService {
    * Lắng nghe sự kiện giải quyết tranh chấp (dispute.resolved.v1 hoặc violation.appeal_resolved.v1)
    * Kích hoạt giải tỏa đóng băng và lập lịch TRIG_APPEAL_RESOLVED nếu khiếu nại được chấp thuận.
    */
-  async handleDisputeResolved(envelope: EventEnvelope<{ contractId: string; resolvedBy: string; notes?: string; appealId?: string; violationCaseId?: string; outcome?: string; decision?: string }>) {
+  async handleViolationCaseResolved(envelope: EventEnvelope<{ contractId?: string; violationCaseId?: string; resolvedBy?: string; status?: string }>) {
+    const { contractId, resolvedBy, status, violationCaseId } = envelope.payload || {};
+    if (!contractId || !['RESOLVED', 'REJECTED', 'CANCELLED'].includes(status || '')) return;
+
+    const remaining = await this.prisma.violationCase.count({
+      where: { contractId, status: 'REPORTED' },
+    });
+    if (remaining > 0) return;
+
+    const contract = await this.prisma.contract.findUnique({
+      where: { id: contractId },
+      select: { isExecutionPaused: true },
+    });
+    if (contract?.isExecutionPaused) {
+      await this.disputeFreezeService.unfreezeContractTriggers(
+        contractId,
+        resolvedBy || 'system',
+        undefined,
+        ContractFreezeReasonType.COMPLIANCE,
+      );
+    }
+  }
+
+  async handleDisputeResolved(envelope: EventEnvelope<{ contractId: string; resolvedBy: string; notes?: string; disputeId?: string; appealId?: string; violationCaseId?: string; outcome?: string; decision?: string }>) {
     const consumerName = 'trigger-dispute-resolved-consumer';
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
@@ -362,14 +391,20 @@ export class TriggerEventsService {
 
     if (!claimed) return;
 
-    const { contractId, resolvedBy, notes, appealId, violationCaseId, outcome, decision } = envelope.payload || {};
+    const { contractId, resolvedBy, notes, appealId, violationCaseId, disputeId, outcome, decision } = envelope.payload || {};
     if (!contractId) {
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
       return;
     }
 
     try {
-      await this.disputeFreezeService.unfreezeContractTriggers(contractId, resolvedBy || 'system', notes);
+      await this.disputeFreezeService.unfreezeContractTriggers(
+        contractId,
+        resolvedBy || 'system',
+        notes,
+        disputeId ? ContractFreezeReasonType.DISPUTE : ContractFreezeReasonType.COMPLIANCE,
+        disputeId || violationCaseId,
+      );
 
       if ((outcome === 'APPROVED' || decision === 'APPROVED') && appealId) {
         const appealTrigger = await this.prisma.triggerDefinition.findUnique({
@@ -650,7 +685,12 @@ export class TriggerEventsService {
     if (!claimed) return;
 
     const payload = envelope.payload;
-    if (!payload?.providerId || (envelope.source && envelope.source !== 'identity-service')) {
+    if (
+      !payload?.providerId ||
+      (envelope.source &&
+        envelope.source !== 'identity-service' &&
+        envelope.source !== 'urn:servicehub:identity-service')
+    ) {
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
       return;
     }
@@ -716,27 +756,6 @@ export class TriggerEventsService {
           execution.status === TriggerExecutionStatus.EVALUATING
         ) {
           await this.prisma.$transaction(async (tx) => {
-            await this.outboxService.publishLocal(tx, {
-              aggregateType: 'Contract',
-              aggregateId: contract.id,
-              aggregateRevision: contract.revision,
-              orderingKey: contract.id,
-              eventType: 'compliance.document_expiring.v1',
-              payload: {
-                contractId: contract.id,
-                contractNumber: contract.contractNumber,
-                providerId: payload.providerId,
-                documentId: payload.documentId,
-                documentType: payload.documentType,
-                documentNumber: payload.documentNumber,
-                expiresAt: payload.expiryDate,
-                daysRemaining: payload.daysRemaining,
-                warnedAt: new Date().toISOString(),
-                message: `Cảnh báo tuân thủ: Giấy tờ "${payload.documentName || payload.documentType}" (Số: ${payload.documentNumber}) sẽ hết hạn sau ${payload.daysRemaining} ngày. Vui lòng cập nhật gia hạn hồ sơ.`,
-                executionId: execution.id,
-              },
-            });
-
             await this.transitionFromScheduled(
               execution.id,
               execution.status,
@@ -792,7 +811,12 @@ export class TriggerEventsService {
     if (!claimed) return;
 
     const payload = envelope.payload;
-    if (!payload?.providerId || (envelope.source && envelope.source !== 'identity-service')) {
+    if (
+      !payload?.providerId ||
+      (envelope.source &&
+        envelope.source !== 'identity-service' &&
+        envelope.source !== 'urn:servicehub:identity-service')
+    ) {
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
       return;
     }
@@ -905,24 +929,6 @@ export class TriggerEventsService {
               },
             });
 
-            await this.outboxService.publishLocal(tx, {
-              aggregateType: 'Contract',
-              aggregateId: contract.id,
-              aggregateRevision: contract.revision,
-              orderingKey: contract.id,
-              eventType: 'compliance.provider_locked.v1',
-              payload: {
-                executionId: execution.id,
-                contractId: contract.id,
-                contractNumber: contract.contractNumber,
-                providerId: payload.providerId,
-                documentType: payload.documentType,
-                documentNumber: payload.documentNumber,
-                expiredAt: payload.expiryDate,
-                daysExpired: payload.daysExpired,
-                message: `Đã phát hiện giấy tờ pháp lý "${payload.documentName || payload.documentType}" hết hạn. Đã tạo vụ việc vi phạm để Admin duyệt khóa quyền.`,
-              },
-            });
           });
         }
       }
@@ -1209,7 +1215,13 @@ export class TriggerEventsService {
       },
     });
 
-    await this.disputeFreezeService.unfreezeContractTriggers(payload.contractId, adminUserId, note);
+    await this.disputeFreezeService.unfreezeContractTriggers(
+      payload.contractId,
+      adminUserId,
+      note,
+      ContractFreezeReasonType.ADMIN,
+      execution.id,
+    );
 
     return {
       resolved: true,

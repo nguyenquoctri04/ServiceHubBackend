@@ -72,24 +72,32 @@ export class ComplianceLockHandler implements ITriggerHandler {
     }
 
     // Phát sự kiện khóa quyền nhận đơn/tạo hợp đồng mới
-    await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
-      aggregateId: contract.id,
-      aggregateRevision: contract.revision,
-      orderingKey: contract.id,
-      eventType: 'compliance.provider_locked.v1',
-      payload: {
-        contractId: contract.id,
-        contractNumber: contract.contractNumber,
-        providerId,
-        documentType,
-        documentNumber,
-        restrictionId,
-        lockedAt: now.toISOString(),
-        message: `Tài khoản tạm thời bị khóa quyền tạo hợp đồng mới do giấy tờ "${documentType}" đã hết hạn. Vui lòng nộp tài liệu gia hạn để được mở khóa.`,
-        executionId,
-      },
-    });
+    const approvedBy = inputSnapshot?.approvedBy || inputSnapshot?.adminUserId;
+    if (approvedBy) {
+      await outboxService.publishLocal(tx, {
+        aggregateType: 'Contract',
+        aggregateId: contract.id,
+        aggregateRevision: contract.revision,
+        orderingKey: contract.id,
+        eventType: 'compliance.provider_lock_approved.v1',
+        payload: {
+          decisionId: violationActionId || executionId,
+          approvedBy,
+          approvedAt: now.toISOString(),
+          contractId: contract.id,
+          contractNumber: contract.contractNumber,
+          providerId,
+          documentType,
+          documentNumber,
+          restrictionId,
+          violationCaseId: inputSnapshot?.violationCaseId,
+          reason: `Giấy tờ tuân thủ pháp lý "${documentType}" đã hết hạn.`,
+          lockedAt: now.toISOString(),
+          message: `Tài khoản tạm thời bị khóa quyền tạo hợp đồng mới do giấy tờ "${documentType}" đã hết hạn. Vui lòng nộp tài liệu gia hạn để được mở khóa.`,
+          executionId,
+        },
+      });
+    }
 
     return {
       success: true,

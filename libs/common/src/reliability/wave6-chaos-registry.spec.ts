@@ -52,7 +52,7 @@ describe('Wave 6 — Master Test Registry (Topology Contracts, Chaos #2/#3/#5/#6
   });
 
   it('Chaos #2 (MTR-PUB-01 / T10): prolonged RabbitMQ downtime keeps RETRY_WAIT (never false QUARANTINED) then drains PUBLISHED on recovery', async () => {
-    const outboxService = new OutboxService({ get: () => secret } as any);
+    const outboxService = new OutboxService({ get: () => secret } as any, { name: 'contract-service', secret });
     const hmacService = new HmacService({ get: () => secret } as any);
     const poller = new OutboxPollerService(outboxService, hmacService);
     const updates: any[] = [];
@@ -111,7 +111,7 @@ describe('Wave 6 — Master Test Registry (Topology Contracts, Chaos #2/#3/#5/#6
   });
 
   it('Chaos #3 (MTR-PUB-02 / T29): claimGeneration fencing blocks stale Worker 1 update after lease timeout and Worker 2 takeover', async () => {
-    const outboxService = new OutboxService({ get: () => secret } as any);
+    const outboxService = new OutboxService({ get: () => secret } as any, { name: 'contract-service', secret });
     const hmacService = new HmacService({ get: () => secret } as any);
     const poller = new OutboxPollerService(outboxService, hmacService);
 
@@ -142,7 +142,7 @@ describe('Wave 6 — Master Test Registry (Topology Contracts, Chaos #2/#3/#5/#6
   });
 
   it('Chaos #5 (MTR-ORD-01): OutboxPoller SQL claim enforces NOT EXISTS head-of-line blocking for QUARANTINED sequence N while allowing unrelated aggregates', async () => {
-    const outboxService = new OutboxService({ get: () => secret } as any);
+    const outboxService = new OutboxService({ get: () => secret } as any, { name: 'contract-service', secret });
     const hmacService = new HmacService({ get: () => secret } as any);
     const poller = new OutboxPollerService(outboxService, hmacService);
 

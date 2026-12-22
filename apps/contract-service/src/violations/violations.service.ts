@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import {
   BillingEventPatterns,
   CommandPatterns,
+  ComplianceEventPatterns,
   DEFAULT_TENANT_SCOPE,
   deriveCommandIdempotencyKey,
   NotificationPatterns,
@@ -425,7 +426,6 @@ export class ViolationsService {
           aggregateRevision: 1,
           subject: appeal.id,
           orderingKey: appeal.violationCase.contractId,
-          source: 'servicehub.contract',
           eventType: ViolationEventPatterns.APPEAL_RESOLVED,
           payload: {
             appealId: appeal.id,
@@ -568,7 +568,6 @@ export class ViolationsService {
           aggregateRevision: 1,
           subject: createdViolation.id,
           orderingKey: contract.id,
-          source: 'urn:servicehub:contract-service',
           eventType: ViolationEventPatterns.CASE_CREATED,
           payload: {
             violationCaseId: createdViolation.id,
@@ -822,7 +821,7 @@ export class ViolationsService {
             aggregateId: violation.id,
             aggregateRevision: 1,
             eventType: ViolationEventPatterns.CASE_RESOLVED,
-            payload: { violationCaseId: violation.id, status: 'RESOLVED' },
+            payload: { violationCaseId: violation.id, contractId: violation.contractId, status: 'RESOLVED' },
           });
         }
       }
@@ -1182,11 +1181,41 @@ export class ViolationsService {
         if (this.syncProducer && createdRestriction) {
           await this.syncProducer.enqueueRestrictionSynced(tx, createdRestriction);
         }
+        if (liablePartyType === 'PROVIDER' && (scope === 'PLATFORM' || scope === 'PROVIDER')) {
+          await this.outboxService.publishLocal(tx, {
+            aggregateType: 'ViolationCase',
+            aggregateId: violation.id,
+            aggregateRevision: 1,
+            eventType: ComplianceEventPatterns.PROVIDER_LOCK_APPROVED,
+            payload: {
+              decisionId: action.id,
+              approvedBy: data.adminUserId,
+              approvedAt: now.toISOString(),
+              contractId: violation.contractId,
+              providerId: violation.contract.providerId,
+              violationCaseId: violation.id,
+              restrictionId: createdRestriction.id,
+              reason,
+            },
+          });
+        }
       }
 
       await tx.violationCase.update({
         where: { id: violation.id },
         data: { status: data.action === 'DISMISS' ? 'REJECTED' : 'RESOLVED', updatedAt: now },
+      });
+      await this.outboxService.publishLocal(tx, {
+        aggregateType: 'ViolationCase',
+        aggregateId: violation.id,
+        aggregateRevision: 1,
+        eventType: ViolationEventPatterns.CASE_RESOLVED,
+        payload: {
+          violationCaseId: violation.id,
+          contractId: violation.contractId,
+          status: data.action === 'DISMISS' ? 'REJECTED' : 'RESOLVED',
+          resolvedBy: data.adminUserId,
+        },
       });
 
       return {

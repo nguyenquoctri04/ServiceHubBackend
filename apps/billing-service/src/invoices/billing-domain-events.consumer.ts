@@ -334,7 +334,6 @@ export class BillingDomainEventsConsumer {
           aggregateRevision: 1,
           subject: invoice.id,
           orderingKey: invoice.contractId || invoice.id,
-          source: 'servicehub.billing',
           eventType: BillingEventPatterns.FINE_INVOICE_CREATED,
           payload: {
             invoiceId: invoice.id,
@@ -416,111 +415,6 @@ export class BillingDomainEventsConsumer {
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
     } catch (err: any) {
       this.logger.error(`[handleEscrowOrWarrantyRelease] Failed ${envelope.id}: ${err?.message || err}`);
-      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id).catch(() => undefined);
-      throw err;
-    }
-  }
-
-  /** Tạo ledger hoàn cọc idempotent theo contractId từ TRIG_DEPOSIT_REFUND_DUE (không hoàn trùng với tất toán/cọc dư). */
-  async handleDepositRefundRequested(
-    envelope: EventEnvelope<{
-      contractId: string;
-      providerId?: string;
-      customerId?: string;
-      depositAmount?: number;
-      reason?: string;
-      executionId?: string;
-    }>,
-  ): Promise<void> {
-    const consumerName = 'billing-deposit-refund-consumer';
-    const claimed = await this.inboxService.claim(this.prisma, {
-      consumerName,
-      eventId: envelope.id,
-      eventType: envelope.eventType,
-      producer: envelope.source || 'servicehub.contract',
-      orderingKey: envelope.orderingKey,
-    });
-    if (!claimed) return;
-
-    try {
-      const payload = envelope.payload || ({} as any);
-      const contractId = payload.contractId || envelope.aggregateId;
-      if (!contractId) {
-        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
-        return;
-      }
-
-      const existingSettlement = await this.prisma.invoice.findFirst({
-        where: {
-          contractId,
-          purpose: 'CONTRACT_SETTLEMENT',
-          status: { not: 'CANCELLED' },
-        },
-        select: { id: true },
-      });
-      if (existingSettlement) {
-        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
-        return;
-      }
-
-      const refundReference = `CONTRACT_DEPOSIT_REFUND:${contractId}`;
-      const surplusReference = `CONTRACT_DEPOSIT_SURPLUS_REFUND:${contractId}`;
-      const existingRefund = await this.prisma.ledger.findFirst({
-        where: { referenceId: { in: [refundReference, surplusReference] } },
-        select: { id: true },
-      });
-      if (!existingRefund) {
-        const paidDeposit = await this.prisma.ledger.aggregate({
-          where: {
-            type: 'DEPOSIT',
-            status: 'SUCCEEDED',
-            invoice: { is: { contractId, purpose: 'CONTRACT_DEPOSIT' } },
-          },
-          _sum: { amount: true },
-        });
-        const collectedDeposit = Math.max(0, Number(paidDeposit._sum.amount ?? 0));
-        const requestedDeposit = Number(payload.depositAmount ?? collectedDeposit);
-        const refundAmount = Math.round(
-          Math.min(
-            collectedDeposit,
-            Number.isFinite(requestedDeposit) && requestedDeposit > 0
-              ? requestedDeposit
-              : collectedDeposit,
-          ),
-        );
-
-        if (refundAmount > 0) {
-          const depositInvoice = await this.prisma.invoice.findFirst({
-            where: { contractId, purpose: 'CONTRACT_DEPOSIT', status: 'PAID' },
-            orderBy: { createdAt: 'asc' },
-            select: { id: true, providerId: true, customerId: true },
-          });
-          if (depositInvoice && (depositInvoice.customerId || payload.customerId)) {
-            await this.prisma.ledger.upsert({
-              where: { referenceId: refundReference },
-              create: {
-                providerId: depositInvoice.providerId || payload.providerId!,
-                customerId: depositInvoice.customerId || payload.customerId!,
-                invoiceId: depositInvoice.id,
-                type: 'REFUND',
-                amount: refundAmount,
-                currency: 'VND',
-                status: 'PENDING',
-                referenceId: refundReference,
-                idempotencyKey: refundReference,
-                errorMessage:
-                  payload.reason ||
-                  'Hoàn tiền cọc sau khi hợp đồng kết thúc; chờ khách hàng thanh toán đầy đủ hóa đơn.',
-              },
-              update: {},
-            });
-          }
-        }
-      }
-
-      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
-    } catch (err: any) {
-      this.logger.error(`[handleDepositRefundRequested] Failed ${envelope.id}: ${err?.message || err}`);
       await this.inboxService.markFailed(this.prisma, consumerName, envelope.id).catch(() => undefined);
       throw err;
     }

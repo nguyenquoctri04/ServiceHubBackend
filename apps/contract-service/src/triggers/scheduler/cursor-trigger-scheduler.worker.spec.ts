@@ -281,6 +281,7 @@ describe('CursorTriggerSchedulerWorker', () => {
         'cont-99',
         expect.stringContaining('Khách khiếu nại phòng hỏng khóa'),
         'case-99',
+        'COMPLIANCE',
       );
     });
 
@@ -305,6 +306,7 @@ describe('CursorTriggerSchedulerWorker', () => {
         'cont-resolved-1',
         'AUTOMATED_OBSERVER',
         expect.stringContaining('giải tỏa phong tỏa'),
+        'COMPLIANCE',
       );
     });
 

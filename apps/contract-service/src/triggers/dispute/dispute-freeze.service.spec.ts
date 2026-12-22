@@ -15,9 +15,16 @@ describe('DisputeFreezeService', () => {
     };
 
     mockPrisma = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       contract: {
         findUnique: jest.fn(),
         update: jest.fn(),
+      },
+      contractFreezeReason: {
+        upsert: jest.fn().mockResolvedValue({ id: 'cfr-1' }),
+        findMany: jest.fn().mockResolvedValue([{ id: 'cfr-1', reasonId: 'disp-case-99' }]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        count: jest.fn().mockResolvedValue(0),
       },
       triggerExecution: {
         updateMany: jest.fn(),

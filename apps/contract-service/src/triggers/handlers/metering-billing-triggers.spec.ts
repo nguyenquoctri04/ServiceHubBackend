@@ -275,10 +275,6 @@ describe('Subphase 4.2: Metering & Billing Triggers (6 Triggers)', () => {
         mockTx,
         expect.objectContaining({ eventType: ContractEventPatterns.ACTIVATED }),
       );
-      expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
-        mockTx,
-        expect.objectContaining({ eventType: 'billing.payment_reconciled.v1' }),
-      );
     });
 
     it('should reconcile payment without status change if contract is already ACTIVE', async () => {
@@ -300,13 +296,7 @@ describe('Subphase 4.2: Metering & Billing Triggers (6 Triggers)', () => {
       expect(result.actionTaken).toBe('PAYMENT_SUCCESS_RECONCILED');
       expect(result.resultPayload?.contractActivated).toBe(false);
       expect(mockTx.contract.update).not.toHaveBeenCalled();
-      expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
-        mockTx,
-        expect.objectContaining({
-          eventType: 'billing.payment_reconciled.v1',
-          payload: expect.objectContaining({ invoiceId: 'inv-recurring-1', amount: 1500000 }),
-        }),
-      );
+      expect(mockOutbox.publishLocal).not.toHaveBeenCalled();
     });
   });
 

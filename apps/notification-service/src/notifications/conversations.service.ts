@@ -184,39 +184,53 @@ export class ConversationsService {
         }
     }
 
-    async closeDisputeConversation(violationCaseId: string) {
+    async closeDisputeConversation(
+        violationCaseId: string,
+        onProcessedInTransaction?: (tx: any) => Promise<void>,
+    ) {
         if (!violationCaseId) {
             throw new RpcException({
                 statusCode: 400,
                 message: "Thiếu mã báo cáo vi phạm.",
             });
         }
-        const now = new Date();
-        const conversation = await this.prisma.conversation.findUnique({
-            where: { violationCaseId },
-            include: { members: { select: { userId: true } } },
-        });
-        if (!conversation || conversation.type !== ConversationType.DISPUTE) {
-            return { success: true, closed: false };
-        }
-        if (conversation.status === ConversationStatus.ACTIVE) {
-            await this.prisma.conversation.update({
-                where: { id: conversation.id },
-                data: {
-                    status: ConversationStatus.RESOLVED,
-                    resolvedAt: now,
-                    updatedAt: now,
-                },
+        const outcome = await this.prisma.$transaction(async (tx) => {
+            const now = new Date();
+            const conversation = await tx.conversation.findUnique({
+                where: { violationCaseId },
+                include: { members: { select: { userId: true } } },
             });
-            for (const member of conversation.members) {
-                this.gateway.emitConversationClosed(member.userId, {
-                    conversationId: conversation.id,
-                    violationCaseId,
-                    resolvedAt: now.toISOString(),
+            if (!conversation || conversation.type !== ConversationType.DISPUTE) {
+                await onProcessedInTransaction?.(tx);
+                return { result: { success: true, closed: false }, notifications: [] as string[], resolvedAt: null as Date | null };
+            }
+            if (conversation.status === ConversationStatus.ACTIVE) {
+                await tx.conversation.update({
+                    where: { id: conversation.id },
+                    data: {
+                        status: ConversationStatus.RESOLVED,
+                        resolvedAt: now,
+                        updatedAt: now,
+                    },
                 });
             }
+            await onProcessedInTransaction?.(tx);
+            return {
+                result: { success: true, closed: true, conversationId: conversation.id },
+                notifications: conversation.status === ConversationStatus.ACTIVE
+                    ? conversation.members.map((member) => member.userId)
+                    : [],
+                resolvedAt: conversation.status === ConversationStatus.ACTIVE ? now : null,
+            };
+        });
+        for (const userId of outcome.notifications) {
+            this.gateway.emitConversationClosed(userId, {
+                conversationId: outcome.result.conversationId,
+                violationCaseId,
+                resolvedAt: outcome.resolvedAt!.toISOString(),
+            });
         }
-        return { success: true, closed: true, conversationId: conversation.id };
+        return outcome.result;
     }
 
     async getDisputeConversation(data: {

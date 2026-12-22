@@ -99,6 +99,8 @@ describe('High-Risk Gates: TRIG_INTEGRITY_TAMPER & TRIG_PII_RETENTION_PURGE', ()
         'c-1',
         'admin-1',
         'PDF re-signed and verified',
+        'ADMIN',
+        'exec-tamper-1',
       );
     });
   });

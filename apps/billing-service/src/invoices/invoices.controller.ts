@@ -5,7 +5,7 @@ import { BillingDomainEventsConsumer } from './billing-domain-events.consumer';
 import { ProviderBillingPatterns } from '@app/common/constants/provider.billing.patterns';
 import { InvoiceQueryDto } from '@app/common/dto/billing/invoice-query.dto';
 import { PayInvoiceDto } from '@app/common/dto/billing/pay-invoice.dto';
-import { BillingEventPatterns, ContractEventPatterns, ViolationEventPatterns, EventEnvelope } from '@app/common';
+import { BillingEventPatterns, ContractEventPatterns, EventEnvelope, ViolationEventPatterns } from '@app/common';
 import { BillingProjectionService } from '../projections/billing-projection.service';
 
 @Controller()
@@ -116,11 +116,6 @@ export class InvoicesController {
     await this.service.handleViolationFineImposedEvent(envelope);
   }
 
-  @EventPattern(ViolationEventPatterns.REFUND_REQUESTED)
-  async handleViolationRefundRequested(@Payload() envelope: EventEnvelope<any>) {
-    await this.service.handleViolationRefundRequestedEvent(envelope);
-  }
-
   @EventPattern(BillingEventPatterns.PENALTY_IMPOSED)
   async handlePenaltyImposed(@Payload() envelope: EventEnvelope<any>) {
     await this.domainEventsConsumer?.handlePenaltyImposed(envelope);
@@ -139,11 +134,6 @@ export class InvoicesController {
   @EventPattern(BillingEventPatterns.WARRANTY_DEPOSIT_RELEASED)
   async handleWarrantyDepositReleased(@Payload() envelope: EventEnvelope<any>) {
     await this.domainEventsConsumer?.handleEscrowOrWarrantyRelease(envelope);
-  }
-
-  @EventPattern(BillingEventPatterns.DEPOSIT_REFUND_REQUESTED)
-  async handleDepositRefundRequested(@Payload() envelope: EventEnvelope<any>) {
-    await this.domainEventsConsumer?.handleDepositRefundRequested(envelope);
   }
 
   @EventPattern(ContractEventPatterns.SERVICE_AUTO_ACCEPTED)

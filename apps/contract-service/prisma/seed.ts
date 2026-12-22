@@ -2121,7 +2121,8 @@ async function main() {
     });
 
     // Outbox & Inbox mẫu trong contract-service (tích hợp từ seed-saga.ts)
-    const hmacSecret = process.env.OUTBOX_HMAC_SECRET || process.env.HMAC_SECRET || "servicehub-outbox-internal-key-change-in-prod";
+    const hmacSecret = process.env.CONTRACT_SERVICE_SECRET;
+    if (!hmacSecret) throw new Error('CONTRACT_SERVICE_SECRET is required to sign seeded Contract outbox rows.');
     const contractOutboxPayload = { contractId: contract(181), contractNumber: "HD-TAMPER-FROZEN-181", severity: "CRITICAL" };
     const cPayloadHash = sha256(JSON.stringify(contractOutboxPayload));
     await prisma.outboxMessage.create({

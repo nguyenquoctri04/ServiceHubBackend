@@ -94,6 +94,7 @@ export class ProviderNotificationsService {
     userId: string;
     title: string;
     content: string;
+    type?: string;
     createdBy?: string | null;
   }) {
     if (!data?.userId) {
@@ -105,6 +106,7 @@ export class ProviderNotificationsService {
       data: {
         userId: data.userId,
         createdBy: data.createdBy ?? null,
+        eventType: data.type ?? null,
         title: data.title || 'Thông báo mới',
         content: data.content || '',
         channel: NotificationChannel.IN_APP,

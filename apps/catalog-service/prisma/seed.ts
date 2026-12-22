@@ -1,5 +1,4 @@
 import { PrismaClient } from "@prisma/client-catalog";
-import * as crypto from "crypto";
 
 const prisma = new PrismaClient();
 
@@ -1385,30 +1384,6 @@ async function main() {
             processedAt: new Date(now.getTime() - 3599000),
         },
     });
-    const outboxPayload = { roomId: roomId(5), status: "ACTIVE", contractId: "70000000-0000-4000-8000-000000000005" };
-    const hmacSecret = process.env.OUTBOX_HMAC_SECRET || process.env.HMAC_SECRET || "servicehub-outbox-internal-key-change-in-prod";
-    const pHash = crypto.createHash("sha256").update(JSON.stringify(outboxPayload)).digest("hex");
-    await prisma.outboxMessage.create({
-        data: {
-            id: "90000000-0000-4000-8000-000000000302",
-            messageKind: "EVENT",
-            messageType: "catalog.booking.completed.v1",
-            source: "urn:servicehub:catalog-service",
-            subject: roomId(5),
-            orderingKey: roomId(5),
-            aggregateType: "Room",
-            aggregateId: roomId(5),
-            aggregateRevision: 1,
-            payload: outboxPayload,
-            rowSignature: crypto.createHmac("sha256", hmacSecret).update(`catalog.booking.completed.v1:${roomId(5)}:1:${pHash}:${now.toISOString()}`).digest("hex"),
-            correlationId: "90000000-0000-4000-8000-000000000302",
-            status: "PUBLISHED",
-            publishAttemptCount: 1,
-            occurredAt: now,
-            publishedAt: now,
-        },
-    });
-
     console.log(`✅ Seed Catalog Service thành công:`);
     console.log(`   - ${propertiesData.length} Bất động sản lớn có thật.`);
     console.log(`   - ${roomTypeInserts.length} Loại phòng & ${blockInserts.length} Tòa & ${floorInserts.length} Tầng.`);

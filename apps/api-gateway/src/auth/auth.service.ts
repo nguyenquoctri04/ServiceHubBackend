@@ -221,39 +221,37 @@ export class AuthService {
 
     const accessToken = this.jwtService.sign(payload, { expiresIn: "15m" });
     const refreshToken = this.jwtService.sign(payload, { expiresIn: "7d" });
+    const hadPreviousSession = isNewLogin
+      ? Boolean(await this.redisService.get(`refresh_token:${normalizedUser.id}`))
+      : false;
 
-    // Emit SESSION_DISPLACED if this is a new login and an existing session exists
-    if (isNewLogin) {
-      const oldToken = await this.redisService.get(`refresh_token:${normalizedUser.id}`);
-      if (oldToken) {
-        this.secureRpc.emit(
-          this.notificationClient,
-          NotificationPatterns.SESSION_DISPLACED,
-          { userId: normalizedUser.id, ip: ipAddress },
-        );
-      }
-    }
-
-    // Save Access Token in Redis (15m TTL)
+    // Persist new session tokens BEFORE emitting SESSION_DISPLACED so the old session
+    // is already revoked even if notification delivery is delayed or fails (§5.4.2).
     await this.redisService.set(
       `access_token:${normalizedUser.id}`,
       accessToken,
       15 * 60,
     );
 
-    // Save Refresh Token in Redis (7d TTL)
     await this.redisService.set(
       `refresh_token:${normalizedUser.id}`,
       refreshToken,
       7 * 24 * 60 * 60,
     );
 
-    // Prime user_active cache (60s TTL)
     await this.redisService.set(
       `user_active:${normalizedUser.id}`,
       '1',
       60,
     );
+
+    if (hadPreviousSession) {
+      this.secureRpc.emit(
+        this.notificationClient,
+        NotificationPatterns.SESSION_DISPLACED,
+        { userId: normalizedUser.id, ip: ipAddress },
+      );
+    }
 
     return {
       accessToken,

@@ -107,23 +107,6 @@ export class PaymentSuccessHandler implements ITriggerHandler {
 
     }
 
-    // Phát sự kiện đối soát gạch nợ thành công
-    await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
-      aggregateId: contract.id,
-      aggregateRevision: contract.revision + (contractStatusChanged ? 1 : 0),
-      orderingKey: contract.id,
-      eventType: 'billing.payment_reconciled.v1',
-      payload: {
-        contractId: contract.id,
-        contractNumber: contract.contractNumber,
-        invoiceId,
-        amount,
-        reconciledAt: now.toISOString(),
-        executionId,
-      },
-    });
-
     return {
       success: true,
       actionTaken: 'PAYMENT_SUCCESS_RECONCILED',

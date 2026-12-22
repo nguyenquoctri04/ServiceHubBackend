@@ -1791,6 +1791,10 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 id: true,
                 status: true,
                 providerId: true,
+                roomId: true,
+                startDate: true,
+                isExecutionPaused: true,
+                termsParameters: true,
                 revision: true,
                 contractNumber: true,
             },
@@ -1834,6 +1838,47 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                 },
             });
             if (changed.count !== 1) return changed;
+
+            // D-03 / §5.3: Ghi nhận TriggerExecution (TRIG_LATE_CANCELLATION) ngay trong local TX
+            // khi khách hủy hợp đồng dịch vụ ngoài (roomId == null) sát giờ trước startDate.
+            if (!contract.roomId && !contract.isExecutionPaused && contract.startDate && tx.triggerDefinition?.findUnique) {
+                const minFreeHours = Number((contract.termsParameters as any)?.cancellationFreeHours || 2);
+                const hoursBeforeStart = (contract.startDate.getTime() - cancelledAt.getTime()) / (1000 * 60 * 60);
+                if (hoursBeforeStart < minFreeHours) {
+                    const lateCancelTrigger = await tx.triggerDefinition.findUnique({
+                        where: { code: "TRIG_LATE_CANCELLATION" },
+                        include: {
+                            versions: {
+                                where: { status: "EFFECTIVE" },
+                                orderBy: { version: "desc" },
+                                take: 1,
+                            },
+                        },
+                    });
+                    const activeVersion = lateCancelTrigger?.versions?.[0];
+                    if (activeVersion && tx.triggerExecution?.upsert) {
+                        const executionKey = `TRIG_LATE_CANCELLATION_${contract.id}`;
+                        await tx.triggerExecution.upsert({
+                            where: { executionKey },
+                            create: {
+                                triggerVersionId: activeVersion.id,
+                                contractId: contract.id,
+                                executionKey,
+                                idempotencyKey: `idemp_late_cancel_${contract.id}`,
+                                status: "SCHEDULED",
+                                nextAttemptAt: cancelledAt,
+                                inputSnapshot: {
+                                    contractId: contract.id,
+                                    appointmentTime: contract.startDate.toISOString(),
+                                    cancelledAt: cancelledAt.toISOString(),
+                                    bypassBusinessHours: true,
+                                },
+                            },
+                            update: {},
+                        });
+                    }
+                }
+            }
 
             await this.outboxService.publishLocal(tx, {
                 eventType: ContractEventPatterns.CANCELLED,

@@ -142,6 +142,7 @@ describe('IdentityService Wave 4B Producer & Snapshot Scenarios', () => {
       { claim: jest.fn().mockResolvedValue(true), markProcessed: jest.fn(), markFailed: jest.fn() } as any,
       {} as any,
       { send: jest.fn().mockResolvedValue({ safeToPurge: true, customerId: IDENTITY_ID }) } as any,
+      undefined,
       producer,
     );
 

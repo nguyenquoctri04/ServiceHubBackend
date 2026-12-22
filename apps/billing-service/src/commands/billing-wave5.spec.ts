@@ -207,41 +207,43 @@ describe('CQRS Wave 5 — Soft-Void & RefundReservation Safety (Chaos #12 & #13)
     expect(stores.ledgers.get(`REFUND_RES:${r1.id}`).payoutProfileVersion).toBe(2);
   });
 
-  it('InvoicesService.handleViolationRefundRequestedEvent reserves refund via RefundReservationService & stores payoutDestinationRef on Ledger', async () => {
-    const { InvoicesService } = require('../invoices/invoices.service');
+  it('PayoutsService.handleViolationRefundApproved reserves refund via RefundReservationService & stores payoutDestinationRef on Ledger', async () => {
+    const { PayoutsService } = require('../payouts/payouts.service');
     const createdLedgers: any[] = [];
     const prisma: any = {
       refundReservation: { findUnique: jest.fn().mockResolvedValue(null) },
-      $transaction: jest.fn((fn: any) =>
-        fn({
-          invoice: {
-            findFirst: jest.fn().mockResolvedValue({
-              id: INVOICE_ID,
-              invoiceNumber: 'HDTT-1',
-              contractId: CONTRACT_ID,
-              customerId: CUSTOMER_ID,
-              providerId: PROVIDER_ID,
-              total: 1_000_000,
-              revision: 2,
-              ledgerEntries: [],
-            }),
-          },
-          ledger: {
-            findUnique: jest.fn().mockResolvedValue(null),
-            create: jest.fn(async ({ data }: any) => {
-              createdLedgers.push(data);
-              return { id: 'led-1', ...data };
-            }),
-          },
+      invoice: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: INVOICE_ID,
+          invoiceNumber: 'HDTT-1',
+          contractId: CONTRACT_ID,
+          customerId: CUSTOMER_ID,
+          providerId: PROVIDER_ID,
+          status: 'PAID',
+          total: 1_000_000,
+          revision: 2,
+          settlementPlan: { id: 'sp-1', tranches: [{ id: 'tr-1' }] },
         }),
-      ),
-    };
-    const inboxService: any = {
-      claim: jest.fn().mockResolvedValue(true),
-      markProcessed: jest.fn().mockResolvedValue(undefined),
-      markFailed: jest.fn().mockResolvedValue(undefined),
+      },
+      ledger: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        findFirst: jest.fn().mockResolvedValue({ amount: 1_000_000 }),
+        aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }),
+        create: jest.fn(async ({ data }: any) => {
+          createdLedgers.push(data);
+          return { id: 'led-1', ...data };
+        }),
+      },
+      settlementAdjustment: {
+        create: jest.fn().mockResolvedValue({ id: 'adj-1' }),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([{ lockResult: true }]),
+      $transaction: jest.fn((fn: any) => fn(prisma)),
     };
     const outboxService: any = { publishLocal: jest.fn().mockResolvedValue(undefined) };
+    const secureRpc: any = {
+      send: jest.fn().mockResolvedValue({ bin: '970436', accountNumber: '0123456789' }),
+    };
     const reserveMock: any = {
       reserveRefund: jest.fn().mockResolvedValue({
         id: 'res-wired-1',
@@ -249,28 +251,36 @@ describe('CQRS Wave 5 — Soft-Void & RefundReservation Safety (Chaos #12 & #13)
         payoutProfileVersion: 4,
       }),
     };
-    const svc = new InvoicesService(prisma, outboxService, inboxService, undefined, undefined, reserveMock);
-    await svc.handleViolationRefundRequestedEvent({
-      id: 'evt-viol-refund-1',
-      eventType: 'violation.refund_requested.v1',
-      source: 'contract-service',
-      orderingKey: CONTRACT_ID,
-      payload: {
-        violationCaseId: 'vc-wired-1',
-        contractId: CONTRACT_ID,
-        invoiceId: INVOICE_ID,
-        customerId: CUSTOMER_ID,
-        amount: 250_000,
-        reason: 'Tranh chấp được duyệt hoàn tiền',
-      },
-    } as any);
+    const svc = new PayoutsService(
+      prisma,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      secureRpc,
+      undefined,
+      outboxService,
+      reserveMock,
+    );
+    await svc.handleViolationRefundApproved({
+      violationCaseId: 'vc-wired-1',
+      contractId: CONTRACT_ID,
+      providerId: PROVIDER_ID,
+      invoiceId: INVOICE_ID,
+      customerId: CUSTOMER_ID,
+      adminId: 'admin-1',
+      refundMode: 'AMOUNT',
+      refundAmount: 250_000,
+      reason: 'Tranh chấp được duyệt hoàn tiền',
+    });
 
     expect(reserveMock.reserveRefund).toHaveBeenCalledWith(
       expect.objectContaining({
         invoiceId: INVOICE_ID,
         violationCaseId: 'vc-wired-1',
         amount: 250_000,
-        idempotencyKey: 'DISPUTE-REFUND:vc-wired-1',
+        idempotencyKey: `VIOLATION_REFUND:vc-wired-1:${INVOICE_ID}`,
       }),
     );
     expect(createdLedgers[0]).toEqual(

@@ -3,7 +3,6 @@ import {
   BillingEventPatterns,
   ComplianceEventPatterns,
   ContractEventPatterns,
-  DisputeEventPatterns,
   MeteringEventPatterns,
   SecurityEventPatterns,
   ServicesEventPatterns,
@@ -30,22 +29,21 @@ import {
 } from './index';
 
 describe('C1 Platform Contracts & Registries Baseline', () => {
-  it('registers all 66 Domain Events separately from 2 Operational Events and RPC patterns', () => {
+  it('registers all 59 Domain Events separately from 2 Operational Events and RPC patterns', () => {
     const allEventConstants = [
       ...Object.values(ContractEventPatterns),
       ...Object.values(BillingEventPatterns),
       ...Object.values(MeteringEventPatterns),
       ...Object.values(ServicesEventPatterns),
       ...Object.values(ViolationEventPatterns),
-      ...Object.values(DisputeEventPatterns),
       ...Object.values(ComplianceEventPatterns),
       ...Object.values(SecurityEventPatterns),
       ...Object.values(TriggerEventPatterns),
       ...Object.values(AiDisputeEventPatterns),
     ];
 
-    expect(allEventConstants).toHaveLength(66);
-    expect(Object.keys(DOMAIN_EVENT_REGISTRY)).toHaveLength(66);
+    expect(allEventConstants).toHaveLength(59);
+    expect(Object.keys(DOMAIN_EVENT_REGISTRY)).toHaveLength(59);
     for (const evt of allEventConstants) {
       expect(DOMAIN_EVENT_REGISTRY[evt]).toBeDefined();
     }

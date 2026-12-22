@@ -26,8 +26,12 @@ describe('Subphase 4.4: Compliance & Platform Security Triggers (8 Triggers)', (
 
   beforeEach(async () => {
     mockTx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       contract: {
         update: jest.fn().mockResolvedValue({ id: 'c-1' }),
+      },
+      contractFreezeReason: {
+        upsert: jest.fn().mockResolvedValue({ id: 'cfr-tamper-1' }),
       },
       violationCase: {
         create: jest.fn().mockResolvedValue({ id: 'vc-auto-1' }),
@@ -331,18 +335,8 @@ describe('Subphase 4.4: Compliance & Platform Security Triggers (8 Triggers)', (
       expect(result.success).toBe(true);
       expect(result.actionTaken).toBe('COMPLIANCE_WARNING_ISSUED');
       expect(result.resultPayload.warned).toBe(true);
-
-      expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
-        mockTx,
-        expect.objectContaining({
-          eventType: 'compliance.document_expiring.v1',
-          payload: expect.objectContaining({
-            documentType: 'Giấy chứng nhận PCCC',
-            documentNumber: 'PCCC-HN-2024-88',
-            daysRemaining: 30,
-          }),
-        }),
-      );
+      // Single-producer invariant: identity-service owns compliance.document_expiring.v1
+      expect(mockOutbox.publishLocal).not.toHaveBeenCalled();
     });
   });
 
@@ -360,6 +354,7 @@ describe('Subphase 4.4: Compliance & Platform Security Triggers (8 Triggers)', (
           documentNumber: 'GPKD-01020304',
           providerId: 'p-1',
           violationActionId: 'act-license-expired-1',
+          approvedBy: 'admin-compliance-1',
         },
       });
 
@@ -380,7 +375,7 @@ describe('Subphase 4.4: Compliance & Platform Security Triggers (8 Triggers)', (
       expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
         mockTx,
         expect.objectContaining({
-          eventType: 'compliance.provider_locked.v1',
+          eventType: 'compliance.provider_lock_approved.v1',
           payload: expect.objectContaining({
             providerId: 'p-1',
             documentType: 'Giấy phép kinh doanh dịch vụ',

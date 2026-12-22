@@ -363,7 +363,8 @@ export class TriggerScheduleScannerWorker implements OnModuleInit, OnModuleDestr
   /**
    * Chu kỳ hàng ngày (giờ VN Asia/Ho_Chi_Minh):
    * - TRIG_DEPOSIT_CHECK, TRIG_CHECKIN_INSPECTION_CONFIRM, TRIG_EXPIRY_NOTICE_30D,
-   *   TRIG_EXPIRY_NOTICE_7D, TRIG_CONTRACT_EXPIRE, TRIG_POST_EXPIRY_GRACE
+   *   TRIG_EXPIRY_NOTICE_7D, TRIG_CONTRACT_EXPIRE, TRIG_POST_EXPIRY_GRACE,
+   *   TRIG_DEPOSIT_REFUND_DUE (reminder only)
    * - TRIG_METER_WINDOW_OPEN, TRIG_METER_OVERDUE_READ
    * - TRIG_WARRANTY_EXPIRY, TRIG_APPEAL_WINDOW_EXPIRE, TRIG_INTEGRITY_TAMPER
    */
@@ -513,6 +514,35 @@ export class TriggerScheduleScannerWorker implements OnModuleInit, OnModuleDestr
               contract.id,
               `post_grace_${contract.id}`,
               { bypassBusinessHours: true, daysSinceExpired },
+              now,
+            );
+            if (added) scheduled++;
+            else skipped++;
+          }
+        }
+
+        // Nhắc xử lý hoàn cọc sau thời gian kiểm tra 15 ngày; ledger hoàn tiền vẫn chỉ do Billing xử lý từ contract.expired.
+        const depositRefundDueTrigger = await this.getEffectiveTriggerVersion('TRIG_DEPOSIT_REFUND_DUE');
+        if (depositRefundDueTrigger) {
+          const refundDueBefore = new Date(now.getTime() - 15 * 86_400_000);
+          const dueContracts = await this.prisma.contract.findMany({
+            where: {
+              status: ContractStatus.EXPIRED,
+              isExecutionPaused: false,
+              roomId: { not: null },
+              depositAmount: { gt: 0 },
+              updatedAt: { lte: refundDueBefore },
+            },
+            orderBy: { id: 'asc' },
+            take: DEFAULT_BATCH_SIZE,
+            select: { id: true, updatedAt: true },
+          });
+          for (const contract of dueContracts) {
+            const added = await this.enqueueExecution(
+              depositRefundDueTrigger,
+              contract.id,
+              `deposit_refund_due_${contract.id}`,
+              { bypassBusinessHours: true, refundDays: 15, expiredAt: contract.updatedAt.toISOString() },
               now,
             );
             if (added) scheduled++;

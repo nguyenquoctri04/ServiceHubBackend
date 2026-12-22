@@ -17,6 +17,7 @@ describe('Phase 7.1: Tamper-Proofing & Integrity Verification Test Suite', () =>
   beforeEach(async () => {
     mockPrisma = {
       $transaction: jest.fn((cb) => cb(mockPrisma)),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       contract: {
         findUnique: jest.fn().mockImplementation(({ where }) => {
           return Promise.resolve({
@@ -29,6 +30,12 @@ describe('Phase 7.1: Tamper-Proofing & Integrity Verification Test Suite', () =>
           });
         }),
         update: jest.fn().mockResolvedValue({ id: 'c-1', isExecutionPaused: true }),
+      },
+      contractFreezeReason: {
+        upsert: jest.fn().mockResolvedValue({ id: 'cfr-tamper-1' }),
+        findMany: jest.fn().mockResolvedValue([]),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        count: jest.fn().mockResolvedValue(0),
       },
       contractRevision: {
         findFirst: jest.fn().mockResolvedValue({

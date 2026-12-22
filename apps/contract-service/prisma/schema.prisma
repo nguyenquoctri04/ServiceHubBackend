@@ -43,6 +43,7 @@ model Contract {
   legalHolds            LegalHold[]
   triggerExecutions     TriggerExecution[]
   violationCases        ViolationCase[]
+  freezeReasons         ContractFreezeReason[]
 
   @@index([providerId])
   @@index([customerId])
@@ -56,6 +57,23 @@ model Contract {
   @@index([isExecutionPaused, status])
   @@index([renewedFromContractId])
   @@map("contract")
+}
+
+/// Lưu riêng từng nguyên nhân đang đóng băng trigger của hợp đồng.
+/// Một hợp đồng chỉ được mở lại khi không còn nguyên nhân ACTIVE nào.
+model ContractFreezeReason {
+  id         String                     @id @default(uuid()) @db.Uuid
+  contractId String                     @map("contract_id") @db.Uuid
+  reasonType ContractFreezeReasonType   @map("reason_type")
+  reasonId   String                     @map("reason_id")
+  status     ContractFreezeReasonStatus @default(ACTIVE)
+  createdAt  DateTime                   @default(now()) @map("created_at")
+  releasedAt DateTime?                  @map("released_at")
+  contract   Contract                   @relation(fields: [contractId], references: [id], onDelete: Cascade)
+
+  @@unique([contractId, reasonType, reasonId])
+  @@index([contractId, status])
+  @@map("contract_freeze_reason")
 }
 
 model ContractService {
@@ -625,6 +643,18 @@ enum ContractStatus {
   CANCELLED
   PENDING_PAYMENT
   WAIT
+}
+
+enum ContractFreezeReasonType {
+  DISPUTE
+  LEGAL_HOLD
+  ADMIN
+  COMPLIANCE
+}
+
+enum ContractFreezeReasonStatus {
+  ACTIVE
+  RELEASED
 }
 
 enum ContractTemplateStatus {

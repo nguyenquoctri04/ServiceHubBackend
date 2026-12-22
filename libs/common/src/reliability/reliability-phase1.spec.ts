@@ -2,7 +2,7 @@ import { OutboxService, computeCloudEventSignature, verifyCloudEventSignature } 
 import { InboxService } from './inbox.service';
 
 describe('Phase 1 Reliability Enhancements (Subject Dedupe & FAILED Inbox Reclaim)', () => {
-  it('OutboxService throws if no HMAC secret is configured (W0-03 no hardcoded fallback)', () => {
+  it('OutboxService throws if SERVICE_IDENTITY is missing (W0-03 no hardcoded fallback)', () => {
     const prevOutbox = process.env.OUTBOX_HMAC_SECRET;
     const prevHmac = process.env.HMAC_SECRET;
     const prevGw = process.env.API_GATEWAY_SECRET;
@@ -10,7 +10,7 @@ describe('Phase 1 Reliability Enhancements (Subject Dedupe & FAILED Inbox Reclai
     delete process.env.HMAC_SECRET;
     delete process.env.API_GATEWAY_SECRET;
     try {
-      expect(() => new OutboxService({ get: () => undefined } as any)).toThrow(/OUTBOX_HMAC_SECRET/);
+      expect(() => new OutboxService({ get: () => undefined } as any)).toThrow(/SERVICE_IDENTITY/);
     } finally {
       if (prevOutbox !== undefined) process.env.OUTBOX_HMAC_SECRET = prevOutbox;
       if (prevHmac !== undefined) process.env.HMAC_SECRET = prevHmac;
@@ -19,7 +19,7 @@ describe('Phase 1 Reliability Enhancements (Subject Dedupe & FAILED Inbox Reclai
   });
 
   it('OutboxService.publishLocal uses payload.executionId as subject fallback for recurring triggers', async () => {
-    const outbox = new OutboxService({ get: () => 'unit-test-secret' } as any);
+    const outbox = new OutboxService({ get: () => undefined } as any, { name: 'contract-service', secret: 'unit-test-secret' });
     const mockTx: any = {
       outboxMessage: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -52,7 +52,7 @@ describe('Phase 1 Reliability Enhancements (Subject Dedupe & FAILED Inbox Reclai
 
   it('OutboxService signs rowSignature cleanly and CloudEvent HMAC verifies wire envelope', async () => {
     const secret = 'phase1-test-secret';
-    const outbox = new OutboxService({ get: () => secret } as any);
+    const outbox = new OutboxService({ get: () => undefined } as any, { name: 'contract-service', secret });
     const mockTx: any = {
       outboxMessage: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -66,7 +66,6 @@ describe('Phase 1 Reliability Enhancements (Subject Dedupe & FAILED Inbox Reclai
       aggregateRevision: 1,
       orderingKey: 'c-1',
       eventType: 'contract.activated.v1',
-      source: 'contract-service',
       payload: { contractId: 'c-1' },
     });
 

@@ -9,9 +9,7 @@ import {
   ContractEventPatterns,
   ComplianceEventPatterns,
   MeteringEventPatterns,
-  DisputeEventPatterns,
   ViolationEventPatterns,
-  ServicesEventPatterns,
 } from '@app/common/constants/event.patterns';
 
 @Controller()
@@ -60,22 +58,10 @@ export class TriggerEventsController {
     await this.service.handleMeteringSpikeDetected(envelope);
   }
 
-  @EventPattern(DisputeEventPatterns.OPENED)
-  async onDisputeOpened(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${DisputeEventPatterns.OPENED}`);
-    await this.service.handleDisputeOpened(envelope);
-  }
-
   @EventPattern(ViolationEventPatterns.CASE_CREATED)
   async onViolationCaseCreated(@Payload() envelope: EventEnvelope<any>) {
     this.logger.debug(`[TriggerEventsController] Received ${ViolationEventPatterns.CASE_CREATED}`);
     await this.service.handleDisputeOpened(envelope);
-  }
-
-  @EventPattern(DisputeEventPatterns.RESOLVED)
-  async onDisputeResolved(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${DisputeEventPatterns.RESOLVED}`);
-    await this.service.handleDisputeResolved(envelope);
   }
 
   @EventPattern(ViolationEventPatterns.APPEAL_RESOLVED)
@@ -84,22 +70,9 @@ export class TriggerEventsController {
     await this.service.handleDisputeResolved(envelope);
   }
 
-  @EventPattern(ContractEventPatterns.SERVICE_COMPLETED)
-  async onServiceCompleted(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${ContractEventPatterns.SERVICE_COMPLETED}`);
-    await this.service.handleServiceCompleted(envelope);
-  }
-
-  @EventPattern(ServicesEventPatterns.BOOKING_COMPLETED)
-  async onCatalogBookingCompleted(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${ServicesEventPatterns.BOOKING_COMPLETED}`);
-    await this.service.handleServiceCompleted(envelope);
-  }
-
-  @EventPattern(ServicesEventPatterns.BOOKING_CANCELLED)
-  async onCatalogBookingCancelled(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${ServicesEventPatterns.BOOKING_CANCELLED}`);
-    await this.service.handleBookingCancelled(envelope);
+  @EventPattern(ViolationEventPatterns.CASE_RESOLVED)
+  async onViolationCaseResolved(@Payload() envelope: EventEnvelope<any>) {
+    await this.service.handleViolationCaseResolved(envelope);
   }
 
   @EventPattern(ComplianceEventPatterns.DOCUMENT_EXPIRING)

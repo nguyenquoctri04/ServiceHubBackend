@@ -919,7 +919,8 @@ async function main() {
     // =========================================================================
     // 5. BỔ SUNG DỮ LIỆU SAGA, OUTBOX (4 TRẠNG THÁI HMAC), INBOX, SPIKE & PENALTY INVOICE
     // =========================================================================
-    const hmacSecret = process.env.OUTBOX_HMAC_SECRET || process.env.HMAC_SECRET || "servicehub-outbox-internal-key-change-in-prod";
+    const hmacSecret = process.env.BILLING_SERVICE_SECRET;
+    if (!hmacSecret) throw new Error('BILLING_SERVICE_SECRET is required to sign seeded Billing outbox rows.');
     const canonicalize = (obj: any): string => {
         if (obj === null || typeof obj !== "object") return JSON.stringify(obj);
         if (Array.isArray(obj)) return "[" + obj.map(canonicalize).join(",") + "]";

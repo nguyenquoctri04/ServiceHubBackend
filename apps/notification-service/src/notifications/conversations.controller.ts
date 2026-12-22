@@ -1,7 +1,8 @@
 import { Controller } from "@nestjs/common";
 import { EventPattern, MessagePattern, Payload } from "@nestjs/microservices";
-import { NotificationPatterns, ViolationEventPatterns } from "@app/common";
+import { InboxService, NotificationPatterns, ViolationEventPatterns } from "@app/common";
 import { ConversationsService } from "./conversations.service";
+import { PrismaService } from "../prisma/prisma.service";
 
 function unpackPayload<T>(raw: any): T {
     return raw && typeof raw === "object" && "meta" in raw && "data" in raw
@@ -11,7 +12,11 @@ function unpackPayload<T>(raw: any): T {
 
 @Controller()
 export class ConversationsController {
-    constructor(private readonly conversationsService: ConversationsService) {}
+    constructor(
+        private readonly conversationsService: ConversationsService,
+        private readonly prisma: PrismaService,
+        private readonly inboxService: InboxService,
+    ) {}
 
     @MessagePattern({ cmd: NotificationPatterns.OPEN_DISPUTE_CONVERSATION })
     openDisputeConversation(
@@ -119,17 +124,38 @@ export class ConversationsController {
     }
 
     @EventPattern(ViolationEventPatterns.CASE_RESOLVED)
-    handleViolationResolved(
+    async handleViolationResolved(
         @Payload()
         envelope: {
+            id?: string;
+            eventType?: string;
+            source?: string;
+            orderingKey?: string;
             payload?: { violationCaseId?: string };
             aggregateId?: string;
         },
     ) {
         const violationCaseId =
             envelope?.payload?.violationCaseId ?? envelope?.aggregateId;
-        return this.conversationsService.closeDisputeConversation(
-            violationCaseId ?? "",
-        );
+        if (!envelope?.id || !violationCaseId) return { skipped: true, reason: "INVALID_EVENT" };
+        const consumerName = "notification-violation-case-resolved-consumer";
+        const claimed = await this.inboxService.claim(this.prisma, {
+            consumerName,
+            eventId: envelope.id,
+            eventType: envelope.eventType || ViolationEventPatterns.CASE_RESOLVED,
+            producer: envelope.source,
+            orderingKey: envelope.orderingKey,
+        });
+        if (!claimed) return { deduplicated: true };
+        try {
+            const result = await this.conversationsService.closeDisputeConversation(
+                violationCaseId,
+                (tx) => this.inboxService.markProcessed(tx, consumerName, envelope.id),
+            );
+            return result;
+        } catch (error) {
+            await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
+            throw error;
+        }
     }
 }

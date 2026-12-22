@@ -72,7 +72,7 @@ export function buildQueueTopicBindingsFromRegistries(): Record<string, string[]
     [SERVICE_QUEUES.AUDIT]: ['audit.#', 'security.#', 'trigger.#', 'compliance.#'],
   };
 
-  // 1. Aggregate from 66 Domain Events (skip RESERVED events!)
+  // 1. Aggregate from 67 Domain Events (skip RESERVED events!)
   for (const contract of Object.values(DOMAIN_EVENT_REGISTRY)) {
     if (contract.status === 'RESERVED') {
       continue;
@@ -95,11 +95,6 @@ export function buildQueueTopicBindingsFromRegistries(): Record<string, string[]
         bindings[op.targetQueue].push(op.pattern);
       }
     }
-  }
-
-  // 3. Legacy CREATE_IN_APP binding kept until Wave 3 drain-before-unbind
-  if (!bindings[SERVICE_QUEUES.NOTIFICATION].includes(NotificationPatterns.CREATE_IN_APP)) {
-    bindings[SERVICE_QUEUES.NOTIFICATION].push(NotificationPatterns.CREATE_IN_APP);
   }
 
   // 4. Active Projection queues
@@ -210,6 +205,15 @@ export class RabbitMqTopologyService implements OnModuleInit {
 
       // 7. Unbind greedy legacy wildcards & bind explicit keys from registries
       const staleBindings: Array<[string, string]> = [
+        [SERVICE_QUEUES.NOTIFICATION, NotificationPatterns.CREATE_IN_APP],
+        [SERVICE_QUEUES.NOTIFICATION, NotificationPatterns.SESSION_DISPLACED],
+        [SERVICE_QUEUES.BILLING, 'billing.deposit_refund_requested.v1'],
+        [SERVICE_QUEUES.CONTRACT, 'catalog.booking.completed.v1'],
+        [SERVICE_QUEUES.CONTRACT, 'catalog.booking.cancelled.v1'],
+        [SERVICE_QUEUES.CONTRACT, 'contract.service_completed.v1'],
+        [SERVICE_QUEUES.CONTRACT, 'dispute.opened.v1'],
+        [SERVICE_QUEUES.CONTRACT, 'dispute.resolved.v1'],
+        [SERVICE_QUEUES.BILLING, 'violation.refund_requested.v1'],
         [SERVICE_QUEUES.CATALOG, 'contract.#'],
         [SERVICE_QUEUES.BILLING, 'contract.#'],
         [SERVICE_QUEUES.BILLING, 'violation.#'],
@@ -225,11 +229,20 @@ export class RabbitMqTopologyService implements OnModuleInit {
         [SERVICE_QUEUES.NOTIFICATION, 'trigger.#'],
         [SERVICE_QUEUES.NOTIFICATION, 'violation.#'],
       ];
-      for (const [queue, routingKey] of staleBindings) {
-        try {
-          await ch.unbindQueue(queue, TOPIC_EXCHANGE, routingKey);
-        } catch {
-          // Ignore if already unbound
+      const staleBindingsDrained =
+        this.config.get<string>('EVENT_AUDIT_STALE_BINDINGS_REMOVED') === 'true' ||
+        this.config.get<string>('EVENT_AUDIT_LEGACY_COMPAT_REMOVED') === 'true';
+      if (!staleBindingsDrained) {
+        this.logger.warn(
+          'Keeping stale event bindings: set EVENT_AUDIT_STALE_BINDINGS_REMOVED=true only after the affected queues, retry queues, and DLQs have been drained or quarantined. Source/HMAC compatibility uses EVENT_AUDIT_SOURCE_COMPAT_REMOVED separately.',
+        );
+      } else {
+        for (const [queue, routingKey] of staleBindings) {
+          try {
+            await ch.unbindQueue(queue, TOPIC_EXCHANGE, routingKey);
+          } catch {
+            // Ignore if already unbound
+          }
         }
       }
 

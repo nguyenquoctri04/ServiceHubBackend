@@ -1,21 +1,12 @@
-import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Inject, Optional } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { ClientProxy } from '@nestjs/microservices';
-import { createHash } from 'node:crypto';
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   ComplianceEventPatterns,
+  OutboxService,
   RedisService,
-  computeCloudEventSignature,
   releaseRedisLock,
-  resolveEventHmacSecret,
   tryAcquireRedisLock,
 } from '@app/common';
-
-function toDeterministicUuid(seed: string): string {
-  const hex = createHash('sha256').update(seed).digest('hex').slice(0, 32);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
 
 export interface ExpiryScanResult {
   scanned: number;
@@ -34,9 +25,8 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
 
   constructor(
     private readonly prisma: PrismaService,
-    @Inject('CONTRACT_SERVICE') private readonly contractClient: ClientProxy,
+    private readonly outboxService: OutboxService,
     @Optional() private readonly redisService?: RedisService,
-    @Optional() private readonly configService?: ConfigService,
   ) { }
 
   onModuleInit() {
@@ -176,16 +166,28 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
           // TRƯỜNG HỢP 1: Giấy tờ ĐÃ HẾT HẠN
           const dedupeKey = `expired_${doc.id}_${todayStr}`;
           if (!this.processedToday.has(dedupeKey)) {
-            this.processedToday.add(dedupeKey);
+            await this.prisma.$transaction(async (tx) => {
+              const idempotencyKey = `identity:document-expired:${doc.id}:${doc.expiryDate.toISOString().slice(0, 10)}`;
+              const existing = await tx.outboxMessage.findFirst({
+                where: { messageKind: 'EVENT', messageType: ComplianceEventPatterns.DOCUMENT_EXPIRED, idempotencyKey },
+                select: { id: true },
+              });
+              if (existing) return;
 
-            const payload: any = {
-              id: toDeterministicUuid(`exp:${doc.id}:${todayStr}`),
-              specVersion: '1.0',
-              eventType: ComplianceEventPatterns.DOCUMENT_EXPIRED,
-              source: 'identity-service',
-              orderingKey: doc.providerId,
-              timestamp: now.toISOString(),
-              payload: {
+              const updatedDocument = await tx.providerLegalDocument.update({
+                where: { id: doc.id },
+                data: { revision: { increment: 1 } },
+                select: { revision: true },
+              });
+              await this.outboxService.publishLocal(tx, {
+                aggregateType: 'ProviderLegalDocument',
+                aggregateId: doc.id,
+                aggregateRevision: updatedDocument.revision,
+                orderingKey: doc.providerId,
+                subject: `expiry:${doc.id}:${doc.expiryDate.toISOString().slice(0, 10)}:expired`,
+                idempotencyKey,
+                eventType: ComplianceEventPatterns.DOCUMENT_EXPIRED,
+                payload: {
                 providerId: doc.providerId,
                 providerName: doc.provider?.providerName || 'N/A',
                 documentId: doc.id,
@@ -194,14 +196,10 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
                 documentNumber: doc.documentNumber || 'N/A',
                 expiryDate: doc.expiryDate.toISOString(),
                 daysExpired: Math.abs(diffDays),
-              },
-            };
-            payload.eventSignature = computeCloudEventSignature(
-              payload,
-              resolveEventHmacSecret(this.configService),
-            );
-
-            this.contractClient.emit(ComplianceEventPatterns.DOCUMENT_EXPIRED, payload);
+                },
+              });
+            });
+            this.processedToday.add(dedupeKey);
             this.logger.warn(
               `[LegalDocumentExpiry] Phát hiện giấy tờ hết hạn: Provider ${doc.providerId} (${doc.documentType} - Số: ${doc.documentNumber}). Đã bắn event ${ComplianceEventPatterns.DOCUMENT_EXPIRED}`,
             );
@@ -211,16 +209,28 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
           // TRƯỜNG HỢP 2: Giấy tờ SẮP HẾT HẠN (trong vòng 30 ngày)
           const dedupeKey = `expiring_${doc.id}_${todayStr}`;
           if (!this.processedToday.has(dedupeKey)) {
-            this.processedToday.add(dedupeKey);
+            await this.prisma.$transaction(async (tx) => {
+              const idempotencyKey = `identity:document-expiring:${doc.id}:${doc.expiryDate.toISOString().slice(0, 10)}:${diffDays}`;
+              const existing = await tx.outboxMessage.findFirst({
+                where: { messageKind: 'EVENT', messageType: ComplianceEventPatterns.DOCUMENT_EXPIRING, idempotencyKey },
+                select: { id: true },
+              });
+              if (existing) return;
 
-            const payload: any = {
-              id: toDeterministicUuid(`warn:${doc.id}:${todayStr}`),
-              specVersion: '1.0',
-              eventType: ComplianceEventPatterns.DOCUMENT_EXPIRING,
-              source: 'identity-service',
-              orderingKey: doc.providerId,
-              timestamp: now.toISOString(),
-              payload: {
+              const updatedDocument = await tx.providerLegalDocument.update({
+                where: { id: doc.id },
+                data: { revision: { increment: 1 } },
+                select: { revision: true },
+              });
+              await this.outboxService.publishLocal(tx, {
+                aggregateType: 'ProviderLegalDocument',
+                aggregateId: doc.id,
+                aggregateRevision: updatedDocument.revision,
+                orderingKey: doc.providerId,
+                subject: `expiry:${doc.id}:${doc.expiryDate.toISOString().slice(0, 10)}:warn:${diffDays}`,
+                idempotencyKey,
+                eventType: ComplianceEventPatterns.DOCUMENT_EXPIRING,
+                payload: {
                 providerId: doc.providerId,
                 providerName: doc.provider?.providerName || 'N/A',
                 documentId: doc.id,
@@ -229,14 +239,10 @@ export class LegalDocumentExpiryWorker implements OnModuleInit, OnModuleDestroy 
                 documentNumber: doc.documentNumber || 'N/A',
                 expiryDate: doc.expiryDate.toISOString(),
                 daysRemaining: diffDays,
-              },
-            };
-            payload.eventSignature = computeCloudEventSignature(
-              payload,
-              resolveEventHmacSecret(this.configService),
-            );
-
-            this.contractClient.emit(ComplianceEventPatterns.DOCUMENT_EXPIRING, payload);
+                },
+              });
+            });
+            this.processedToday.add(dedupeKey);
             this.logger.log(
               `[LegalDocumentExpiry] Giấy tờ sắp hết hạn sau ${diffDays} ngày: Provider ${doc.providerId} (${doc.documentType}). Đã bắn event ${ComplianceEventPatterns.DOCUMENT_EXPIRING}`,
             );

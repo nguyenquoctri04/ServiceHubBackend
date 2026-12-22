@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { OutboxService } from './outbox.service';
 import { InboxService } from './inbox.service';
 import { OutboxPollerService } from './outbox-poller.service';
+import { SERVICE_IDENTITY } from '../security/secure-rpc.service';
 import { ClientProxy } from '@nestjs/microservices';
 import { of } from 'rxjs';
 
@@ -32,6 +33,7 @@ describe('Saga & Transactional Outbox Reliability Infrastructure', () => {
         InboxService,
         OutboxPollerService,
         { provide: ConfigService, useValue: mockConfigService },
+        { provide: SERVICE_IDENTITY, useValue: { name: 'contract-service', secret: 'test-secret-key-12345' } },
       ],
     }).compile();
 

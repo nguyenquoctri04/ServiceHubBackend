@@ -5,7 +5,8 @@ import {
 } from "@app/common/constants/customer.endpoint";
 import { Controller, Get, Param, Post, Query, UseGuards } from "@nestjs/common";
 import { CustomerInvoicesService } from "./invoices.service";
-import { CurrentUser, JwtAuthGuard } from "@app/common";
+import { CurrentUser, JwtAuthGuard, RequireFreshAuth } from "@app/common";
+import { FreshAuthGuard } from "../../../auth/fresh-auth.guard";
 import { CurrentUserPayload } from "apps/api-gateway/src/provider/provider.controller";
 import { CustomerInvoicesQueryDto } from "@app/common/dto/customer/billing";
 
@@ -23,7 +24,8 @@ export class CustomerInvoicesController {
     }
 
     @Post(CUSTOMER_INVOICE_QR_CODE)
-    @UseGuards(JwtAuthGuard)
+    @UseGuards(JwtAuthGuard, FreshAuthGuard)
+    @RequireFreshAuth()
     createQrCode(
         @Param("invoiceId") invoiceId: string,
         @CurrentUser() user: CurrentUserPayload,

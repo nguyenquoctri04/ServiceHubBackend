@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Inject, Param, Patch, Query, UseGuards } from "@nestjs/common";
+import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
 import { ClientProxy } from "@nestjs/microservices";
-import { CurrentUser, JwtAuthGuard, Roles, RolesGuard, SecureRpcService } from "@app/common";
+import { CurrentUser, JwtAuthGuard, Roles, RolesGuard } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { AuditEmitterService } from "../../shared/audit-emitter.service";
 
@@ -10,7 +11,7 @@ import { AuditEmitterService } from "../../shared/audit-emitter.service";
 export class AdminServiceReportsController {
   constructor(
     @Inject("CATALOG_SERVICE") private readonly catalogClient: ClientProxy,
-    private readonly secureRpc: SecureRpcService,
+    private readonly proxy: GatewayProxyService,
     private readonly auditEmitter: AuditEmitterService,
   ) {}
 
@@ -22,23 +23,21 @@ export class AdminServiceReportsController {
     @Query("limit") limit?: string,
     @CurrentUser("id") adminId?: string,
   ) {
-    const result = await this.secureRpc.send(
+    const result = await this.proxy.send(
       this.catalogClient,
       { cmd: CustomerPatterns.ADMIN_LIST_SERVICE_REPORTS },
       {
         status,
         type,
         page: page ? Number(page) : undefined,
-        limit: limit ? Number(limit) : undefined,
-      },
+        limit: limit ? Number(limit) : undefined },
     );
     this.auditEmitter.emit({
       userId: adminId ?? "",
       serviceName: "admin",
       action: "ADMIN_LIST_SERVICE_REPORTS",
       entityType: "ServiceReport",
-      description: "Quản trị viên xem danh sách báo cáo dịch vụ.",
-    });
+      description: "Quản trị viên xem danh sách báo cáo dịch vụ." });
     return result;
   }
 
@@ -47,7 +46,7 @@ export class AdminServiceReportsController {
     @Param("id") reportId: string,
     @CurrentUser("id") adminId: string,
   ) {
-    const result = await this.secureRpc.send(
+    const result = await this.proxy.send(
       this.catalogClient,
       { cmd: CustomerPatterns.ADMIN_GET_SERVICE_REPORT_DETAIL },
       { reportId },
@@ -58,8 +57,7 @@ export class AdminServiceReportsController {
       action: "ADMIN_VIEW_SERVICE_REPORT_DETAIL",
       entityType: "ServiceReport",
       entityId: reportId,
-      description: `Quản trị viên xem chi tiết dịch vụ của báo cáo ${reportId}.`,
-    });
+      description: `Quản trị viên xem chi tiết dịch vụ của báo cáo ${reportId}.` });
     return result;
   }
 
@@ -69,7 +67,7 @@ export class AdminServiceReportsController {
     @Body() body: { decision: "APPROVE" | "REJECT"; rejectionReason?: string },
     @CurrentUser("id") adminId: string,
   ) {
-    const result = await this.secureRpc.send(
+    const result = await this.proxy.send(
       this.catalogClient,
       { cmd: CustomerPatterns.ADMIN_REVIEW_SERVICE_REPORT },
       { reportId, ...body },
@@ -81,8 +79,7 @@ export class AdminServiceReportsController {
       entityType: "ServiceReport",
       entityId: reportId,
       newData: { decision: body.decision, rejectionReason: body.rejectionReason },
-      description: `Quản trị viên ${body.decision === "APPROVE" ? "chấp thuận" : "từ chối"} báo cáo dịch vụ ${reportId}.`,
-    });
+      description: `Quản trị viên ${body.decision === "APPROVE" ? "chấp thuận" : "từ chối"} báo cáo dịch vụ ${reportId}.` });
     return result;
   }
 }

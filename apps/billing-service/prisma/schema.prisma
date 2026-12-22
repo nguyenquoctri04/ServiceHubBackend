@@ -121,6 +121,7 @@ model Payment {
   invoiceId      String          @map("invoice_id") @db.Uuid
   paymentMethod  PaymentMethod   @map("payment_method")
   paymentLinkId  String?         @unique @map("payment_link_id")
+  idempotencyKey String?         @unique @map("idempotency_key") @db.VarChar(255)
   status         PaymentStatus
   paidAt         DateTime?       @map("paid_at")
   createdAt      DateTime        @map("created_at")

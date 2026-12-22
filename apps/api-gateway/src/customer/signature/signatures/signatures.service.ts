@@ -1,5 +1,5 @@
-import { SecureRpcService } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
+import { GatewayProxyService } from '../../../proxy/gateway-proxy.service';
 import { SignContractFileDto } from "@app/common/dto/customer/signature";
 import { Inject, Injectable } from "@nestjs/common";
 import { ClientProxy } from "@nestjs/microservices";
@@ -11,18 +11,19 @@ export class CustomerSignaturesService {
         @Inject("SIGNATURE_SERVICE")
         private readonly signatureClient: ClientProxy,
 
-        private readonly secureRpc: SecureRpcService,
+        private readonly proxy: GatewayProxyService,
         private readonly auditEmitter: AuditEmitterService,
     ) {}
 
-    async signContract(identityId: string, dto: SignContractFileDto) {
-        const result = await this.secureRpc.send(
+    async signContract(identityId: string, dto: SignContractFileDto, idempotencyKey: string) {
+        const result = await this.proxy.send(
             this.signatureClient,
             { cmd: CustomerPatterns.SIGN_CONTRACT_FILE },
             {
                 identityId,
                 contractFileId: dto.contractFileId,
                 passphrase: dto.passphrase,
+                idempotencyKey,
             },
         );
         this.auditEmitter.emit({

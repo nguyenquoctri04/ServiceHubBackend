@@ -132,7 +132,7 @@ export class PayoutsService {
 
     /** Mặc định cron kiểm tra mỗi 5 phút trong khung 09:00 vào thứ Hai và thứ Năm. */
     // @Cron("0 */5 9 * * 1,4", { // ========== Test xong xóa comment ==========
-    @Cron("0 27 0 * * *", {
+    @Cron("0 6 1 * * *", {
         name: "provider-payouts-monday-thursday",
         timeZone: "Asia/Ho_Chi_Minh",
     })
@@ -721,7 +721,7 @@ export class PayoutsService {
     }
 
     /** Chạy mỗi ngày lúc 02:00; các yêu cầu lỗi hoặc đang chờ sẽ được kiểm tra lại ở lượt sau. */
-    @Cron("0 34 0 * * *", {
+    @Cron("0 58 0 * * *", {
         name: "customer-refund-payout-daily",
         timeZone: "Asia/Ho_Chi_Minh",
     })

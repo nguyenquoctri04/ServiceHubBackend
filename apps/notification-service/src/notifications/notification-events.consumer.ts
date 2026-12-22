@@ -5,6 +5,7 @@ import {
   ComplianceEventPatterns,
   ContractEventPatterns,
   EventEnvelope,
+  normalizeEventEnvelope,
   InboxService,
   MeteringEventPatterns,
   ProviderIdentityPatterns,
@@ -383,6 +384,7 @@ export class NotificationEventsService {
   }
 
   async handleDomainEvent(envelope: EventEnvelope<any>): Promise<void> {
+    envelope = normalizeEventEnvelope(envelope);
     if (process.env.NOTIFICATION_OUTBOX_CONSUMER_ENABLED === 'false') {
       return;
     }

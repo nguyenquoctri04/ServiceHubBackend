@@ -2,7 +2,7 @@ import { Controller } from '@nestjs/common';
 import { EventPattern, Payload } from '@nestjs/microservices';
 import { MessagePattern } from '@nestjs/microservices';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
-import { BillingEventPatterns } from '@app/common';
+import { BillingEventPatterns, normalizeEventEnvelope } from '@app/common';
 import { PaymentsService } from './payments.service';
 import { PayoutsService } from '../payouts/payouts.service';
 
@@ -29,7 +29,13 @@ export class PaymentsController {
       reason: string;
     };
   }) {
-    return this.payoutsService.handleViolationRefundApproved(envelope.payload);
+    const normalizedEnvelope = normalizeEventEnvelope(envelope as any);
+    if (!normalizedEnvelope.payload) {
+      throw new Error('Invalid violation refund approved envelope: missing payload/data.');
+    }
+    return this.payoutsService.handleViolationRefundApproved(
+      normalizedEnvelope.payload,
+    );
   }
 
   @MessagePattern({ cmd: CustomerPatterns.FINALIZE_CONTRACT_RENEWAL })

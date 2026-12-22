@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { GatewayProxyService } from '../../../proxy/gateway-proxy.service';
 import { ClientProxy } from '@nestjs/microservices';
-import { SecureRpcService } from '@app/common';
 import { CustomerBillingPatterns } from '@app/common/constants/customer.billing.patterns';
 import type { Webhook } from '@payos/node';
 import { AuditEmitterService } from '../../../shared/audit-emitter.service';
@@ -10,13 +10,13 @@ export class CustomerPaymentsService {
     constructor(
         @Inject('BILLING_SERVICE')
         private readonly billingClient: ClientProxy,
-        private readonly secureRpc: SecureRpcService,
+        private readonly proxy: GatewayProxyService,
         private readonly auditEmitter: AuditEmitterService,
     ) {}
 
     /** Forward PayOS webhook to billing-service. */
     async handlePayOsWebhook(body: Webhook) {
-        const result = await this.secureRpc.send(
+        const result = await this.proxy.send(
             this.billingClient,
             { cmd: CustomerBillingPatterns.PAYMENTS_PAYOS_WEBHOOK },
             body,

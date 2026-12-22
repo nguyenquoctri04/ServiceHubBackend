@@ -814,7 +814,7 @@ export class PropertiesService {
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
+      eventType: envelope.eventType ?? envelope.type ?? '',
       producer: envelope.source,
       orderingKey: envelope.orderingKey,
     });
@@ -855,7 +855,7 @@ export class PropertiesService {
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
+      eventType: envelope.eventType ?? envelope.type ?? '',
       producer: envelope.source,
       orderingKey: envelope.orderingKey,
     });

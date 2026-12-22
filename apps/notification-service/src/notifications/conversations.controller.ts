@@ -1,6 +1,10 @@
 import { Controller } from "@nestjs/common";
 import { EventPattern, MessagePattern, Payload } from "@nestjs/microservices";
-import { NotificationPatterns, ViolationEventPatterns } from "@app/common";
+import {
+    NotificationPatterns,
+    ViolationEventPatterns,
+    normalizeEventEnvelope,
+} from "@app/common";
 import { ConversationsService } from "./conversations.service";
 
 function unpackPayload<T>(raw: any): T {
@@ -126,6 +130,7 @@ export class ConversationsController {
             aggregateId?: string;
         },
     ) {
+        envelope = normalizeEventEnvelope(envelope as any);
         const violationCaseId =
             envelope?.payload?.violationCaseId ?? envelope?.aggregateId;
         return this.conversationsService.closeDisputeConversation(

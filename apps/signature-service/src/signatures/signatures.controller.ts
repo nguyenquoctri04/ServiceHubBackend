@@ -14,6 +14,7 @@ export class SignaturesController {
             identityId: string;
             contractFileId: string;
             passphrase: string;
+            idempotencyKey: string;
         },
     ) {
         return this.service.signContract(payload);

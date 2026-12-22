@@ -13,7 +13,7 @@ import { PrismaService } from "../prisma/prisma.service";
 import { CreateServiceBookingCommand } from "@app/common/dto/customer/contract";
 import { createHash, randomUUID } from "crypto";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
-import { SecureRpcService, OutboxService, ContractEventPatterns } from "@app/common";
+import { SecureRpcService, OutboxService, ContractEventPatterns, DomainIdempotencyService, canonicalJson } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { ContractRealtimeService } from "./contract-realtime.service";
@@ -82,6 +82,7 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
 
         private readonly secureRpc: SecureRpcService,
         private readonly contractRealtime: ContractRealtimeService,
+        private readonly idempotency: DomainIdempotencyService,
         private readonly outboxService: OutboxService,
     ) { }
 
@@ -719,6 +720,24 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             endDate,
         } = command;
 
+        const requestHash = createHash("sha256").update(canonicalJson({
+            providerId, customerId, servicePriceId, quantity, requireSignature,
+            startDate, endDate,
+        })).digest("hex");
+        const replay = await this.idempotency.replayExisting<{
+            success: boolean;
+            contractId: string;
+            contractServiceId: string;
+        }>({
+            prisma: this.prisma,
+            scope: "contract.customer.create-service-booking.v1",
+            actorId: customerId,
+            tenantId: null,
+            key: command.idempotencyKey,
+            requestHash,
+        });
+        if (replay) return replay.body;
+
         const customerInformation = await this.secureRpc.send<{
             identity?: { isEkycVerified?: boolean };
         }>(
@@ -835,34 +854,6 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             throw new BadRequestException("Bạn không thể đặt dịch vụ này.");
         }
 
-        const draftContracts = await this.prisma.contract.findMany({
-            where: {
-                customerId,
-                status: "DRAFT",
-                services: { some: {} },
-            },
-            select: {
-                services: { select: { servicePriceId: true } },
-            },
-        });
-        const draftServicePriceIds = [...new Set(
-            draftContracts.flatMap((contract) =>
-                contract.services.map((service) => service.servicePriceId),
-            ),
-        )];
-        if (draftServicePriceIds.length > 0) {
-            const draftPriceDetails = await this.secureRpc.send<any[]>(
-                this.catalogClient,
-                { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
-                { servicePriceIds: draftServicePriceIds },
-            );
-            if (draftPriceDetails.some((price) => price.service?.id === priceInfo.serviceId)) {
-                throw new ConflictException(
-                    "Bạn đã có yêu cầu đăng ký dịch vụ này đang ở trạng thái nháp.",
-                );
-            }
-        }
-
         const now = new Date();
 
         const contractNumber = `CTR-${Date.now()}-${randomUUID()
@@ -870,7 +861,15 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             .slice(0, 8)
             .toUpperCase()}`;
 
-        await this.prisma.$transaction(async (tx) => {
+        const result = await this.idempotency.executeShortAtomicTx({
+            prisma: this.prisma,
+            scope: "contract.customer.create-service-booking.v1",
+            actorId: customerId,
+            tenantId: null,
+            key: command.idempotencyKey,
+            requestHash,
+            ttlSeconds: 24 * 60 * 60,
+            handler: async (tx: any) => {
             await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${customerId}:${priceInfo.serviceId}`}, 0)) IS NULL AS "lockResult"`;
             const existingDraft = await tx.contractService.findFirst({
                 where: {
@@ -926,12 +925,14 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             });
 
             return {
-                contract,
-                contractService,
+                statusCode: 201,
+                body: { success: true, contractId: contract.id, contractServiceId: contractService.id },
+                operationId: contract.id,
             };
+            },
         });
 
-        return true;
+        return result.body;
     }
 
     /**
@@ -1585,7 +1586,16 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         };
     }
 
-    async cancelService(customerId: string, contractId: string) {
+    async cancelService(customerId: string, contractId: string, idempotencyKey: string) {
+        const requestHash = createHash("sha256").update(canonicalJson({ customerId, contractId })).digest("hex");
+        const replay = await this.idempotency.replayExisting<{ contractId: string; status: "CANCELLED" }>({
+            prisma: this.prisma,
+            scope: "contract.customer.cancel-service.v1",
+            actorId: customerId,
+            key: idempotencyKey,
+            requestHash,
+        });
+        if (replay) return replay.body;
         const contract = await this.prisma.contract.findFirst({
             where: { id: contractId, customerId },
             select: {
@@ -1621,7 +1631,14 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         }
 
         const cancelledAt = new Date();
-        const updated = await this.prisma.$transaction(async (tx) => {
+        const result = await this.idempotency.executeShortAtomicTx({
+            prisma: this.prisma,
+            scope: "contract.customer.cancel-service.v1",
+            actorId: customerId,
+            key: idempotencyKey,
+            requestHash,
+            ttlSeconds: 60 * 60 * 24,
+            handler: async (tx) => {
             const changed = await tx.contract.updateMany({
                 where: {
                     id: contractId,
@@ -1634,7 +1651,11 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                     revision: { increment: 1 },
                 },
             });
-            if (changed.count !== 1) return changed;
+            if (changed.count !== 1) {
+                throw new RpcException(new ConflictException(
+                    "Trạng thái dịch vụ đã thay đổi. Vui lòng tải lại danh sách.",
+                ));
+            }
 
             await this.outboxService.publishLocal(tx, {
                 eventType: ContractEventPatterns.CANCELLED,
@@ -1652,16 +1673,9 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                     cancelledAt: cancelledAt.toISOString(),
                 },
             });
-            return changed;
+            return { statusCode: 200, body: { contractId, status: "CANCELLED" as const } };
+            },
         });
-        if (updated.count !== 1) {
-            throw new RpcException(
-                new ConflictException(
-                    "Trạng thái dịch vụ đã thay đổi. Vui lòng tải lại danh sách.",
-                ),
-            );
-        }
-
         // Phát Socket Invalidation Event tới Provider và Customer
         this.contractRealtime.emitStatusChanged({
             contractId,
@@ -1669,14 +1683,35 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             recipientUserIds: [contract.providerId, customerId].filter(Boolean),
         });
 
-        return { contractId, status: "CANCELLED" as const };
+        return result.body;
     }
 
     async requestContractRenewal(
         customerId: string,
         contractId: string,
         requestedEndDate: string,
+        idempotencyKey: string,
     ) {
+        const requestHash = createHash("sha256").update(canonicalJson({
+            customerId,
+            contractId,
+            requestedEndDate,
+        })).digest("hex");
+        const idempotencyScope = "contract.customer.request-renewal.v1";
+        const replay = await this.idempotency.replayExisting<{
+            requestId: string;
+            contractId: string;
+            status: string;
+            requestedEndDate: string;
+        }>({
+            prisma: this.prisma,
+            scope: idempotencyScope,
+            actorId: customerId,
+            key: idempotencyKey,
+            requestHash,
+        });
+        if (replay) return replay.body;
+
         if (!/^\d{4}-\d{2}-\d{2}$/.test(requestedEndDate)) {
             throw new RpcException(new BadRequestException(
                 "Ngày kết thúc gia hạn phải có định dạng YYYY-MM-DD.",
@@ -1761,26 +1796,38 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             ));
         }
 
-        const request = await this.prisma.contractRenewalRequest.create({
-            data: {
-                contractId,
-                customerId,
-                providerId: contract.providerId,
-                currentEndDate: contract.endDate,
-                requestedEndDate: requestedEnd,
-                expectedContractRevision: contract.revision,
-                expectedContractRevisionId: contract.revisions[0]?.id ?? null,
-                status: "PENDING",
-                createdAt: new Date(),
+        const result = await this.idempotency.executeShortAtomicTx({
+            prisma: this.prisma,
+            scope: idempotencyScope,
+            actorId: customerId,
+            key: idempotencyKey,
+            requestHash,
+            ttlSeconds: 24 * 60 * 60,
+            handler: async (tx) => {
+                const request = await tx.contractRenewalRequest.create({
+                    data: {
+                        contractId,
+                        customerId,
+                        providerId: contract.providerId,
+                        currentEndDate: contract.endDate,
+                        requestedEndDate: requestedEnd,
+                        expectedContractRevision: contract.revision,
+                        expectedContractRevisionId: contract.revisions[0]?.id ?? null,
+                        status: "PENDING",
+                        createdAt: new Date(),
+                    },
+                });
+                const body = {
+                    requestId: request.id,
+                    contractId,
+                    status: request.status,
+                    requestedEndDate: request.requestedEndDate.toISOString().slice(0, 10),
+                };
+                return { statusCode: 200, body, operationId: request.id };
             },
         });
 
-        return {
-            requestId: request.id,
-            contractId,
-            status: request.status,
-            requestedEndDate: request.requestedEndDate.toISOString().slice(0, 10),
-        };
+        return result.body;
     }
 
     private async transitionAfterCustomerApproval(contractId: string) {

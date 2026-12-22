@@ -17,6 +17,7 @@ model Category {
   @@map("category")
 }
 
+/// This model contains an expression index which requires additional setup for migrations. Visit https://pris.ly/d/expression-indexes for more info.
 model Service {
   id                 String               @id @default(uuid()) @db.Uuid
   name               String

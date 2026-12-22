@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { randomInt } from 'crypto';
-import { BillingEventPatterns, EventEnvelope, InboxService, OutboxService, SecureRpcService } from '@app/common';
+import { BillingEventPatterns, EventEnvelope, InboxService, normalizeEventEnvelope, OutboxService, SecureRpcService } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -25,6 +25,7 @@ export class BillingDomainEventsConsumer {
 
   /** Create one idempotent final-settlement invoice from the contract-owned API snapshot. */
   async handleContractExpiredForSettlement(envelope: EventEnvelope<{ contractId: string }>): Promise<void> {
+    envelope = normalizeEventEnvelope(envelope);
     const consumerName = 'billing-contract-expired-settlement-consumer';
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
@@ -263,6 +264,7 @@ export class BillingDomainEventsConsumer {
       executionId?: string;
     }>,
   ): Promise<void> {
+    envelope = normalizeEventEnvelope(envelope);
     const consumerName = 'billing-penalty-imposed-consumer';
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
@@ -356,6 +358,7 @@ export class BillingDomainEventsConsumer {
    * Đ25 Luật BVQLNTD 2023: Không tự ý tạo khoản trừ/hóa đơn phạt với B2C; chỉ ghi nhận đề xuất chờ con người duyệt.
    */
   async handleB2cCompensationProposed(envelope: EventEnvelope<any>): Promise<void> {
+    envelope = normalizeEventEnvelope(envelope);
     const consumerName = 'billing-b2c-compensation-consumer';
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
@@ -385,6 +388,7 @@ export class BillingDomainEventsConsumer {
       executionId?: string;
     }>,
   ): Promise<void> {
+    envelope = normalizeEventEnvelope(envelope);
     const consumerName = 'billing-release-settlement-consumer';
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
@@ -439,6 +443,7 @@ export class BillingDomainEventsConsumer {
    * Ghi nhận các sự kiện đối soát dịch vụ / phát sinh không có giao dịch tiền tệ trực tiếp để không mất ACK.
    */
   async handleLifecycleAck(envelope: EventEnvelope<any>): Promise<void> {
+    envelope = normalizeEventEnvelope(envelope);
     const consumerName = 'billing-contract-settlement-ack-consumer';
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,

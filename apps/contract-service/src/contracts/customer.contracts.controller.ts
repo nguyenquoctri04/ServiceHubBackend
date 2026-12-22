@@ -169,11 +169,12 @@ export class CustomerContractsController {
 
     @MessagePattern({ cmd: CustomerPatterns.CANCEL_CUSTOMER_CONTRACT })
     async cancelCustomerContract(
-        @Payload() payload: { customerId: string; contractId: string },
+        @Payload() payload: { customerId: string; contractId: string; idempotencyKey: string },
     ) {
         return this.service.cancelService(
             payload.customerId,
             payload.contractId,
+            payload.idempotencyKey,
         );
     }
 
@@ -183,12 +184,14 @@ export class CustomerContractsController {
             customerId: string;
             contractId: string;
             requestedEndDate: string;
+            idempotencyKey: string;
         },
     ) {
         return this.service.requestContractRenewal(
             payload.customerId,
             payload.contractId,
             payload.requestedEndDate,
+            payload.idempotencyKey,
         );
     }
 

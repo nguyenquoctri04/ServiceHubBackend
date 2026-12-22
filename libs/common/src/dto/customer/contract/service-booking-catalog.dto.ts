@@ -7,6 +7,7 @@ export interface CreateServiceBookingCommand {
     startDate: string;
     endDate: string;
     fromEmail: string;
+    idempotencyKey: string;
 }
 
 export interface NotifyServiceRegistrationInput {

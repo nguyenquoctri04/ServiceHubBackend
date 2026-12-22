@@ -8,12 +8,14 @@ import {
   Post,
   Query,
   UseGuards,
-  Headers,
   ParseUUIDPipe,
   HttpStatus,
+  Req,
 } from '@nestjs/common';
+import type { Request } from 'express';
 import { ClientProxy } from '@nestjs/microservices';
-import { CurrentUser, JwtAuthGuard, Roles, RolesGuard } from '@app/common';
+import { CurrentUser, JwtAuthGuard, RequireFreshAuth, Roles, RolesGuard } from '@app/common';
+import { FreshAuthGuard } from '../../auth/fresh-auth.guard';
 import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
 import { IdempotencyGuard } from '@app/common/guards/idempotency.guard';
 import { InvoiceQueryDto } from '@app/common/dto/billing/invoice-query.dto';
@@ -34,7 +36,7 @@ import { RevenueLedgerQueryDto } from '../dto/revenue-ledger-query.dto';
 import { ProviderActiveGuard } from '../provider-active.guard';
 
 @Controller('api/provider/billing')
-@UseGuards(JwtAuthGuard, RolesGuard, ProviderActiveGuard)
+@UseGuards(JwtAuthGuard, RolesGuard, ProviderActiveGuard, FreshAuthGuard)
 @Roles('PROVIDER')
 export class ProviderBillingController {
   constructor(
@@ -71,13 +73,15 @@ export class ProviderBillingController {
   }
 
   @Post('invoices/:id/pay')
+  @RequireFreshAuth()
   @UseGuards(IdempotencyGuard)
   async payInvoice(
     @CurrentUser() user: CurrentUserPayload,
     @Param('id') invoiceId: string,
     @Body() dto: PayInvoiceDto,
-    @Headers('idempotency-key') idempotencyKey: string
+    @Req() request: Request & { idempotencyKey: string }
   ) {
+    const idempotencyKey = request.idempotencyKey;
     const providerId = await this.providerCache.resolveActiveProvider(user);
     const result = await this.proxy.send(
       this.billingClient,

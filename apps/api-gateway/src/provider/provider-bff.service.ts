@@ -19,11 +19,14 @@ export class ProviderBffService {
   async aggregateRoomData(providerId: string, rooms: any[]): Promise<AggregatedRoomResponseDto[]> {
     if (!rooms || rooms.length === 0) return [];
 
+    const degradedDependencies = new Set<string>();
+
     const contracts = await this.proxy.send<any[]>(
       this.contractClient,
       { cmd: ProviderContractPatterns.FIND_ACTIVE_BY_ROOM_IDS },
       { providerId, roomIds: rooms.map((room: any) => room.id), includePending: true },
     ).catch((err) => {
+      degradedDependencies.add('contract-service');
       this.logger.warn(`[aggregateRoomData] Contract Service offline: ${err?.message || err}`);
       return [];
     });
@@ -35,6 +38,7 @@ export class ProviderBffService {
         ? Promise.resolve({})
         : this.proxy.send(this.billingClient, { cmd: ProviderBillingPatterns.INVOICES_OUTSTANDING_TOTALS }, { providerId, contractIds: activeContractIds })
             .catch((err) => {
+              degradedDependencies.add('billing-service');
               this.logger.warn(`[aggregateRoomData] Billing Service offline: ${err?.message || err}`);
               return {};
             }),
@@ -42,13 +46,17 @@ export class ProviderBffService {
         ? Promise.resolve([])
         : this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.VIOLATIONS_FIND }, { providerId, contractIds: activeContractIds })
             .catch((err) => {
+              degradedDependencies.add('contract-service');
               this.logger.warn(`[aggregateRoomData] Violations offline: ${err?.message || err}`);
               return [];
             }),
       allCustomerIds.length === 0
         ? Promise.resolve([])
         : this.proxy.send<any[]>(this.identityClient, { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH }, { identityIds: allCustomerIds })
-            .catch(() => [])
+            .catch(() => {
+              degradedDependencies.add('identity-service');
+              return [];
+            })
     ]);
     const identitiesById = new Map((identities || []).map((id: any) => [id.id, id]));
     const pendingPriority: Record<string, number> = {
@@ -58,7 +66,7 @@ export class ProviderBffService {
       DRAFT: 1,
     };
 
-    return rooms.map((room: any) => {
+    const result = rooms.map((room: any) => {
       const activeContract = activeContracts.find((c: any) => c.roomId === room.id);
       const reservedContract = !activeContract
         ? (contracts || [])
@@ -71,20 +79,27 @@ export class ProviderBffService {
         (room.floor?.block?.status ?? 'ACTIVE') === 'ACTIVE' &&
         (room.floor?.block?.property?.status ?? 'ACTIVE') === 'ACTIVE';
 
-      let rentStatus = 'EMPTY';
-      let debtAmount = 0;
+      let rentStatus = degradedDependencies.has('contract-service') ? 'UNKNOWN' : 'EMPTY';
+      let debtAmount: number | null =
+        degradedDependencies.has('billing-service') || degradedDependencies.has('contract-service')
+          ? null
+          : 0;
       let issueCount = 0;
 
       if (activeContract) {
-        rentStatus = 'RENTED';
+        rentStatus = degradedDependencies.has('contract-service') ? 'UNKNOWN' : 'RENTED';
 
         const contractViolations = violations?.filter((v: any) => v.contractId === activeContract.id && v.status === 'REPORTED');
         issueCount = contractViolations?.length || 0;
 
-        debtAmount = Number(outstandingTotals?.[activeContract.id] || 0);
-        const hasDebt = debtAmount > 0;
+        debtAmount = degradedDependencies.has('billing-service')
+          ? null
+          : Number(outstandingTotals?.[activeContract.id] || 0);
+        const hasDebt = debtAmount !== null && debtAmount > 0;
 
-        if (issueCount > 0) {
+        if (degradedDependencies.has('contract-service')) {
+          rentStatus = 'UNKNOWN';
+        } else if (issueCount > 0) {
           rentStatus = 'ISSUE';
         } else if (hasDebt) {
           rentStatus = 'DEBT';
@@ -123,6 +138,15 @@ export class ProviderBffService {
       dto.hierarchyActive = hierarchyActive;
 
       return dto;
+    });
+
+    // Keep the existing array response shape while allowing the HTTP interceptor
+    // to add an explicit degraded-mode header. Callers can also inspect _meta.
+    return Object.assign(result, {
+      _meta: {
+        degraded: degradedDependencies.size > 0,
+        unavailableDependencies: [...degradedDependencies],
+      },
     });
   }
 }

@@ -452,6 +452,12 @@ export class ServicesService {
           },
         );
       }
+      const thumbnailUrl = dto.images?.[0] ?? null;
+      const categoryRecord = dto.categoryId && tx.category?.findUnique
+        ? await tx.category.findUnique({ where: { id: dto.categoryId }, select: { name: true } }).catch(() => null)
+        : null;
+      const categoryName = categoryRecord?.name ?? null;
+
       if (service) {
         await this.enqueueCatalogSyncEvent(
           tx,
@@ -470,6 +476,8 @@ export class ServicesService {
             contractTemplateId: service.contractTemplateId ?? null,
             requiresPrepayment: true,
             requiresContract: service.requiresContract ?? true,
+            categoryName,
+            thumbnailUrl,
             revision: (service as any).revision ?? 1,
           },
         );
@@ -517,6 +525,8 @@ export class ServicesService {
                 billingRuleJson: normalizedRule,
                 roomTypeId: service.roomTypeId ?? null,
                 contractTemplateId: service.contractTemplateId ?? null,
+                categoryName,
+                thumbnailUrl,
                 revision: (createdPrice as any).revision ?? 1,
               },
             );
@@ -793,6 +803,20 @@ export class ServicesService {
           updatedAt: new Date(),
         },
       });
+      const resolvedThumbnailUrl =
+        normalizedMedia !== undefined
+          ? (normalizedMedia[0] ?? null)
+          : tx.serviceImage?.findFirst
+            ? ((await tx.serviceImage.findFirst({
+                where: { serviceId },
+                orderBy: { displayOrder: 'asc' },
+                select: { imageUrl: true },
+              }).catch(() => null))?.imageUrl ?? undefined)
+            : undefined;
+      const updatedCategoryName = updatedService?.categoryId && tx.category?.findUnique
+        ? ((await tx.category.findUnique({ where: { id: updatedService.categoryId }, select: { name: true } }).catch(() => null))?.name ?? undefined)
+        : undefined;
+
       if (updatedService) {
         await this.enqueueCatalogSyncEvent(
           tx,
@@ -809,6 +833,8 @@ export class ServicesService {
             status: updatedService.status,
             roomTypeId: updatedService.roomTypeId ?? null,
             contractTemplateId: updatedService.contractTemplateId ?? null,
+            ...(updatedCategoryName !== undefined ? { categoryName: updatedCategoryName } : {}),
+            ...(resolvedThumbnailUrl !== undefined ? { thumbnailUrl: resolvedThumbnailUrl } : {}),
             revision: updatedService.revision ?? 1,
           },
         );
@@ -854,6 +880,8 @@ export class ServicesService {
                 unit: createdPrice.unit,
                 tiersJson: price.tiers ?? null,
                 billingRuleJson: normalizedRule ?? null,
+                ...(updatedCategoryName !== undefined ? { categoryName: updatedCategoryName } : {}),
+                ...(resolvedThumbnailUrl !== undefined ? { thumbnailUrl: resolvedThumbnailUrl } : {}),
                 revision: (createdPrice as any).revision ?? 1,
               },
             );

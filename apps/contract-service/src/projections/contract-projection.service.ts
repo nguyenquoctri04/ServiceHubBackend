@@ -499,6 +499,8 @@ export class ContractProjectionService {
               ...(meta.data.requiresContract !== undefined
                 ? { requiresContract: Boolean(meta.data.requiresContract) }
                 : {}),
+              ...(meta.data.categoryName !== undefined ? { categoryName: meta.data.categoryName } : {}),
+              ...(meta.data.thumbnailUrl !== undefined ? { thumbnailUrl: meta.data.thumbnailUrl } : {}),
               sourceRevision: meta.aggregateRevision,
               sourceUpdatedAt: meta.occurredAt,
               lastEventId: meta.messageId,
@@ -525,6 +527,8 @@ export class ContractProjectionService {
               ...(meta.data.contractTemplateId !== undefined
                 ? { contractTemplateId: meta.data.contractTemplateId }
                 : {}),
+              ...(meta.data.categoryName !== undefined ? { categoryName: meta.data.categoryName } : {}),
+              ...(meta.data.thumbnailUrl !== undefined ? { thumbnailUrl: meta.data.thumbnailUrl } : {}),
               ...(meta.data.isDeleted !== undefined ? { isDeleted: Boolean(meta.data.isDeleted) } : {}),
               sourceUpdatedAt: meta.occurredAt,
               lastEventId: meta.messageId,

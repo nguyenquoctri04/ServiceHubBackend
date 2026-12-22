@@ -137,13 +137,30 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
             }
         }
 
-        const missingIds = uniqueIds.filter((id) => !byId.has(id));
-        if (missingIds.length > 0) {
-            const rpcDetails = await this.secureRpc.send<any[]>(
-                this.catalogClient,
-                { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
-                { servicePriceIds: missingIds },
+        const hydrateIds = uniqueIds.filter((id) => {
+            const existing = byId.get(id);
+            return (
+                !existing ||
+                !Array.isArray(existing.service?.images) ||
+                existing.service.images.length === 0 ||
+                !existing.service?.category?.name ||
+                !existing.service?.address
             );
+        });
+        if (hydrateIds.length > 0) {
+            const missingIds = uniqueIds.filter((id) => !byId.has(id));
+            const rpcDetails = await this.secureRpc
+                .send<any[]>(
+                    this.catalogClient,
+                    { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
+                    { servicePriceIds: hydrateIds },
+                )
+                .catch((err) => {
+                    if (missingIds.length === hydrateIds.length && byId.size === 0) {
+                        throw err;
+                    }
+                    return [];
+                });
             for (const detail of rpcDetails || []) {
                 const key = detail?.servicePriceId || detail?.id;
                 if (key) byId.set(key, detail);

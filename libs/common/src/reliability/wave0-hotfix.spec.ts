@@ -13,11 +13,30 @@ describe('Wave 0 Hotfix Gate (W0-03 & W0-05)', () => {
     });
 
     it('rejects untrusted sources for registered event types and accepts canonical urn:servicehub:* + legacy allowlist', () => {
-      expect(isAllowedEventSource(BillingEventPatterns.INVOICE_PAID, 'evil-service')).toBe(false);
-      expect(isAllowedEventSource(BillingEventPatterns.INVOICE_PAID, undefined)).toBe(false);
-      expect(isAllowedEventSource(BillingEventPatterns.INVOICE_PAID, 'urn:servicehub:billing-service')).toBe(true);
-      expect(isAllowedEventSource(BillingEventPatterns.INVOICE_PAID, 'billing-service')).toBe(true);
-      expect(isAllowedEventSource(BillingEventPatterns.INVOICE_PAID, 'servicehub.internal')).toBe(true);
+      const previous = process.env.EVENT_AUDIT_LEGACY_COMPAT_REMOVED;
+      delete process.env.EVENT_AUDIT_LEGACY_COMPAT_REMOVED;
+      try {
+        expect(isAllowedEventSource(BillingEventPatterns.INVOICE_PAID, 'evil-service')).toBe(false);
+        expect(isAllowedEventSource(BillingEventPatterns.INVOICE_PAID, undefined)).toBe(false);
+        expect(isAllowedEventSource(BillingEventPatterns.INVOICE_PAID, 'urn:servicehub:billing-service')).toBe(true);
+        expect(isAllowedEventSource(BillingEventPatterns.INVOICE_PAID, 'billing-service')).toBe(true);
+        expect(isAllowedEventSource(BillingEventPatterns.INVOICE_PAID, 'servicehub.internal')).toBe(true);
+      } finally {
+        if (previous !== undefined) process.env.EVENT_AUDIT_LEGACY_COMPAT_REMOVED = previous;
+      }
+    });
+
+    it('rejects aliases and servicehub.internal after the legacy drain gate is enabled', () => {
+      const previous = process.env.EVENT_AUDIT_LEGACY_COMPAT_REMOVED;
+      process.env.EVENT_AUDIT_LEGACY_COMPAT_REMOVED = 'true';
+      try {
+        expect(isAllowedEventSource(BillingEventPatterns.INVOICE_PAID, 'urn:servicehub:billing-service')).toBe(true);
+        expect(isAllowedEventSource(BillingEventPatterns.INVOICE_PAID, 'billing-service')).toBe(false);
+        expect(isAllowedEventSource(BillingEventPatterns.INVOICE_PAID, 'servicehub.internal')).toBe(false);
+      } finally {
+        if (previous === undefined) delete process.env.EVENT_AUDIT_LEGACY_COMPAT_REMOVED;
+        else process.env.EVENT_AUDIT_LEGACY_COMPAT_REMOVED = previous;
+      }
     });
 
     it('never falls back to a hardcoded HMAC secret', () => {

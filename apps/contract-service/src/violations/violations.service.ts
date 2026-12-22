@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AppealStatus, ViolationActionType, ViolationCaseStatus, Prisma } from '@prisma/client-contract';
 import {
   BillingEventPatterns,
+  ComplianceEventPatterns,
   NotificationPatterns,
   ProviderIdentityPatterns,
   ProviderBillingPatterns,
@@ -381,7 +382,6 @@ export class ViolationsService {
           aggregateRevision: 1,
           subject: appeal.id,
           orderingKey: appeal.violationCase.contractId,
-          source: 'servicehub.contract',
           eventType: ViolationEventPatterns.APPEAL_RESOLVED,
           payload: {
             appealId: appeal.id,
@@ -524,7 +524,6 @@ export class ViolationsService {
           aggregateRevision: 1,
           subject: createdViolation.id,
           orderingKey: contract.id,
-          source: 'urn:servicehub:contract-service',
           eventType: ViolationEventPatterns.CASE_CREATED,
           payload: {
             violationCaseId: createdViolation.id,
@@ -775,7 +774,7 @@ export class ViolationsService {
             aggregateId: violation.id,
             aggregateRevision: 1,
             eventType: ViolationEventPatterns.CASE_RESOLVED,
-            payload: { violationCaseId: violation.id, status: 'RESOLVED' },
+            payload: { violationCaseId: violation.id, contractId: violation.contractId, status: 'RESOLVED' },
           });
         }
       }
@@ -1112,7 +1111,7 @@ export class ViolationsService {
         if (scope === 'SERVICE' && !(violation as any).serviceId) {
           throw new RpcException({ statusCode: 400, message: 'Báo cáo này không gắn với dịch vụ cụ thể.' });
         }
-        await tx.restriction.create({
+        const restriction = await tx.restriction.create({
           data: {
             violationActionId: action.id,
             providerId: liablePartyType === 'PROVIDER' ? violation.contract.providerId : (scope === 'PROVIDER' ? violation.contract.providerId : null),
@@ -1127,11 +1126,41 @@ export class ViolationsService {
             updatedAt: now,
           },
         });
+        if (liablePartyType === 'PROVIDER' && (scope === 'PLATFORM' || scope === 'PROVIDER')) {
+          await this.outboxService.publishLocal(tx, {
+            aggregateType: 'ViolationCase',
+            aggregateId: violation.id,
+            aggregateRevision: 1,
+            eventType: ComplianceEventPatterns.PROVIDER_LOCK_APPROVED,
+            payload: {
+              decisionId: action.id,
+              approvedBy: data.adminUserId,
+              approvedAt: now.toISOString(),
+              contractId: violation.contractId,
+              providerId: violation.contract.providerId,
+              violationCaseId: violation.id,
+              restrictionId: restriction.id,
+              reason,
+            },
+          });
+        }
       }
 
       await tx.violationCase.update({
         where: { id: violation.id },
         data: { status: data.action === 'DISMISS' ? 'REJECTED' : 'RESOLVED', updatedAt: now },
+      });
+      await this.outboxService.publishLocal(tx, {
+        aggregateType: 'ViolationCase',
+        aggregateId: violation.id,
+        aggregateRevision: 1,
+        eventType: ViolationEventPatterns.CASE_RESOLVED,
+        payload: {
+          violationCaseId: violation.id,
+          contractId: violation.contractId,
+          status: data.action === 'DISMISS' ? 'REJECTED' : 'RESOLVED',
+          resolvedBy: data.adminUserId,
+        },
       });
 
       return {

@@ -11,7 +11,7 @@ export interface OperationalEventContract {
 }
 
 /**
- * 2 Operational Events tách biệt khỏi 66 Domain Events (D-12).
+ * 2 Operational Events tách biệt khỏi 67 Domain Events (D-12).
  * Track B (Event Audit) quản lý sau C3.
  */
 export const OPERATIONAL_EVENT_REGISTRY: Record<string, OperationalEventContract> = {
@@ -28,6 +28,6 @@ export const OPERATIONAL_EVENT_REGISTRY: Record<string, OperationalEventContract
     targetQueue: 'notification_queue',
     deliveryMode: 'ONE_WAY_RPC',
     durableInbox: false,
-    legacyTopicBinding: true, // Gỡ Topic binding dư thừa ở Wave 3
+    legacyTopicBinding: false,
   },
 };

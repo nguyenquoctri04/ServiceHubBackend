@@ -10,10 +10,9 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     this.$use(async (params, next) => {
       if (params.model === 'Contract' && ['update', 'updateMany'].includes(params.action)) {
         const updateData = params.args?.data;
-        // Nếu thao tác là chấm dứt hoặc hủy hợp đồng (TERMINATED, CANCELLED), cho phép và tự động giải tỏa cờ tạm dừng
-        if (['TERMINATED', 'CANCELLED'].includes(updateData?.status)) {
-          updateData.isExecutionPaused = false;
-        } else if (updateData?.status && updateData?.isExecutionPaused !== false) {
+        // Kết thúc hợp đồng được phép khi đang đóng băng, nhưng không tự xóa cờ:
+        // freeze reason vẫn cần được admin/compliance giải phóng riêng.
+        if (!['TERMINATED', 'CANCELLED'].includes(updateData?.status) && updateData?.status && updateData?.isExecutionPaused !== false) {
           const contractId = params.args?.where?.id;
           if (typeof contractId === 'string') {
             const current = await this.contract.findUnique({

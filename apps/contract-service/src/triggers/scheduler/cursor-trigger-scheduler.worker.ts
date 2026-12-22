@@ -13,6 +13,7 @@ import {
   ViolationCaseStatus,
   ViolationTargetType,
   ContractStatus,
+  ContractFreezeReasonType,
 } from '@prisma/client-contract';
 
 export interface SchedulerBatchResult {
@@ -99,6 +100,7 @@ export class CursorTriggerSchedulerWorker implements OnModuleInit, OnModuleDestr
           item.contractId,
           `Tự động phong tỏa theo báo cáo vi phạm #${item.id}: ${item.description}`,
           item.id,
+          ContractFreezeReasonType.COMPLIANCE,
         );
       }
 
@@ -136,6 +138,7 @@ export class CursorTriggerSchedulerWorker implements OnModuleInit, OnModuleDestr
           contract.id,
           'AUTOMATED_OBSERVER',
           'Tự động giải tỏa phong tỏa khi tất cả báo cáo vi phạm đã được giải quyết hoặc bác bỏ.',
+          ContractFreezeReasonType.COMPLIANCE,
         );
       }
 

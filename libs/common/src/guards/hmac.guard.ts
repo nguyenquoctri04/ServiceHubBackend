@@ -6,6 +6,7 @@ import { HmacService } from '../security/hmac.service';
 import { ReplayProtectionService } from '../security/replay-protection.service';
 import { isAllowedEventSource } from '../constants/event.patterns';
 import { resolveEventHmacSecret, verifyCloudEventSignature } from '../reliability/outbox.service';
+import { isLegacyEventCompatibilityRemoved } from '../constants/event.patterns';
 import { ServiceHubErrorCode } from '../contracts/error-taxonomy.types';
 import { RpcReplayPolicyMode } from '../contracts/envelope.types';
 import { RPC_REPLAY_POLICY_KEY } from '../security/decorators/rpc-replay-policy.decorator';
@@ -74,12 +75,11 @@ export class HmacGuard implements CanActivate {
             typeof this.hmacService.verifyDurableEventSignature === 'function' &&
             this.hmacService.verifyDurableEventSignature(request);
           if (!validV2) {
-            // Fallback check using shared event secret if keyId is absent/legacy
-            const sharedSecret = resolveEventHmacSecret(this.config);
-            if (
-              typeof this.hmacService.verifyDurableEventSignature !== 'function' ||
-              !this.hmacService.verifyDurableEventSignature(request, sharedSecret)
-            ) {
+            // Shared-key verification exists only for legacy envelopes during the drain window.
+            const sharedSecret = isLegacyEventCompatibilityRemoved()
+              ? undefined
+              : resolveEventHmacSecret(this.config);
+            if (!sharedSecret || !this.hmacService.verifyDurableEventSignature(request, sharedSecret)) {
               throw new RpcException({
                 statusCode: 401,
                 errorCode: ServiceHubErrorCode.INVALID_SIGNATURE,
@@ -92,6 +92,14 @@ export class HmacGuard implements CanActivate {
         }
 
         // Legacy camelCase EventEnvelope fallback during rollout
+        if (isLegacyEventCompatibilityRemoved()) {
+          throw new RpcException({
+            statusCode: 401,
+            errorCode: ServiceHubErrorCode.INVALID_SIGNATURE,
+            message: 'Legacy event envelopes are disabled',
+            failureClass: 'SECURITY',
+          });
+        }
         const eventSecret = resolveEventHmacSecret(this.config);
         if (!verifyCloudEventSignature(request, eventSecret)) {
           this.logger.warn(
@@ -121,7 +129,8 @@ export class HmacGuard implements CanActivate {
         const validCmd =
           typeof this.hmacService.verifyDurableCommandSignature === 'function' &&
           (this.hmacService.verifyDurableCommandSignature(request) ||
-            this.hmacService.verifyDurableCommandSignature(request, resolveEventHmacSecret(this.config)));
+            (!isLegacyEventCompatibilityRemoved() &&
+              this.hmacService.verifyDurableCommandSignature(request, resolveEventHmacSecret(this.config))));
         if (!validCmd) {
           throw new RpcException({
             statusCode: 401,

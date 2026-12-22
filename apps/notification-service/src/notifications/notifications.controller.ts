@@ -1,4 +1,4 @@
-import { Controller, Logger, ValidationPipe } from '@nestjs/common';
+import { Controller, Logger } from '@nestjs/common';
 import { MessagePattern, EventPattern, Payload } from "@nestjs/microservices";
 import { NotificationPatterns } from "@app/common";
 import { NotificationsService } from './notifications.service';
@@ -68,27 +68,6 @@ export class NotificationsController {
   @MessagePattern({ cmd: NotificationPatterns.EVENT_CREATE })
   createEventNotification(@Payload() payload: CreateEventNotificationDto) {
     return this.service.createEventNotification(payload);
-  }
-
-  /**
-   * Táº¡o thÃ´ng bÃ¡o in-app trá»±c tiáº¿p cho 1 user (dÃ¹ng bá»Ÿi identity-service khi khÃ³a/má»Ÿ tÃ i khoáº£n).
-   * Payload: { userId, title, content, type }
-   */
-  @MessagePattern({ cmd: NotificationPatterns.CREATE_IN_APP })
-  createInAppNotification(@Payload(new ValidationPipe({ whitelist: false, transform: true })) payload: {
-    userId: string;
-    title: string;
-    content: string;
-    type?: string;
-  }) {
-    this.logger.log(`[RPC] createInAppNotification userId=${payload.userId} type=${payload.type}`);
-    return this.service.createEventNotification({
-      recipientIds: [payload.userId],
-      eventType: `SYSTEM_EVENT` as any,
-      title: payload.title,
-      content: payload.content,
-      payload: { type: payload.type },
-    });
   }
 
   @MessagePattern({ cmd: NotificationPatterns.USER_LIST })

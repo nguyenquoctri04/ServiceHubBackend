@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OutboxService } from '@app/common/reliability/outbox.service';
-import { TriggerExecutionStatus } from '@prisma/client-contract';
+import { ContractFreezeReasonStatus, ContractFreezeReasonType, TriggerExecutionStatus } from '@prisma/client-contract';
 
 export interface FreezeResult {
   contractId: string;
@@ -45,15 +45,24 @@ export class DisputeFreezeService {
     contractId: string,
     reason: string,
     disputeRefId?: string,
+    reasonType: ContractFreezeReasonType = ContractFreezeReasonType.DISPUTE,
   ): Promise<FreezeResult> {
     this.logger.warn(`Freezing contract triggers for contract ${contractId}. Reason: ${reason}`);
 
     return this.prisma.$transaction(async (tx) => {
-      // 1. Mark contract as execution paused
+      // Serialize freeze changes per contract so concurrent reasons cannot overwrite each other.
+      await tx.$queryRaw`SELECT "id" FROM "contract" WHERE "id" = ${contractId}::uuid FOR UPDATE`;
       const contract = await tx.contract.update({
         where: { id: contractId },
         data: { isExecutionPaused: true },
         select: { id: true, revision: true },
+      });
+
+      const stableReasonId = disputeRefId || `${reasonType.toLowerCase()}:${contractId}`;
+      await tx.contractFreezeReason.upsert({
+        where: { contractId_reasonType_reasonId: { contractId, reasonType, reasonId: stableReasonId } },
+        create: { contractId, reasonType, reasonId: stableReasonId },
+        update: { status: ContractFreezeReasonStatus.ACTIVE, releasedAt: null },
       });
 
       // 2. Pause all pending and in-flight trigger executions
@@ -70,6 +79,7 @@ export class DisputeFreezeService {
             disputeFreeze: {
               reason,
               disputeRefId: disputeRefId || null,
+              reasonType,
               frozenAt: new Date().toISOString(),
             },
           },
@@ -109,19 +119,38 @@ export class DisputeFreezeService {
     contractId: string,
     resumedBy: string,
     notes?: string,
+    reasonType: ContractFreezeReasonType = ContractFreezeReasonType.DISPUTE,
+    reasonId?: string,
   ): Promise<UnfreezeResult> {
     this.logger.log(`Unfreezing contract triggers for contract ${contractId} by ${resumedBy}`);
 
     return this.prisma.$transaction(async (tx) => {
-      // 1. Reset isExecutionPaused flag
+      await tx.$queryRaw`SELECT "id" FROM "contract" WHERE "id" = ${contractId}::uuid FOR UPDATE`;
+      const activeReasons = await tx.contractFreezeReason.findMany({
+        where: { contractId, reasonType, status: ContractFreezeReasonStatus.ACTIVE },
+        select: { id: true, reasonId: true },
+      });
+      const reasonsToRelease = reasonId
+        ? activeReasons.filter((item) => item.reasonId === reasonId)
+        : activeReasons;
+      if (reasonsToRelease.length) {
+        await tx.contractFreezeReason.updateMany({
+          where: { id: { in: reasonsToRelease.map((item) => item.id) } },
+          data: { status: ContractFreezeReasonStatus.RELEASED, releasedAt: new Date() },
+        });
+      }
+      const remainingFreezeCount = await tx.contractFreezeReason.count({
+        where: { contractId, status: ContractFreezeReasonStatus.ACTIVE },
+      });
+      const canResume = remainingFreezeCount === 0;
       const contract = await tx.contract.update({
         where: { id: contractId },
-        data: { isExecutionPaused: false },
+        data: { isExecutionPaused: !canResume },
         select: { id: true, revision: true },
       });
 
-      // 2. Resume executions that were paused due to dispute
-      const updateResult = await tx.triggerExecution.updateMany({
+      // Resume executions only when the final active freeze reason has been released.
+      const updateResult = canResume ? await tx.triggerExecution.updateMany({
         where: {
           contractId,
           status: TriggerExecutionStatus.PAUSED_DISPUTE,
@@ -137,10 +166,10 @@ export class DisputeFreezeService {
             },
           },
         },
-      });
+      }) : { count: 0 };
 
       // 3. Emit transactional outbox event
-      await this.outboxService.publishLocal(tx, {
+      if (canResume) await this.outboxService.publishLocal(tx, {
         aggregateType: 'Contract',
         aggregateId: contract.id,
         aggregateRevision: contract.revision,

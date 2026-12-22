@@ -253,10 +253,11 @@ describe('Subphase 4.2: Metering & Billing Triggers (6 Triggers)', () => {
           providerId: 'p-1',
           customerId: 'cust-1',
           roomId: 'r-101',
+          signedAt: new Date(now.getTime() - 60_000),
           revision: 1,
         } as any,
         triggerVersion: {} as any,
-        inputSnapshot: { invoiceId: 'inv-prepay', amount: 5000000 },
+        inputSnapshot: { invoiceId: 'inv-prepay', amount: 5000000, paidAt: now.toISOString() },
         tx: mockTx,
         now,
         outboxService: mockOutbox,
@@ -272,10 +273,6 @@ describe('Subphase 4.2: Metering & Billing Triggers (6 Triggers)', () => {
       expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
         mockTx,
         expect.objectContaining({ eventType: ContractEventPatterns.ACTIVATED }),
-      );
-      expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
-        mockTx,
-        expect.objectContaining({ eventType: 'billing.payment_reconciled.v1' }),
       );
     });
 
@@ -298,13 +295,7 @@ describe('Subphase 4.2: Metering & Billing Triggers (6 Triggers)', () => {
       expect(result.actionTaken).toBe('PAYMENT_SUCCESS_RECONCILED');
       expect(result.resultPayload?.contractActivated).toBe(false);
       expect(mockTx.contract.update).not.toHaveBeenCalled();
-      expect(mockOutbox.publishLocal).toHaveBeenCalledWith(
-        mockTx,
-        expect.objectContaining({
-          eventType: 'billing.payment_reconciled.v1',
-          payload: expect.objectContaining({ invoiceId: 'inv-recurring-1', amount: 1500000 }),
-        }),
-      );
+      expect(mockOutbox.publishLocal).not.toHaveBeenCalled();
     });
   });
 

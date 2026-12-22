@@ -13,6 +13,7 @@ import { resolveCommandContract } from '../contracts/registries/command.registry
 import { getActiveTraceContext } from '../observability/otel-context.util';
 import { ServiceIdentity } from '../security/hmac.type';
 import { SERVICE_IDENTITY } from '../security/secure-rpc.service';
+import { isLegacyEventCompatibilityRemoved } from '../constants/event.patterns';
 import { OutboxMessageRow, PublishOutboxOptions } from './reliability.types';
 
 export function canonicalizeJson(obj: any): string {
@@ -98,7 +99,10 @@ export class OutboxService implements IOutboxService {
     private readonly configService: ConfigService,
     @Optional() @Inject(SERVICE_IDENTITY) private readonly identity?: ServiceIdentity,
   ) {
-    this.hmacSecret = resolveEventHmacSecret(this.configService);
+    if (!this.identity?.name?.trim() || !this.identity.secret?.trim()) {
+      throw new Error('SERVICE_IDENTITY with a per-service signing secret is required for OutboxService.');
+    }
+    this.hmacSecret = this.identity.secret;
   }
 
   getHmacSecret(): string {
@@ -108,12 +112,6 @@ export class OutboxService implements IOutboxService {
   getServiceSource(): string {
     if (this.identity?.name) {
       return formatCanonicalServiceSource(this.identity.name);
-    }
-    const envSource =
-      this.configService?.get<string>('SERVICE_NAME') ||
-      process.env.SERVICE_NAME;
-    if (envSource) {
-      return formatCanonicalServiceSource(envSource);
     }
     throw new Error('SERVICE_IDENTITY must be injected into OutboxService.');
   }
@@ -128,12 +126,30 @@ export class OutboxService implements IOutboxService {
     payloadHash: string,
     occurredAt: Date | string,
   ): string {
+    return this.computeSignatureWithSecret(
+      messageType,
+      aggregateId,
+      aggregateRevision,
+      payloadHash,
+      occurredAt,
+      this.hmacSecret,
+    );
+  }
+
+  private computeSignatureWithSecret(
+    messageType: string,
+    aggregateId: string,
+    aggregateRevision: number | null | undefined,
+    payloadHash: string,
+    occurredAt: Date | string,
+    secret: string,
+  ): string {
     const occurredAtIso =
       typeof occurredAt === 'string'
         ? new Date(occurredAt).toISOString()
         : occurredAt.toISOString();
     const raw = `${messageType}:${aggregateId}:${aggregateRevision ?? 0}:${payloadHash}:${occurredAtIso}`;
-    return createHmac('sha256', this.hmacSecret).update(raw).digest('hex');
+    return createHmac('sha256', secret).update(raw).digest('hex');
   }
 
   verifySignature(row: OutboxMessageRow): boolean {
@@ -142,18 +158,44 @@ export class OutboxService implements IOutboxService {
     const payloadJson =
       typeof row.payload === 'string' ? row.payload : canonicalizeJson(row.payload);
     const payloadHash = createHash('sha256').update(payloadJson).digest('hex');
-    const expected = this.computeSignature(
-      messageType,
-      row.aggregateId,
-      row.aggregateRevision ?? 0,
-      payloadHash,
-      new Date(row.occurredAt),
-    );
-    try {
-      return timingSafeEqual(Buffer.from(row.rowSignature), Buffer.from(expected));
-    } catch {
-      return false;
-    }
+    const sourceToken = String(row.source || this.getServiceSource())
+      .replace(/^urn:servicehub:/i, '')
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .toUpperCase();
+    const keyId = this.configService.get<string>(`HMAC_SIGNING_KEY_ID_${sourceToken}`) || this.configService.get<string>('OUTBOX_HMAC_KEY_ID') || 'DEFAULT';
+    const sourceOwnedSecrets = [
+      this.identity.secret,
+      this.configService.get<string>(`HMAC_KEY_${sourceToken}_${keyId.replace(/[^a-zA-Z0-9]+/g, '_').toUpperCase()}`),
+      this.configService.get<string>(`HMAC_PREVIOUS_KEY_${sourceToken}`),
+      this.configService.get<string>(`HMAC_SECRET_${sourceToken}`),
+      this.configService.get<string>(`${sourceToken}_SECRET`),
+    ];
+    const legacySharedSecrets = isLegacyEventCompatibilityRemoved()
+      ? []
+      : [
+      this.configService.get<string>('OUTBOX_HMAC_SECRET'),
+      this.configService.get<string>('OUTBOX_HMAC_PREVIOUS_SECRET'),
+      this.configService.get<string>('HMAC_SECRET'),
+      this.configService.get<string>('API_GATEWAY_SECRET'),
+      ];
+    const candidateSecrets = [...sourceOwnedSecrets, ...legacySharedSecrets]
+      .filter((value): value is string => Boolean(value?.trim()));
+    const uniqueSecrets = [...new Set(candidateSecrets)];
+    return uniqueSecrets.some((secret) => {
+      const expected = this.computeSignatureWithSecret(
+        messageType,
+        row.aggregateId,
+        row.aggregateRevision ?? 0,
+        payloadHash,
+        new Date(row.occurredAt),
+        secret,
+      );
+      try {
+        return timingSafeEqual(Buffer.from(row.rowSignature!), Buffer.from(expected));
+      } catch {
+        return false;
+      }
+    });
   }
 
   private async allocateStreamSequence(
@@ -402,9 +444,10 @@ export class OutboxService implements IOutboxService {
       return existing;
     }
 
-    const resolvedSource = this.identity?.name
-      ? formatCanonicalServiceSource(this.identity.name)
-      : options.source || 'urn:servicehub:unknown-service';
+    const resolvedSource = this.getServiceSource();
+    if (options.source && options.source !== resolvedSource) {
+      throw new Error(`OUTBOX_SOURCE_OVERRIDE_REJECTED: producer source is owned by SERVICE_IDENTITY (${resolvedSource}).`);
+    }
 
     const streamName = options.streamName || null;
     const streamSequence = await this.allocateStreamSequence(

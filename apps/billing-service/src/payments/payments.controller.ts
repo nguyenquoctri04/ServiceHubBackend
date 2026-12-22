@@ -2,21 +2,27 @@ import { Controller } from '@nestjs/common';
 import { EventPattern, Payload } from '@nestjs/microservices';
 import { MessagePattern } from '@nestjs/microservices';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
-import { BillingEventPatterns, normalizeEventEnvelope } from '@app/common';
+import {
+  BillingEventPatterns,
+  EventEnvelope,
+  InboxService,
+  normalizeEventEnvelope,
+} from '@app/common';
 import { PaymentsService } from './payments.service';
 import { PayoutsService } from '../payouts/payouts.service';
+import { PrismaService } from '../prisma/prisma.service';
 
 @Controller()
 export class PaymentsController {
   constructor(
     private readonly service: PaymentsService,
     private readonly payoutsService: PayoutsService,
+    private readonly prisma: PrismaService,
+    private readonly inboxService: InboxService,
   ) {}
 
   @EventPattern(BillingEventPatterns.VIOLATION_REFUND_APPROVED)
-  handleViolationRefundApproved(@Payload() envelope: {
-    id: string;
-    payload: {
+  async handleViolationRefundApproved(@Payload() envelope: EventEnvelope<{
       violationCaseId: string;
       invoiceId: string;
       contractId: string;
@@ -27,15 +33,33 @@ export class PaymentsController {
       refundAmount: number;
       refundMode: "PERCENTAGE" | "AMOUNT";
       reason: string;
-    };
-  }) {
+    }>) {
     const normalizedEnvelope = normalizeEventEnvelope(envelope as any);
-    if (!normalizedEnvelope.payload) {
-      throw new Error('Invalid violation refund approved envelope: missing payload/data.');
+    if (!normalizedEnvelope.id) {
+      throw new Error('Invalid violation refund approved envelope: missing event id.');
     }
-    return this.payoutsService.handleViolationRefundApproved(
-      normalizedEnvelope.payload,
-    );
+    const consumerName = 'billing-violation-refund-approved-consumer';
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId: normalizedEnvelope.id,
+      eventType: normalizedEnvelope.eventType || BillingEventPatterns.VIOLATION_REFUND_APPROVED,
+      producer: normalizedEnvelope.source,
+      orderingKey: normalizedEnvelope.orderingKey,
+    });
+    if (!claimed) return { deduplicated: true };
+    try {
+      if (!normalizedEnvelope.payload) {
+        throw new Error('Invalid violation refund approved envelope: missing payload/data.');
+      }
+      const result = await this.payoutsService.handleViolationRefundApproved(
+        normalizedEnvelope.payload,
+        (tx) => this.inboxService.markProcessed(tx, consumerName, normalizedEnvelope.id),
+      );
+      return result;
+    } catch (error) {
+      await this.inboxService.markFailed(this.prisma, consumerName, normalizedEnvelope.id);
+      throw error;
+    }
   }
 
   @MessagePattern({ cmd: CustomerPatterns.FINALIZE_CONTRACT_RENEWAL })

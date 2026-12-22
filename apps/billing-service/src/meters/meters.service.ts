@@ -503,7 +503,6 @@ export class MetersService {
             aggregateRevision: 1,
             subject: created.id,
             orderingKey: data.contractId,
-            source: 'urn:servicehub:billing-service',
             eventType: MeteringEventPatterns.SPIKE_DETECTED,
             payload: {
               contractId: data.contractId,

@@ -9,6 +9,7 @@ describe('IdentityComplianceService (Human Gate & PII Purge Safety)', () => {
   let mockInbox: any;
   let mockContractClient: any;
   let mockSecureRpc: any;
+  let mockOutbox: any;
 
   const makeEnvelope = (id: string, eventType: string, payload: any) => ({
     id,
@@ -56,8 +57,29 @@ describe('IdentityComplianceService (Human Gate & PII Purge Safety)', () => {
         return require('rxjs').firstValueFrom(obs);
       }),
     };
+    mockOutbox = { publishLocal: jest.fn().mockResolvedValue({ id: 'outbox-1' }) };
 
-    service = new IdentityComplianceService(mockPrisma, mockInbox, mockContractClient, mockSecureRpc);
+    service = new IdentityComplianceService(mockPrisma, mockInbox, mockContractClient, mockSecureRpc, mockOutbox);
+  });
+
+  it('commits provider lock, outbox event, and inbox completion in one transaction', async () => {
+    const envelope = makeEnvelope('evt-lock-approved', ComplianceEventPatterns.PROVIDER_LOCK_APPROVED, {
+      providerId: 'prov-1', decisionId: 'decision-1', approvedBy: 'admin-1', contractId: 'contract-1',
+    });
+
+    const result = await service.handleProviderLockApproved(envelope as any);
+
+    expect(result).toEqual({ suspended: true, providerId: 'prov-1' });
+    expect(mockOutbox.publishLocal).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+      idempotencyKey: 'identity:provider-locked:decision-1',
+      eventType: ComplianceEventPatterns.PROVIDER_LOCKED,
+    }));
+    expect(mockInbox.markProcessed).toHaveBeenCalledWith(
+      mockPrisma, 'identity-provider-lock-approved-consumer', 'evt-lock-approved',
+    );
+    expect(mockInbox.markProcessed.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mockOutbox.publishLocal.mock.invocationCallOrder[0],
+    );
   });
 
   describe('Human Gate Invariant on PROVIDER_LOCKED', () => {

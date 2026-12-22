@@ -59,11 +59,20 @@ export class AuditEventsService {
     if (eventType === ContractEventPatterns.RESTRICTION_LIFTED) {
       return AuditAction.RESTRICT_CUSTOMER;
     }
-    if (eventType === ComplianceEventPatterns.PROVIDER_LOCKED) {
+    if (
+      eventType === ComplianceEventPatterns.PROVIDER_LOCK_APPROVED ||
+      eventType === ComplianceEventPatterns.PROVIDER_LOCKED
+    ) {
       return AuditAction.UPDATE_PROVIDER;
+    }
+    if (eventType === BillingEventPatterns.VIOLATION_REFUND_APPROVED) {
+      return AuditAction.OTHER;
     }
     if (
       eventType === ContractEventPatterns.EXPIRED ||
+      eventType === ContractEventPatterns.ACTIVATED ||
+      eventType === ContractEventPatterns.RENEWAL_APPROVED ||
+      eventType === ContractEventPatterns.RENEWAL_REJECTED ||
       eventType === ContractEventPatterns.TRIGGERS_FROZEN ||
       eventType === ContractEventPatterns.TRIGGERS_RESUMED ||
       eventType === ContractEventPatterns.PENALTY_ENFORCED
@@ -104,7 +113,7 @@ export class AuditEventsService {
 
       const sanitized = redactAuditPayload(payload) as Record<string, any>;
       const actorId =
-        payload.approvedBy || payload.terminatedBy || payload.resumedBy || payload.actorId || undefined;
+        payload.approvedBy || payload.adminId || payload.terminatedBy || payload.resumedBy || payload.actorId || undefined;
 
       await this.auditLogsService.createLog({
         userId: typeof actorId === 'string' && /^[0-9a-f-]{36}$/i.test(actorId) ? actorId : undefined,
@@ -168,6 +177,11 @@ export class AuditEventsController {
     return this.service.handleAuditEvent(envelope);
   }
 
+  @EventPattern(ComplianceEventPatterns.PROVIDER_LOCK_APPROVED)
+  onProviderLockApproved(@Payload() envelope: EventEnvelope<any>) {
+    return this.service.handleAuditEvent(envelope);
+  }
+
   @EventPattern(ComplianceEventPatterns.PII_PURGED)
   onPiiPurged(@Payload() envelope: EventEnvelope<any>) {
     return this.service.handleAuditEvent(envelope);
@@ -190,6 +204,26 @@ export class AuditEventsController {
 
   @EventPattern(ContractEventPatterns.EXPIRED)
   onContractExpired(@Payload() envelope: EventEnvelope<any>) {
+    return this.service.handleAuditEvent(envelope);
+  }
+
+  @EventPattern(ContractEventPatterns.ACTIVATED)
+  onContractActivated(@Payload() envelope: EventEnvelope<any>) {
+    return this.service.handleAuditEvent(envelope);
+  }
+
+  @EventPattern(ContractEventPatterns.RENEWAL_APPROVED)
+  onContractRenewalApproved(@Payload() envelope: EventEnvelope<any>) {
+    return this.service.handleAuditEvent(envelope);
+  }
+
+  @EventPattern(ContractEventPatterns.RENEWAL_REJECTED)
+  onContractRenewalRejected(@Payload() envelope: EventEnvelope<any>) {
+    return this.service.handleAuditEvent(envelope);
+  }
+
+  @EventPattern(BillingEventPatterns.VIOLATION_REFUND_APPROVED)
+  onViolationRefundApproved(@Payload() envelope: EventEnvelope<any>) {
     return this.service.handleAuditEvent(envelope);
   }
 

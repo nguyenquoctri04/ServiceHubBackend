@@ -18,26 +18,6 @@ export class ComplianceWarnHandler implements ITriggerHandler {
     const daysRemaining = Number(inputSnapshot?.daysRemaining || 30);
     const providerId = inputSnapshot?.providerId || contract.providerId;
 
-    await outboxService.publishLocal(tx, {
-      aggregateType: 'Contract',
-      aggregateId: contract.id,
-      aggregateRevision: contract.revision,
-      orderingKey: contract.id,
-      eventType: 'compliance.document_expiring.v1',
-      payload: {
-        contractId: contract.id,
-        contractNumber: contract.contractNumber,
-        providerId,
-        documentType,
-        documentNumber,
-        expiresAt,
-        daysRemaining,
-        warnedAt: now.toISOString(),
-        message: `Cảnh báo tuân thủ: Giấy tờ "${documentType}" (Số: ${documentNumber}) sẽ hết hạn sau ${daysRemaining} ngày (vào ngày ${expiresAt}). Vui lòng cập nhật gia hạn hồ sơ để tránh bị khóa quyền tạo hợp đồng mới.`,
-        executionId,
-      },
-    });
-
     return {
       success: true,
       actionTaken: 'COMPLIANCE_WARNING_ISSUED',

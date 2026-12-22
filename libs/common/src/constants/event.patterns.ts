@@ -14,7 +14,6 @@ export class ContractEventPatterns {
   public static readonly EXPIRED = 'contract.expired.v1';
   public static readonly POST_EXPIRY_GRACE_CLOSED = 'contract.post_expiry_grace_closed.v1';
   public static readonly DEPOSIT_REFUND_DUE = 'contract.deposit_refund_due.v1';
-  public static readonly SERVICE_COMPLETED = 'contract.service_completed.v1';
   public static readonly SERVICE_AUTO_ACCEPTED = 'contract.service_auto_accepted.v1';
   public static readonly WARRANTY_EXPIRED = 'contract.warranty_expired.v1';
   public static readonly CHANGE_ORDER_CANCELLED = 'contract.change_order_cancelled.v1';
@@ -38,13 +37,11 @@ export class BillingEventPatterns {
   public static readonly FINE_INVOICE_CREATED = 'billing.fine_invoice_created.v1';
   public static readonly INVOICE_MARKED_OVERDUE = 'billing.invoice_marked_overdue.v1';
   public static readonly PAYMENT_REMIND = 'billing.payment_remind.v1';
-  public static readonly PAYMENT_RECONCILED = 'billing.payment_reconciled.v1';
   public static readonly CURE_PERIOD_ACTIVATED = 'billing.cure_period_activated.v1';
   public static readonly PENALTY_IMPOSED = 'billing.penalty_imposed.v1';
   public static readonly B2C_COMPENSATION_PROPOSED = 'billing.b2c_cancellation_compensation_proposed.v1';
   public static readonly ESCROW_RELEASE_REQUESTED = 'billing.escrow_release_requested.v1';
   public static readonly WARRANTY_DEPOSIT_RELEASED = 'billing.warranty_deposit_released.v1';
-  public static readonly DEPOSIT_REFUND_REQUESTED = 'billing.deposit_refund_requested.v1';
 }
 
 export class MeteringEventPatterns {
@@ -56,27 +53,20 @@ export class MeteringEventPatterns {
 
 export class ServicesEventPatterns {
   public static readonly APPOINTMENT_REMIND = 'services.appointment_remind.v1';
-  public static readonly BOOKING_COMPLETED = 'catalog.booking.completed.v1';
-  public static readonly BOOKING_CANCELLED = 'catalog.booking.cancelled.v1';
 }
 
 export class ViolationEventPatterns {
   public static readonly FINE_IMPOSED = 'violation.fine_imposed.v1';
-  public static readonly REFUND_REQUESTED = 'violation.refund_requested.v1';
   public static readonly CASE_CREATED = 'violation.case_created.v1';
   public static readonly APPEAL_RESOLVED = 'violation.appeal_resolved.v1';
   public static readonly CASE_RESOLVED = 'violation.case_resolved.v1';
-}
-
-export class DisputeEventPatterns {
-  public static readonly OPENED = 'dispute.opened.v1';
-  public static readonly RESOLVED = 'dispute.resolved.v1';
 }
 
 export class ComplianceEventPatterns {
   public static readonly DOCUMENT_EXPIRING = 'compliance.document_expiring.v1';
   public static readonly DOCUMENT_EXPIRED = 'compliance.document_expired.v1';
   public static readonly PROVIDER_LOCKED = 'compliance.provider_locked.v1';
+  public static readonly PROVIDER_LOCK_APPROVED = 'compliance.provider_lock_approved.v1';
   public static readonly PII_PURGED = 'compliance.pii_purged.v1';
   public static readonly PII_PURGE_BLOCKED = 'compliance.pii_purge_blocked.v1';
 }
@@ -94,36 +84,27 @@ export class AiDisputeEventPatterns {
   public static readonly REQUESTED = 'ai.dispute.requested.v1';
 }
 
-export const CONTRACT_SOURCES = [
-  'urn:servicehub:contract-service',
-  'contract-service',
-  'servicehub.contract',
-  'servicehub.internal',
-];
-export const BILLING_SOURCES = [
-  'urn:servicehub:billing-service',
-  'billing-service',
-  'servicehub.billing',
-  'servicehub.internal',
-];
-export const CATALOG_SOURCES = [
-  'urn:servicehub:catalog-service',
-  'catalog-service',
-  'servicehub.catalog',
-  'servicehub.internal',
-];
-export const IDENTITY_SOURCES = [
-  'urn:servicehub:identity-service',
-  'identity-service',
-  'servicehub.identity',
-  'servicehub.internal',
-];
-export const SIGNATURE_SOURCES = [
-  'urn:servicehub:signature-service',
-  'signature-service',
-  'servicehub.signature',
-  'servicehub.internal',
-];
+/**
+ * Set true only after legacy Outbox rows and broker messages have been drained
+ * or quarantined. Kept as a compatibility alias for the former combined switch.
+ */
+export function isLegacyEventCompatibilityRemoved(): boolean {
+  return process.env.EVENT_AUDIT_SOURCE_COMPAT_REMOVED === 'true' ||
+    process.env.EVENT_AUDIT_LEGACY_COMPAT_REMOVED === 'true';
+}
+
+function sourcesFor(serviceName: string, legacyAlias: string): string[] {
+  const canonical = `urn:servicehub:${serviceName}`;
+  return isLegacyEventCompatibilityRemoved()
+    ? [canonical]
+    : [canonical, serviceName, legacyAlias, 'servicehub.internal'];
+}
+
+export const CONTRACT_SOURCES = sourcesFor('contract-service', 'servicehub.contract');
+export const BILLING_SOURCES = sourcesFor('billing-service', 'servicehub.billing');
+export const CATALOG_SOURCES = sourcesFor('catalog-service', 'servicehub.catalog');
+export const IDENTITY_SOURCES = sourcesFor('identity-service', 'servicehub.identity');
+export const SIGNATURE_SOURCES = sourcesFor('signature-service', 'servicehub.signature');
 
 /**
  * Allowlist nguồn phát đáng tin cậy cho từng Domain Event, chống giả mạo event (spoofing).
@@ -144,7 +125,6 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [ContractEventPatterns.EXPIRED]: CONTRACT_SOURCES,
   [ContractEventPatterns.POST_EXPIRY_GRACE_CLOSED]: CONTRACT_SOURCES,
   [ContractEventPatterns.DEPOSIT_REFUND_DUE]: CONTRACT_SOURCES,
-  [ContractEventPatterns.SERVICE_COMPLETED]: CONTRACT_SOURCES,
   [ContractEventPatterns.SERVICE_AUTO_ACCEPTED]: CONTRACT_SOURCES,
   [ContractEventPatterns.WARRANTY_EXPIRED]: CONTRACT_SOURCES,
   [ContractEventPatterns.CHANGE_ORDER_CANCELLED]: CONTRACT_SOURCES,
@@ -166,13 +146,11 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [BillingEventPatterns.FINE_INVOICE_CREATED]: BILLING_SOURCES,
   [BillingEventPatterns.INVOICE_MARKED_OVERDUE]: BILLING_SOURCES,
   [BillingEventPatterns.PAYMENT_REMIND]: [...CONTRACT_SOURCES, ...BILLING_SOURCES],
-  [BillingEventPatterns.PAYMENT_RECONCILED]: CONTRACT_SOURCES,
   [BillingEventPatterns.CURE_PERIOD_ACTIVATED]: CONTRACT_SOURCES,
   [BillingEventPatterns.PENALTY_IMPOSED]: CONTRACT_SOURCES,
   [BillingEventPatterns.B2C_COMPENSATION_PROPOSED]: CONTRACT_SOURCES,
   [BillingEventPatterns.ESCROW_RELEASE_REQUESTED]: CONTRACT_SOURCES,
   [BillingEventPatterns.WARRANTY_DEPOSIT_RELEASED]: CONTRACT_SOURCES,
-  [BillingEventPatterns.DEPOSIT_REFUND_REQUESTED]: CONTRACT_SOURCES,
 
   [MeteringEventPatterns.WINDOW_OPENED]: CONTRACT_SOURCES,
   [MeteringEventPatterns.SPIKE_DETECTED]: BILLING_SOURCES,
@@ -180,21 +158,17 @@ export const ALLOWED_EVENT_SOURCES: Record<string, string[]> = {
   [MeteringEventPatterns.OVERDUE_READING]: CONTRACT_SOURCES,
 
   [ServicesEventPatterns.APPOINTMENT_REMIND]: CONTRACT_SOURCES,
-  [ServicesEventPatterns.BOOKING_COMPLETED]: [...CATALOG_SOURCES, ...CONTRACT_SOURCES],
-  [ServicesEventPatterns.BOOKING_CANCELLED]: [...CATALOG_SOURCES, ...CONTRACT_SOURCES],
 
   [ViolationEventPatterns.FINE_IMPOSED]: CONTRACT_SOURCES,
-  [ViolationEventPatterns.REFUND_REQUESTED]: CONTRACT_SOURCES,
   [ViolationEventPatterns.CASE_CREATED]: CONTRACT_SOURCES,
   [ViolationEventPatterns.APPEAL_RESOLVED]: CONTRACT_SOURCES,
   [ViolationEventPatterns.CASE_RESOLVED]: CONTRACT_SOURCES,
 
-  [DisputeEventPatterns.OPENED]: CONTRACT_SOURCES,
-  [DisputeEventPatterns.RESOLVED]: CONTRACT_SOURCES,
 
-  [ComplianceEventPatterns.DOCUMENT_EXPIRING]: [...IDENTITY_SOURCES, ...CONTRACT_SOURCES],
+  [ComplianceEventPatterns.DOCUMENT_EXPIRING]: IDENTITY_SOURCES,
   [ComplianceEventPatterns.DOCUMENT_EXPIRED]: IDENTITY_SOURCES,
-  [ComplianceEventPatterns.PROVIDER_LOCKED]: CONTRACT_SOURCES,
+  [ComplianceEventPatterns.PROVIDER_LOCKED]: IDENTITY_SOURCES,
+  [ComplianceEventPatterns.PROVIDER_LOCK_APPROVED]: CONTRACT_SOURCES,
   [ComplianceEventPatterns.PII_PURGED]: CONTRACT_SOURCES,
   [ComplianceEventPatterns.PII_PURGE_BLOCKED]: CONTRACT_SOURCES,
 
@@ -208,6 +182,9 @@ export function isAllowedEventSource(eventType: string, source?: string): boolea
   const allowed = ALLOWED_EVENT_SOURCES[eventType];
   if (!allowed) {
     return false;
+  }
+  if (isLegacyEventCompatibilityRemoved()) {
+    return Boolean(source && source.startsWith('urn:servicehub:') && allowed.includes(source));
   }
   return Boolean(source && allowed.includes(source));
 }

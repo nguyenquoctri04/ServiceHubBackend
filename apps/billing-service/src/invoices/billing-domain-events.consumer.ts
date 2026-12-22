@@ -331,7 +331,6 @@ export class BillingDomainEventsConsumer {
           aggregateRevision: 1,
           subject: invoice.id,
           orderingKey: invoice.contractId || invoice.id,
-          source: 'servicehub.billing',
           eventType: BillingEventPatterns.FINE_INVOICE_CREATED,
           payload: {
             invoiceId: invoice.id,

@@ -62,7 +62,9 @@ describeIfLiveRmq('RabbitMQ 4.4.2 Live Broker Integration Tests (T07 / T21 / T27
     await adminCh.assertExchange(TOPIC_EXCHANGE, 'topic', { durable: true });
     await adminCh.assertExchange(COMMAND_EXCHANGE, 'direct', { durable: true });
     await adminCh.assertExchange(RETRY_EXCHANGE, 'direct', { durable: true });
-    await adminCh.checkExchange(DLX_EXCHANGE).catch(() => undefined);
+    // checkExchange on a missing exchange closes the AMQP channel with 404/NOT_FOUND.
+    // Create the shared DLX in this isolated test broker before declaring test queues.
+    await adminCh.assertExchange(DLX_EXCHANGE, 'direct', { durable: true });
 
     await adminCh.assertExchange(testDlx, 'fanout', { durable: true });
     await adminCh.assertQueue(testDlq, { durable: true, autoDelete: false });

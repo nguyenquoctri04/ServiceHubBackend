@@ -25,6 +25,7 @@ import { ExpiryNotice30DHandler } from './handlers/lifecycle/expiry-notice-30d.h
 import { ExpiryNotice7DHandler } from './handlers/lifecycle/expiry-notice-7d.handler';
 import { ContractExpireHandler } from './handlers/lifecycle/contract-expire.handler';
 import { PostExpiryGraceHandler } from './handlers/lifecycle/post-expiry-grace.handler';
+import { DepositRefundDueHandler } from './handlers/lifecycle/deposit-refund-due.handler';
 
 // Subphase 4.2: Metering & Billing Handlers
 import { MeterWindowOpenHandler } from './handlers/metering-billing/meter-window-open.handler';
@@ -86,6 +87,7 @@ import { IntegrityTamperHandler } from './handlers/compliance-security/integrity
     ExpiryNotice7DHandler,
     ContractExpireHandler,
     PostExpiryGraceHandler,
+    DepositRefundDueHandler,
     // Subphase 4.2 Handlers
     MeterWindowOpenHandler,
     MeterSpikeAlertHandler,
@@ -133,6 +135,7 @@ export class TriggersModule implements OnModuleInit {
     private readonly expiryNotice7d: ExpiryNotice7DHandler,
     private readonly contractExpire: ContractExpireHandler,
     private readonly postExpiryGrace: PostExpiryGraceHandler,
+    private readonly depositRefundDue: DepositRefundDueHandler,
     // Subphase 4.2 Handlers
     private readonly meterWindowOpen: MeterWindowOpenHandler,
     private readonly meterSpikeAlert: MeterSpikeAlertHandler,
@@ -168,6 +171,7 @@ export class TriggersModule implements OnModuleInit {
     this.registry.register(this.expiryNotice7d);
     this.registry.register(this.contractExpire);
     this.registry.register(this.postExpiryGrace);
+    this.registry.register(this.depositRefundDue);
 
     // Subphase 4.2
     this.registry.register(this.meterWindowOpen);

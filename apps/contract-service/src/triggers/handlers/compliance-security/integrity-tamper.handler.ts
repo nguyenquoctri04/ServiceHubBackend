@@ -56,12 +56,28 @@ export class IntegrityTamperHandler implements ITriggerHandler {
 
     // 2. Trường hợp Hash sai lệch: Phát hiện can thiệp sửa đổi trái phép (TAMPERING DETECTED)
     // Lập tức đóng băng hợp đồng khẩn cấp để ngăn chặn mọi giao dịch tiếp theo
+    await tx.$queryRaw`SELECT "id" FROM "contract" WHERE "id" = ${contract.id}::uuid FOR UPDATE`;
     await tx.contract.update({
       where: { id: contract.id },
       data: {
         isExecutionPaused: true,
         updatedAt: now,
       },
+    });
+    await tx.contractFreezeReason.upsert({
+      where: {
+        contractId_reasonType_reasonId: {
+          contractId: contract.id,
+          reasonType: 'ADMIN',
+          reasonId: executionId,
+        },
+      },
+      create: {
+        contractId: contract.id,
+        reasonType: 'ADMIN',
+        reasonId: executionId,
+      },
+      update: { status: 'ACTIVE', releasedAt: null },
     });
 
     // Phát sự kiện an ninh mức độ CRITICAL ra Outbox

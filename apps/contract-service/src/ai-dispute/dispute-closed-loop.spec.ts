@@ -28,6 +28,7 @@ describe('CustomerViolationsService Closed-Loop humanOverride', () => {
       {} as any,
       { send: jest.fn() } as any,
       { publishLocal: jest.fn() } as any,
+      {} as any,
     );
 
     await expect(service.resolveAdminDispute({
@@ -76,6 +77,7 @@ describe('CustomerViolationsService Closed-Loop humanOverride', () => {
       {} as any,
       mockSecureRpc,
       mockOutbox,
+      {} as any,
     );
 
     const makeCase = () => ({
@@ -193,6 +195,7 @@ describe('CustomerViolationsService Closed-Loop humanOverride', () => {
       {} as any,
       secureRpc,
       { publishLocal: jest.fn() } as any,
+      {} as any,
     );
 
     const result = await service.listAdminViolationAppeals();

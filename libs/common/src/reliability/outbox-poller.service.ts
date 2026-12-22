@@ -20,6 +20,7 @@ import { OutboxMessageRow } from './reliability.types';
 
 const PUBLISH_CONCURRENCY = 10;
 const CLAIM_LEASE_SECONDS = 30;
+const OUTBOX_TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 };
 const MAX_BACKOFF_MS = 300_000; // 5 minutes cap so transient RMQ outages stay RETRY_WAIT
 const DEFAULT_MAX_QUARANTINE_ATTEMPTS = 20;
 
@@ -47,6 +48,20 @@ export class OutboxPollerService {
   async expirePendingCommands(prisma: any): Promise<number> {
     if (typeof prisma.$transaction !== 'function' || typeof prisma.$executeRaw !== 'function') {
       return 0;
+    }
+
+    if (typeof prisma.outboxMessage?.findFirst === 'function') {
+      const hasExpiredCommand = await prisma.outboxMessage.findFirst({
+        where: {
+          messageKind: 'COMMAND',
+          status: { in: ['PENDING', 'RETRY_WAIT'] },
+          expiresAt: { not: null, lte: new Date() },
+        },
+        select: { id: true },
+      });
+      if (!hasExpiredCommand) {
+        return 0;
+      }
     }
 
     return prisma.$transaction(async (tx: any) => {
@@ -102,7 +117,7 @@ export class OutboxPollerService {
       }
 
       return expiredRows.length;
-    });
+    }, OUTBOX_TX_OPTIONS);
   }
 
   /**
@@ -254,9 +269,25 @@ export class OutboxPollerService {
       return validRows;
     };
 
+    if (typeof prisma.outboxMessage?.findFirst === 'function') {
+      const now = new Date();
+      const hasCandidate = await prisma.outboxMessage.findFirst({
+        where: {
+          OR: [
+            { status: { in: ['PENDING', 'RETRY_WAIT'] }, nextAttemptAt: { lte: now } },
+            { status: 'PUBLISHING', leaseUntil: { lt: now } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (!hasCandidate) {
+        return 0;
+      }
+    }
+
     const validRows =
       typeof prisma.$transaction === 'function'
-        ? await prisma.$transaction(claimPending, { timeout: 5000 })
+        ? await prisma.$transaction(claimPending, OUTBOX_TX_OPTIONS)
         : await claimPending(prisma);
 
     if (validRows.length === 0) {

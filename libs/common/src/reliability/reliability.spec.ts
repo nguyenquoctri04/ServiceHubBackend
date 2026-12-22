@@ -317,5 +317,37 @@ describe('Saga & Transactional Outbox Reliability Infrastructure', () => {
         }),
       );
     });
+
+    it('bỏ qua mở $transaction khi outbox rỗng (idle poll) và dùng timeout mở rộng khi có bản ghi', async () => {
+      const idlePrisma: any = {
+        $executeRaw: jest.fn(),
+        $transaction: jest.fn(),
+        outboxMessage: {
+          findFirst: jest.fn().mockResolvedValue(null),
+        },
+      };
+
+      const idleCount = await pollerService.processPendingMessages(idlePrisma, mockBrokerClient as ClientProxy);
+      expect(idleCount).toBe(0);
+      expect(idlePrisma.outboxMessage.findFirst).toHaveBeenCalledTimes(2);
+      expect(idlePrisma.$transaction).not.toHaveBeenCalled();
+
+      const activePrisma: any = {
+        $executeRaw: jest.fn(),
+        $transaction: jest.fn(async () => []),
+        outboxMessage: {
+          findFirst: jest
+            .fn()
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({ id: 'out-pending-1' }),
+        },
+      };
+
+      await pollerService.processPendingMessages(activePrisma, mockBrokerClient as ClientProxy);
+      expect(activePrisma.$transaction).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({ maxWait: 10_000, timeout: 15_000 }),
+      );
+    });
   });
 });

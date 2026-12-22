@@ -211,25 +211,56 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
         return uniqueIds.map((id) => byId.get(id)).filter(Boolean);
     }
 
+    private toSafeIsoString(value: unknown, fallback?: unknown): string {
+        for (const candidate of [value, fallback]) {
+            if (candidate === undefined || candidate === null || candidate === "") {
+                continue;
+            }
+            const parsed =
+                candidate instanceof Date
+                    ? candidate
+                    : new Date(candidate as string | number);
+            if (!Number.isNaN(parsed.getTime())) {
+                return parsed.toISOString();
+            }
+        }
+        return new Date(0).toISOString();
+    }
+
     private async resolveContractFileSignatures(contractFileIds: string[]): Promise<any[]> {
         const uniqueIds = [...new Set(contractFileIds.filter(Boolean))];
         if (uniqueIds.length === 0) return [];
 
+        const byId = new Map<string, any>();
         if (
             this.projectionService &&
             (await this.projectionService.isProjectionReady(CONTRACT_PROJECTION_NAMES.FILE_SIGNATURE))
         ) {
             const projRows = await this.projectionService.getSignaturesByContractFileIdsFromProjection(uniqueIds);
-            if (projRows.length > 0) {
-                return projRows;
+            for (const row of projRows) {
+                if (row?.id) byId.set(row.id, row);
             }
         }
 
-        return this.secureRpc.send<any[]>(
-            this.signatureClient,
-            { cmd: CustomerPatterns.GET_SIGNATURES_BY_CONTRACT_FILE_IDS },
-            { contractFileIds: uniqueIds },
-        );
+        const coveredFileIds = new Set([...byId.values()].map((row) => row.contractFileId));
+        const missingFileIds = uniqueIds.filter((id) => !coveredFileIds.has(id));
+        if (missingFileIds.length > 0) {
+            const rpcRows = await this.secureRpc
+                .send<any[]>(
+                    this.signatureClient,
+                    { cmd: CustomerPatterns.GET_SIGNATURES_BY_CONTRACT_FILE_IDS },
+                    { contractFileIds: missingFileIds },
+                )
+                .catch((err) => {
+                    if (byId.size > 0) return [];
+                    throw err;
+                });
+            for (const row of rpcRows || []) {
+                if (row?.id) byId.set(row.id, row);
+            }
+        }
+
+        return [...byId.values()];
     }
 
     onModuleInit() {
@@ -1595,11 +1626,20 @@ export class CustomerContractsService implements OnModuleInit, OnModuleDestroy {
                     ? (signaturesByFile.get(file.id) ?? []).map((s) => ({
                         id: s.id,
                         contractFileId: s.contractFileId,
-                        gnupgKeyId: s.gnupgKeyId,
-                        signatureFile: s.signatureFile,
-                        signatureHash: s.signatureHash,
-                        signedAt: new Date(s.signedAt).toISOString(),
-                        createdAt: new Date(s.createdAt).toISOString(),
+                        gnupgKeyId: s.gnupgKeyId ?? s.keyFingerprint ?? "",
+                        signatureFile: s.signatureFile ?? "",
+                        signatureHash: s.signatureHash ?? s.hashContract ?? "",
+                        ...(s.signerIdentityId ? { signerIdentityId: s.signerIdentityId } : {}),
+                        ...(s.signerRole ? { signerRole: s.signerRole } : {}),
+                        ...(s.verificationStatus ? { verificationStatus: s.verificationStatus } : {}),
+                        signedAt: this.toSafeIsoString(
+                            s.signedAt,
+                            s.verifiedAt ?? s.syncedAt ?? s.sourceUpdatedAt,
+                        ),
+                        createdAt: this.toSafeIsoString(
+                            s.createdAt,
+                            s.signedAt ?? s.syncedAt ?? s.sourceUpdatedAt,
+                        ),
                     }))
                     : [],
                 terms: contract.terms.map((ct: any) => ({

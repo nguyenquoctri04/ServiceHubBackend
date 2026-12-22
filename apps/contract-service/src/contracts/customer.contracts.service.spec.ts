@@ -196,4 +196,131 @@ describe('CustomerContractsService', () => {
     expect(res.hashContract).toBe(expectedHash);
     expect(res.providerIdentityId).toBe('ident-prov-1');
   });
+
+  it('enrichContracts handles ContractFileSignatureProjection rows without createdAt without throwing RangeError', async () => {
+    const now = new Date('2026-12-23T05:00:00.000Z');
+    (service as any).projectionService = {
+      isProjectionReady: jest.fn().mockResolvedValue(true),
+      getCatalogPricesFromProjection: jest.fn().mockResolvedValue({
+        data: [
+          {
+            id: 'sp-1',
+            serviceId: 'svc-1',
+            providerId: 'prov-1',
+            serviceName: 'Dọn phòng',
+            serviceType: 'NORMAL',
+            serviceStatus: 'ACTIVE',
+            price: 150000,
+            unit: 'Lần',
+            effectiveFrom: now,
+            effectiveTo: null,
+            tiersJson: [],
+            billingRuleJson: { billingFrequency: 'ONE_TIME' },
+            requirementsJson: [],
+            roomTypeId: null,
+            contractTemplateId: null,
+            requiresPrepayment: true,
+            requiresContract: true,
+            categoryName: 'Vệ sinh',
+            thumbnailUrl: 'https://cdn.example.com/svc.jpg',
+          },
+        ],
+      }),
+      getProvidersByIdsFromProjection: jest.fn().mockResolvedValue([
+        {
+          id: 'prov-1',
+          identityId: 'ident-prov-1',
+          providerName: 'Provider A',
+          status: 'ACTIVE',
+          businessType: 'COMPANY',
+          providerType: 'SERVICE',
+          companyName: 'Provider Co',
+          taxCode: '0123456789',
+          address: '123 Street',
+          phone: '0900000000',
+          representativeName: 'Rep A',
+          logoUrl: null,
+        },
+      ]),
+      getSignaturesByContractFileIdsFromProjection: jest.fn().mockResolvedValue([
+        {
+          id: 'sig-proj-1',
+          contractFileId: 'file-1',
+          contractId: 'contract-1',
+          documentRevision: 1,
+          hashContract: 'hash-abc',
+          signerIdentityId: 'ident-prov-1',
+          signerRole: 'PROVIDER',
+          keyFingerprint: 'fp-123',
+          verificationStatus: 'VERIFIED',
+          signedAt: now,
+          verifiedAt: now,
+          sourceRevision: BigInt(1),
+          sourceUpdatedAt: now,
+          lastEventId: 'evt-1',
+          syncedAt: now,
+          isDeleted: false,
+        },
+      ]),
+    };
+
+    secureRpc.send.mockResolvedValueOnce([]);
+    prisma.$transaction = jest.fn((arg) =>
+      Array.isArray(arg) ? Promise.all(arg) : arg(prisma),
+    );
+    prisma.contract.count = jest.fn().mockResolvedValue(1);
+    prisma.contract.findMany = jest.fn().mockResolvedValue([
+      {
+        id: 'contract-1',
+        contractNumber: 'HD-SIG-001',
+        providerId: 'prov-1',
+        roomId: null,
+        customerId: 'customer-1',
+        startDate: now,
+        endDate: null,
+        status: 'PENDING_SIGNATURE',
+        requireSignature: true,
+        signedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        services: [
+          {
+            id: 'cs-1',
+            contractId: 'contract-1',
+            servicePriceId: 'sp-1',
+            quantity: 1,
+            createdAt: now,
+          },
+        ],
+        billingPeriods: [],
+        files: [
+          {
+            id: 'file-1',
+            contractId: 'contract-1',
+            pdfUrl: 'https://cdn.example.com/contract.pdf',
+            hashContract: 'hash-abc',
+          },
+        ],
+        terms: [],
+        violationCases: [],
+        renewalRequests: [],
+      },
+    ]);
+
+    const result = await service.getUsedServices('customer-1', { page: 1, pageSize: 10 });
+
+    expect(result.data).toHaveLength(1);
+    expect(result.data[0].signatures).toEqual([
+      expect.objectContaining({
+        id: 'sig-proj-1',
+        contractFileId: 'file-1',
+        gnupgKeyId: 'fp-123',
+        signatureHash: 'hash-abc',
+        signerRole: 'PROVIDER',
+        signedAt: now.toISOString(),
+        createdAt: now.toISOString(),
+      }),
+    ]);
+    expect(result.data[0].service?.images?.[0]?.imageUrl).toBe('https://cdn.example.com/svc.jpg');
+  });
 });

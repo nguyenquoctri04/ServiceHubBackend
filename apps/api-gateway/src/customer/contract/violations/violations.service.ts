@@ -1,5 +1,5 @@
-import { SecureRpcService } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
+import { GatewayProxyService } from '../../../proxy/gateway-proxy.service';
 import { Inject, Injectable } from "@nestjs/common";
 import { ClientProxy } from "@nestjs/microservices";
 import { CreateCustomerViolationDto } from "./dto/create-customer-violation.dto";
@@ -11,13 +11,13 @@ export class CustomerViolationsService {
         @Inject("CONTRACT_SERVICE")
         private readonly contractClient: ClientProxy,
 
-        private readonly secureRpc: SecureRpcService,
+        private readonly proxy: GatewayProxyService,
 
         private readonly auditEmitter: AuditEmitterService,
     ) {}
 
     async getViolationRules() {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.contractClient,
             { cmd: CustomerPatterns.GET_VIOLATION_RULES },
             {},
@@ -27,11 +27,12 @@ export class CustomerViolationsService {
     async createViolationReport(
         customerId: string,
         dto: CreateCustomerViolationDto,
+        idempotencyKey: string,
     ) {
-        const result = await this.secureRpc.send(
+        const result = await this.proxy.send(
             this.contractClient,
             { cmd: CustomerPatterns.CREATE_VIOLATION_REPORT },
-            { ...dto, customerId },
+            { ...dto, customerId, idempotencyKey },
         );
 
         // Fire-and-forget audit emit sau khi tạo báo cáo vi phạm thành công
@@ -54,7 +55,7 @@ export class CustomerViolationsService {
         customerId: string,
         query: { view?: string; status?: string },
     ) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.contractClient,
             { cmd: CustomerPatterns.GET_VIOLATION_REPORTS },
             { ...query, customerId },
@@ -62,18 +63,18 @@ export class CustomerViolationsService {
     }
 
     async getViolationReport(customerId: string, violationCaseId: string) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.contractClient,
             { cmd: CustomerPatterns.GET_VIOLATION_REPORT },
             { customerId, violationCaseId },
         );
     }
 
-    async cancelViolationReport(customerId: string, violationCaseId: string) {
-        return this.secureRpc.send(
+    async cancelViolationReport(customerId: string, violationCaseId: string, idempotencyKey: string) {
+        return this.proxy.send(
             this.contractClient,
             { cmd: CustomerPatterns.CANCEL_VIOLATION_REPORT },
-            { customerId, violationCaseId },
+            { customerId, violationCaseId, idempotencyKey },
         );
     }
 
@@ -81,11 +82,12 @@ export class CustomerViolationsService {
         customerId: string,
         violationCaseId: string,
         dto: { reason: string },
+        idempotencyKey: string,
     ) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.contractClient,
             { cmd: CustomerPatterns.CREATE_VIOLATION_APPEAL },
-            { customerId, violationCaseId, reason: dto.reason },
+            { customerId, violationCaseId, reason: dto.reason, idempotencyKey },
         );
     }
 }

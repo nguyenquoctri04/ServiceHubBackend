@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { GatewayProxyService } from '../../../proxy/gateway-proxy.service';
 import { ClientProxy } from '@nestjs/microservices';
-import { SecureRpcService } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { AuditEmitterService } from '../../../shared/audit-emitter.service';
 
@@ -10,7 +10,7 @@ export class CustomerEkycService {
         @Inject('IDENTITY_SERVICE')
         private readonly identityClient: ClientProxy,
 
-        private readonly secureRpc: SecureRpcService,
+        private readonly proxy: GatewayProxyService,
 
         private readonly auditEmitter: AuditEmitterService,
     ) {}
@@ -22,7 +22,7 @@ export class CustomerEkycService {
         frontImageUrl?:   string,
         selfieImageUrl?:  string,
     ) {
-        const result = await this.secureRpc.send(
+        const result = await this.proxy.send(
             this.identityClient,
             { cmd: CustomerPatterns.SUBMIT_EKYC },
             {
@@ -50,7 +50,7 @@ export class CustomerEkycService {
     }
 
     async ocrCccd(identityId: string, frontImageBuffer: Buffer) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.identityClient,
             { cmd: CustomerPatterns.OCR },
             { identityId, frontImageBuffer },
@@ -63,7 +63,7 @@ export class CustomerEkycService {
         frontImageBuffer:  Buffer,
         selfieImageBuffer: Buffer,
     ) {
-        const result = await this.secureRpc.send(
+        const result = await this.proxy.send(
             this.identityClient,
             { cmd: CustomerPatterns.VERIFY_FACE },
             { identityId, frontImageBuffer, selfieImageBuffer },
@@ -86,7 +86,7 @@ export class CustomerEkycService {
     }
 
     async resetEkyc(identityId: string) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.identityClient,
             { cmd: CustomerPatterns.EKYC_RESET },
             { identityId },

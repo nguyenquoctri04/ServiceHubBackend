@@ -35,6 +35,7 @@ async function bootstrap() {
       HTTP_HEADERS.DEGRADED_RESPONSE,
       HTTP_HEADERS.RETRY_AFTER,
       HTTP_HEADERS.LOCATION,
+      'X-ServiceHub-Degraded-Dependencies',
     ],
   });
 

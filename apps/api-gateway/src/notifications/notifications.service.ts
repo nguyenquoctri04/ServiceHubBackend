@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger, HttpException, HttpStatus } from "@nestjs/common";
+import { GatewayProxyService } from '../proxy/gateway-proxy.service';
 import { ClientProxy } from "@nestjs/microservices";
-import { NotificationPatterns, SecureRpcService } from "@app/common";
+import { NotificationPatterns } from "@app/common";
 import { CreateAdminNotificationDto } from "./dto/create-admin-notification.dto";
 import { ListMyNotificationsDto } from "./dto/list-my-notifications.dto";
 import { AuditEmitterService } from "../shared/audit-emitter.service";
@@ -18,7 +19,7 @@ export class GatewayNotificationsService {
   constructor(
     @Inject("NOTIFICATION_SERVICE")
     private readonly notificationClient: ClientProxy,
-    private readonly secureRpc: SecureRpcService,
+    private readonly proxy: GatewayProxyService,
     private readonly auditEmitter: AuditEmitterService,
   ) {}
 
@@ -31,8 +32,7 @@ export class GatewayNotificationsService {
       targetRole: dto.targetRole,
       recipientIds: dto.recipientIds,
       payload: dto.payload,
-      currentUser: user,
-    });
+      currentUser: user });
 
     // Fire-and-forget audit emit sau khi tạo thông báo thành công
     this.auditEmitter.emit({
@@ -44,8 +44,7 @@ export class GatewayNotificationsService {
         (result as any)?.id ??
         (result as any)?.data?.id ??
         (result as any)?.notification?.id,
-      description: `Admin gửi thông báo: ${dto.title}`,
-    });
+      description: `Admin gửi thông báo: ${dto.title}` });
 
     return result;
   }
@@ -53,47 +52,41 @@ export class GatewayNotificationsService {
   listAdmin(query: ListMyNotificationsDto, user: CurrentUser) {
     return this.send(NotificationPatterns.ADMIN_LIST_BROADCASTS, {
       ...query,
-      userId: user.id,
-    });
+      userId: user.id });
   }
 
   listMine(query: ListMyNotificationsDto, user: CurrentUser) {
     return this.send(NotificationPatterns.USER_LIST, {
       ...query,
-      userId: user.id,
-    });
+      userId: user.id });
   }
 
   markRead(notificationId: string, user: CurrentUser, source?: string) {
     return this.send(NotificationPatterns.USER_MARK_READ, {
       notificationId,
       userId: user.id,
-      source,
-    });
+      source });
   }
 
   detailMine(notificationId: string, user: CurrentUser) {
     return this.send(NotificationPatterns.USER_DETAIL, {
       notificationId,
-      userId: user.id,
-    });
+      userId: user.id });
   }
 
   markAllRead(user: CurrentUser) {
     return this.send(NotificationPatterns.USER_MARK_ALL_READ, {
-      userId: user.id,
-    });
+      userId: user.id });
   }
 
   unreadCount(user: CurrentUser) {
     return this.send(NotificationPatterns.USER_UNREAD_COUNT, {
-      userId: user.id,
-    });
+      userId: user.id });
   }
 
   private async send(pattern: string, payload: unknown) {
     try {
-      return await this.secureRpc.send(
+      return await this.proxy.send(
         this.notificationClient,
         { cmd: pattern },
         payload,

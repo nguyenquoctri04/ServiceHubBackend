@@ -2,19 +2,17 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { InboxService } from '@app/common/reliability/inbox.service';
 import { OutboxService } from '@app/common/reliability/outbox.service';
+import { EventEnvelope } from '@app/common';
 import { DisputeFreezeService } from '../dispute/dispute-freeze.service';
 import { TriggerExecutionLedgerService } from '../ledger/trigger-execution-ledger.service';
 import { BusinessHoursFilter } from '../scheduler/business-hours.filter';
-import { TriggerExecutionStatus, ContractStatus, ViolationCaseStatus, ViolationTargetType, ContractFreezeReasonType } from '@prisma/client-contract';
-
-export interface EventEnvelope<T = any> {
-  id: string;
-  eventType: string;
-  source: string;
-  orderingKey?: string;
-  payload: T;
-  timestamp: string;
-}
+import {
+  ContractFreezeReasonType,
+  ContractStatus,
+  TriggerExecutionStatus,
+  ViolationCaseStatus,
+  ViolationTargetType,
+} from '@prisma/client-contract';
 
 @Injectable()
 export class TriggerEventsService {
@@ -61,7 +59,7 @@ export class TriggerEventsService {
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
+      eventType: envelope.eventType ?? envelope.type ?? '',
       producer: envelope.source,
       orderingKey: envelope.orderingKey,
     });
@@ -149,7 +147,7 @@ export class TriggerEventsService {
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
+      eventType: envelope.eventType ?? envelope.type ?? '',
       producer: envelope.source,
       orderingKey: envelope.orderingKey,
     });
@@ -232,7 +230,7 @@ export class TriggerEventsService {
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
+      eventType: envelope.eventType ?? envelope.type ?? '',
       producer: envelope.source,
       orderingKey: envelope.orderingKey,
     });
@@ -323,7 +321,7 @@ export class TriggerEventsService {
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
+      eventType: envelope.eventType ?? envelope.type ?? '',
       producer: envelope.source,
       orderingKey: envelope.orderingKey,
     });
@@ -357,25 +355,47 @@ export class TriggerEventsService {
    * Kích hoạt giải tỏa đóng băng và lập lịch TRIG_APPEAL_RESOLVED nếu khiếu nại được chấp thuận.
    */
   async handleViolationCaseResolved(envelope: EventEnvelope<{ contractId?: string; violationCaseId?: string; resolvedBy?: string; status?: string }>) {
-    const { contractId, resolvedBy, status, violationCaseId } = envelope.payload || {};
-    if (!contractId || !['RESOLVED', 'REJECTED', 'CANCELLED'].includes(status || '')) return;
-
-    const remaining = await this.prisma.violationCase.count({
-      where: { contractId, status: 'REPORTED' },
+    const consumerName = 'trigger-violation-case-resolved-consumer';
+    const claimed = await this.inboxService.claim(this.prisma, {
+      consumerName,
+      eventId: envelope.id,
+      eventType: envelope.eventType ?? envelope.type ?? '',
+      producer: envelope.source,
+      orderingKey: envelope.orderingKey,
     });
-    if (remaining > 0) return;
 
-    const contract = await this.prisma.contract.findUnique({
-      where: { id: contractId },
-      select: { isExecutionPaused: true },
-    });
-    if (contract?.isExecutionPaused) {
-      await this.disputeFreezeService.unfreezeContractTriggers(
-        contractId,
-        resolvedBy || 'system',
-        undefined,
-        ContractFreezeReasonType.COMPLIANCE,
-      );
+    if (!claimed) return;
+
+    const { contractId, resolvedBy, status } = envelope.payload || {};
+    try {
+      if (!contractId || !['RESOLVED', 'REJECTED', 'CANCELLED'].includes(status || '')) {
+        await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+        return;
+      }
+
+      const remaining = await this.prisma.violationCase.count({
+        where: { contractId, status: ViolationCaseStatus.REPORTED },
+      });
+      if (remaining === 0) {
+        const contract = await this.prisma.contract.findUnique({
+          where: { id: contractId },
+          select: { isExecutionPaused: true },
+        });
+        if (contract?.isExecutionPaused) {
+          await this.disputeFreezeService.unfreezeContractTriggers(
+            contractId,
+            resolvedBy || 'system',
+            undefined,
+            ContractFreezeReasonType.COMPLIANCE,
+          );
+        }
+      }
+
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+    } catch (err: any) {
+      this.logger.error(`[handleViolationCaseResolved] Failed for contract ${contractId || 'unknown'}: ${err?.message || err}`);
+      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
+      throw err;
     }
   }
 
@@ -384,7 +404,7 @@ export class TriggerEventsService {
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
+      eventType: envelope.eventType ?? envelope.type ?? '',
       producer: envelope.source,
       orderingKey: envelope.orderingKey,
     });
@@ -398,15 +418,18 @@ export class TriggerEventsService {
     }
 
     try {
-      await this.disputeFreezeService.unfreezeContractTriggers(
-        contractId,
-        resolvedBy || 'system',
-        notes,
-        disputeId ? ContractFreezeReasonType.DISPUTE : ContractFreezeReasonType.COMPLIANCE,
-        disputeId || violationCaseId,
-      );
+      const appealApproved = outcome === 'APPROVED' || decision === 'APPROVED';
+      if (disputeId || (appealApproved && violationCaseId)) {
+        await this.disputeFreezeService.unfreezeContractTriggers(
+          contractId,
+          resolvedBy || 'system',
+          notes,
+          disputeId ? ContractFreezeReasonType.DISPUTE : ContractFreezeReasonType.COMPLIANCE,
+          disputeId || violationCaseId,
+        );
+      }
 
-      if ((outcome === 'APPROVED' || decision === 'APPROVED') && appealId) {
+      if (appealApproved && appealId) {
         const appealTrigger = await this.prisma.triggerDefinition.findUnique({
           where: { code: 'TRIG_APPEAL_RESOLVED' },
           include: {
@@ -452,7 +475,7 @@ export class TriggerEventsService {
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
+      eventType: envelope.eventType ?? envelope.type ?? '',
       producer: envelope.source,
       orderingKey: envelope.orderingKey,
     });
@@ -535,7 +558,7 @@ export class TriggerEventsService {
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
+      eventType: envelope.eventType ?? envelope.type ?? '',
       producer: envelope.source,
       orderingKey: envelope.orderingKey,
     });
@@ -589,7 +612,7 @@ export class TriggerEventsService {
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
+      eventType: envelope.eventType ?? envelope.type ?? '',
       producer: envelope.source,
       orderingKey: envelope.orderingKey,
     });
@@ -677,7 +700,7 @@ export class TriggerEventsService {
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
+      eventType: envelope.eventType ?? envelope.type ?? '',
       producer: envelope.source,
       orderingKey: envelope.orderingKey,
     });
@@ -798,7 +821,7 @@ export class TriggerEventsService {
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
+      eventType: envelope.eventType ?? envelope.type ?? '',
       producer: envelope.source,
       orderingKey: envelope.orderingKey,
     });
@@ -1239,7 +1262,7 @@ export class TriggerEventsService {
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
       eventId: envelope.id,
-      eventType: envelope.eventType,
+      eventType: envelope.eventType ?? envelope.type ?? '',
       producer: envelope.source,
       orderingKey: envelope.orderingKey,
     });

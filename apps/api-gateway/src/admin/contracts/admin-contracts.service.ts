@@ -1,6 +1,5 @@
 import { Inject, Injectable, HttpException, Logger } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
-import { SecureRpcService } from '@app/common';
 import { ProviderIdentityPatterns } from '@app/common/constants/provider.patterns';
 import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
 import { AuditEmitterService } from '../../shared/audit-emitter.service';
@@ -14,7 +13,6 @@ export class AdminContractsService {
     @Inject('CONTRACT_SERVICE') private readonly contractClient: ClientProxy,
     @Inject('IDENTITY_SERVICE') private readonly identityClient: ClientProxy,
     private readonly proxy: GatewayProxyService,
-    private readonly secureRpc: SecureRpcService,
     private readonly auditEmitter: AuditEmitterService,
   ) {}
 
@@ -45,7 +43,7 @@ export class AdminContractsService {
       providerIds.length > 0
         ? Promise.all(
             providerIds.map((id) =>
-              this.secureRpc
+              this.proxy
                 .send<any>(this.identityClient, { cmd: ProviderIdentityPatterns.GET_BY_ID }, id)
                 .catch(() => null),
             ),

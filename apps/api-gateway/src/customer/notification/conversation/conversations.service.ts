@@ -1,6 +1,7 @@
 import { Inject, Injectable, NotFoundException } from "@nestjs/common";
+import { GatewayProxyService } from '../../../proxy/gateway-proxy.service';
 import { ClientProxy } from "@nestjs/microservices";
-import { NotificationPatterns, SecureRpcService } from "@app/common";
+import { NotificationPatterns } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { SendDirectMessageDto } from "./dto/send-direct-message.dto";
 import { SendConversationMessageDto } from "./dto/send-conversation-message.dto";
@@ -12,11 +13,11 @@ export class ConversationsService {
         private readonly notificationClient: ClientProxy,
         @Inject("IDENTITY_SERVICE")
         private readonly identityClient: ClientProxy,
-        private readonly secureRpc: SecureRpcService,
+        private readonly proxy: GatewayProxyService,
     ) {}
 
     async getDisputeConversation(userId: string, violationCaseId: string) {
-        const conversation = await this.secureRpc.send<any>(
+        const conversation = await this.proxy.send<any>(
             this.notificationClient,
             { cmd: NotificationPatterns.GET_DISPUTE_CONVERSATION },
             { userId, violationCaseId },
@@ -27,7 +28,7 @@ export class ConversationsService {
     }
 
     async getConversations(userId: string, search?: string) {
-        const conversations = await this.secureRpc.send<any[]>(
+        const conversations = await this.proxy.send<any[]>(
             this.notificationClient,
             { cmd: NotificationPatterns.GET_CONVERSATIONS },
             { userId, search },
@@ -61,7 +62,7 @@ export class ConversationsService {
                     .map((member: { userId: string }) => member.userId),
             ),
         ];
-        const names = await this.secureRpc.send<Record<string, string>>(
+        const names = await this.proxy.send<Record<string, string>>(
             this.identityClient,
             { cmd: CustomerPatterns.GET_CONVERSATION_MEMBER_NAMES },
             { identityIds, providerIdentityIds },
@@ -74,8 +75,7 @@ export class ConversationsService {
                     displayName:
                         member.role === "ADMIN"
                             ? "Quản trị viên"
-                            : names?.[member.userId] || "Người dùng",
-                }),
+                            : names?.[member.userId] || "Người dùng" }),
             );
             const others = members.filter(
                 (member: { userId: string }) =>
@@ -96,7 +96,7 @@ export class ConversationsService {
     }
 
     getUnreadConversationCount(userId: string) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.notificationClient,
             { cmd: NotificationPatterns.GET_UNREAD_CONVERSATION_COUNT },
             { userId },
@@ -104,7 +104,7 @@ export class ConversationsService {
     }
 
     deleteConversation(userId: string, conversationId: string) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.notificationClient,
             { cmd: NotificationPatterns.DELETE_CONVERSATION },
             { userId, conversationId },
@@ -112,7 +112,7 @@ export class ConversationsService {
     }
 
     getConversationMessages(userId: string, conversationId: string) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.notificationClient,
             { cmd: NotificationPatterns.GET_CONVERSATION_MESSAGES },
             { userId, conversationId, limit: 50 },
@@ -124,20 +124,19 @@ export class ConversationsService {
         conversationId: string,
         dto: SendConversationMessageDto,
     ) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.notificationClient,
             { cmd: NotificationPatterns.SEND_CONVERSATION_MESSAGE },
             {
                 userId,
                 conversationId,
                 body: dto.body,
-                attachments: dto.attachments,
-            },
+                attachments: dto.attachments },
         );
     }
 
     async sendDirectMessage(customerUserId: string, dto: SendDirectMessageDto) {
-        const providerIdentity = await this.secureRpc.send<{
+        const providerIdentity = await this.proxy.send<{
             identityId: string;
         }>(
             this.identityClient,
@@ -149,15 +148,14 @@ export class ConversationsService {
                 "Không tìm thấy nhà cung cấp đang hoạt động.",
             );
         }
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.notificationClient,
             { cmd: NotificationPatterns.SEND_DIRECT_MESSAGE },
             {
                 customerUserId,
                 providerUserId: providerIdentity.identityId,
                 body: dto.body,
-                attachments: dto.attachments,
-            },
+                attachments: dto.attachments },
         );
     }
 }

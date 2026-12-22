@@ -1,5 +1,5 @@
-import { SecureRpcService } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
+import { GatewayProxyService } from '../../../proxy/gateway-proxy.service';
 import { CustomerInvoicesQueryDto } from "@app/common/dto/customer/billing";
 import { Inject, Injectable } from "@nestjs/common";
 import { ClientProxy } from "@nestjs/microservices";
@@ -14,11 +14,11 @@ export class CustomerInvoicesService {
         @Inject("CATALOG_SERVICE")
         private readonly catalogClient: ClientProxy,
 
-        private readonly secureRpc: SecureRpcService,
+        private readonly proxy: GatewayProxyService,
     ) {}
 
     async fetchInvoices(query: CustomerInvoicesQueryDto, user: CurrentUserPayload) {
-        const invoices = await this.secureRpc.send<any[]>(
+        const invoices = await this.proxy.send<any[]>(
             this.billingClient,
             {
                 cmd: CustomerPatterns.FETCH_INVOICES,
@@ -44,7 +44,7 @@ export class CustomerInvoicesService {
         ];
 
         const priceDetails = servicePriceIds.length
-            ? await this.secureRpc.send<any[]>(
+            ? await this.proxy.send<any[]>(
                   this.catalogClient,
                   { cmd: CustomerPatterns.GET_SERVICE_PRICE_DETAILS },
                   { servicePriceIds },
@@ -70,7 +70,7 @@ export class CustomerInvoicesService {
     }
 
     async createQrCode(invoiceId: string, user: CurrentUserPayload) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.billingClient,
             { cmd: CustomerPatterns.CREATE_QR_CODE },
             {
@@ -81,7 +81,7 @@ export class CustomerInvoicesService {
     }
 
     async checkPaymentStatus(invoiceId: string, user: CurrentUserPayload) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.billingClient,
             { cmd: CustomerPatterns.CHECK_PAYMENT_STATUS },
             { invoiceId, customerId: user.id },

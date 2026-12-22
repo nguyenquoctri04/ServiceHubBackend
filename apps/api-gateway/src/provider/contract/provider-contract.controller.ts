@@ -2,17 +2,18 @@ import {
   Body,
   Controller,
   Get,
-  Headers,
   Inject,
   Param,
   Post,
   Put,
   Query,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { Throttle } from '@nestjs/throttler';
-import { CurrentUser, JwtAuthGuard, Roles, RolesGuard } from '@app/common';
+import { CurrentUser, JwtAuthGuard, RequireFreshAuth, Roles, RolesGuard } from '@app/common';
+import { FreshAuthGuard } from '../../auth/fresh-auth.guard';
 import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { ProviderContractPatterns, ProviderIdentityPatterns } from '@app/common/constants/provider.patterns';
@@ -36,9 +37,11 @@ import { ProviderContractBffService } from './provider-contract-bff.service';
 import { CurrentUserPayload } from '../provider.controller';
 import { AuditEmitterService } from '../../shared/audit-emitter.service';
 import { ProviderActiveGuard } from '../provider-active.guard';
+import { IdempotencyGuard } from '@app/common/guards/idempotency.guard';
+import type { Request } from 'express';
 
 @Controller('api/provider')
-@UseGuards(JwtAuthGuard, RolesGuard, ProviderActiveGuard)
+@UseGuards(JwtAuthGuard, RolesGuard, ProviderActiveGuard, FreshAuthGuard)
 @Roles('PROVIDER')
 export class ProviderContractController {
   constructor(
@@ -104,6 +107,7 @@ export class ProviderContractController {
   }
 
   @Post('contracts')
+  @RequireFreshAuth()
   async createContract(@CurrentUser() user: CurrentUserPayload, @Body() dto: CreateContractDto) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
     const result = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.CREATE }, { providerId, dto });
@@ -119,6 +123,7 @@ export class ProviderContractController {
   }
 
   @Put('contracts/:id')
+  @RequireFreshAuth()
   async updateContract(@CurrentUser() user: CurrentUserPayload, @Param('id') contractId: string, @Body() dto: UpdateContractDto) {
     const { providerId, providerType } = await this.providerCache.resolveActiveProviderContext(user);
     const result = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.UPDATE }, { providerId, providerType, contractId, dto });
@@ -134,6 +139,7 @@ export class ProviderContractController {
   }
 
   @Post('contracts/:id/send')
+  @RequireFreshAuth()
   async sendContract(@CurrentUser() user: CurrentUserPayload, @Param('id') contractId: string) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
     const result = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.SEND }, { providerId, contractId });
@@ -160,6 +166,7 @@ export class ProviderContractController {
   }
 
   @Post('contracts/:id/revoke')
+  @RequireFreshAuth()
   async revokeContract(@CurrentUser() user: CurrentUserPayload, @Param('id') contractId: string, @Body() dto: ContractActionDto) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
     const result = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.REVOKE }, { providerId, contractId, dto });
@@ -175,6 +182,7 @@ export class ProviderContractController {
   }
 
   @Post('contracts/:id/cancel')
+  @RequireFreshAuth()
   async cancelContract(@CurrentUser() user: CurrentUserPayload, @Param('id') contractId: string, @Body() dto: ContractActionDto) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
     const result = await this.proxy.send(this.contractClient, { cmd: ProviderContractPatterns.CANCEL }, { providerId, contractId, dto });
@@ -190,12 +198,14 @@ export class ProviderContractController {
   }
 
   @Post('contracts/:id/renewal-requests/:requestId/approve')
+  @UseGuards(IdempotencyGuard)
+  @RequireFreshAuth()
   async approveRenewalRequest(
     @CurrentUser() user: CurrentUserPayload,
     @Param('id') contractId: string,
     @Param('requestId') requestId: string,
     @Body() dto: ApproveRenewalRequestDto,
-    @Headers('x-idempotency-key') idempotencyKey?: string,
+    @Req() request: Request & { idempotencyKey: string },
   ) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
     const result = await this.proxy.send<any>(
@@ -205,7 +215,7 @@ export class ProviderContractController {
         providerId,
         contractId,
         requestId,
-        dto: { ...dto, idempotencyKey },
+        dto: { ...dto, idempotencyKey: request.idempotencyKey },
       },
     );
     this.auditEmitter.emit({
@@ -220,6 +230,7 @@ export class ProviderContractController {
   }
 
   @Post('contracts/:id/renewal-requests/:requestId/reject')
+  @RequireFreshAuth()
   async rejectRenewalRequest(
     @CurrentUser() user: CurrentUserPayload,
     @Param('id') contractId: string,
@@ -244,11 +255,13 @@ export class ProviderContractController {
   }
 
   @Post('contracts/:id/renew')
+  @UseGuards(IdempotencyGuard)
+  @RequireFreshAuth()
   async createProactiveRenewal(
     @CurrentUser() user: CurrentUserPayload,
     @Param('id') contractId: string,
     @Body() dto: CreateProactiveRenewalDto,
-    @Headers('x-idempotency-key') idempotencyKey?: string,
+    @Req() request: Request & { idempotencyKey: string },
   ) {
     const providerId = await this.providerCache.resolveActiveProvider(user);
     const result = await this.proxy.send<any>(
@@ -257,7 +270,7 @@ export class ProviderContractController {
       {
         providerId,
         contractId,
-        dto: { ...dto, idempotencyKey },
+        dto: { ...dto, idempotencyKey: request.idempotencyKey },
       },
     );
     this.auditEmitter.emit({

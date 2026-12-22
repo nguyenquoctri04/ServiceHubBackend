@@ -121,3 +121,28 @@ export interface EventEnvelope<T = any> {
   eventSignature?: string;
   eventsignature?: string;
 }
+
+/** Normalize the canonical CloudEvent fields and the legacy camelCase aliases
+ * used by older consumers into one shape before business handling. */
+export function normalizeEventEnvelope<T = any>(
+  envelope: EventEnvelope<T>,
+): EventEnvelope<T> & { eventType: string } {
+  return {
+    ...envelope,
+    eventType: envelope?.eventType ?? envelope?.type ?? '',
+    payload: envelope?.payload ?? envelope?.data,
+    orderingKey: envelope?.orderingKey ?? envelope?.orderingkey,
+    aggregateType: envelope?.aggregateType ?? envelope?.aggregatetype,
+    aggregateId: envelope?.aggregateId ?? envelope?.aggregateid,
+    aggregateRevision: envelope?.aggregateRevision ?? envelope?.aggregaterevision,
+    streamName: envelope?.streamName ?? envelope?.streamname,
+    streamSequence: envelope?.streamSequence ?? envelope?.streamsequence,
+    correlationId: envelope?.correlationId ?? envelope?.correlationid,
+    causationId: envelope?.causationId ?? envelope?.causationid,
+    providerId: envelope?.providerId ?? envelope?.providerid,
+    sagaId: envelope?.sagaId ?? envelope?.sagaid,
+    keyId: envelope?.keyId ?? envelope?.keyid,
+    eventSignature: envelope?.eventSignature ?? envelope?.eventsignature,
+    occurredAt: envelope?.occurredAt ?? envelope?.time,
+  };
+}

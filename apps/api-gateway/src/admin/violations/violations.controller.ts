@@ -1,13 +1,14 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Res, UseGuards } from "@nestjs/common";
 import type { Response } from "express";
-import { CurrentUser, JwtAuthGuard, Roles, RolesGuard } from "@app/common";
+import { CurrentUser, JwtAuthGuard, RequireFreshAuth, Roles, RolesGuard } from "@app/common";
+import { FreshAuthGuard } from "../../auth/fresh-auth.guard";
 import { AdminViolationAppealsService } from "./violations.service";
 import { ReviewViolationAppealDto } from "./dto/review-violation-appeal.dto";
 import { TriggerDisputeAiDto } from "./dto/trigger-dispute-ai.dto";
 import { AuditEmitterService } from "../../shared/audit-emitter.service";
 
 @Controller()
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, RolesGuard, FreshAuthGuard)
 @Roles("ADMIN")
 export class AdminViolationAppealsController {
   constructor(
@@ -21,6 +22,7 @@ export class AdminViolationAppealsController {
   }
 
   @Patch("api/admin/violation-appeals/:id")
+  @RequireFreshAuth()
   review(@CurrentUser("id") adminId: string, @Param("id") appealId: string, @Body() dto: ReviewViolationAppealDto) {
     return this.service.review(appealId, adminId, dto);
   }
@@ -31,6 +33,7 @@ export class AdminViolationAppealsController {
   }
 
   @Patch("api/admin/violations/cases/:id/resolution")
+  @RequireFreshAuth()
   async resolveDispute(
     @CurrentUser("id") adminId: string,
     @Param("id") violationCaseId: string,

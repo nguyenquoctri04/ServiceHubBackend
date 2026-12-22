@@ -5,6 +5,7 @@ import {
   createEntityVault,
   EntityVault,
   EventEnvelope,
+  normalizeEventEnvelope,
   extractGeminiCandidateText,
   GeminiSharedClientService,
   hydrateObjectWithVault,
@@ -71,6 +72,7 @@ export class AiDisputeWorker {
   async handleRequestedEvent(
     envelope: EventEnvelope<AiDisputeRequestedPayload>,
   ): Promise<void> {
+    envelope = normalizeEventEnvelope(envelope);
     const consumerName = 'ai-dispute-dossier-worker';
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,

@@ -1,7 +1,14 @@
 import { Controller, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ClientProxy, EventPattern, Payload } from '@nestjs/microservices';
 import { Prisma, ProviderStatus } from '@prisma/client-identity';
-import { ComplianceEventPatterns, EventEnvelope, InboxService, OutboxService, SecureRpcService } from '@app/common';
+import {
+  ComplianceEventPatterns,
+  EventEnvelope,
+  InboxService,
+  normalizeEventEnvelope,
+  OutboxService,
+  SecureRpcService,
+} from '@app/common';
 import { PrismaService } from '../prisma/prisma.service';
 
 export interface PiiSafetyCheckResult {
@@ -36,6 +43,7 @@ export class IdentityComplianceService {
     restrictionId?: string;
     reason?: string;
   }>) {
+    envelope = normalizeEventEnvelope(envelope);
     const consumerName = 'identity-provider-lock-approved-consumer';
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
@@ -87,6 +95,7 @@ export class IdentityComplianceService {
             violationCaseId: payload.violationCaseId,
             restrictionId: payload.restrictionId,
             reason: payload.reason,
+            adminApproved: true,
             status: ProviderStatus.SUSPENDED,
           },
         });
@@ -117,6 +126,7 @@ export class IdentityComplianceService {
       approvedBy?: string;
     }>,
   ) {
+    envelope = normalizeEventEnvelope(envelope);
     const consumerName = 'identity-provider-lock-consumer';
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
@@ -194,6 +204,7 @@ export class IdentityComplianceService {
       executionId?: string;
     }>,
   ) {
+    envelope = normalizeEventEnvelope(envelope);
     const consumerName = 'identity-pii-purge-consumer';
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,

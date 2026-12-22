@@ -10,6 +10,7 @@ import {
   SecurityEventPatterns,
   TriggerEventPatterns,
 } from '@app/common';
+import { normalizeEventEnvelope } from '@app/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogsService } from './audit-logs.service';
 
@@ -82,6 +83,7 @@ export class AuditEventsService {
   }
 
   async handleAuditEvent(envelope: EventEnvelope<Record<string, any>>) {
+    envelope = normalizeEventEnvelope(envelope);
     if (!envelope?.id || !envelope?.eventType) {
       return { skipped: true, reason: 'INVALID_ENVELOPE' };
     }

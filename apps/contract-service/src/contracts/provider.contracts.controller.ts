@@ -11,7 +11,7 @@ import {
 } from './provider.contracts.service';
 import { ProviderContractPatterns } from '@app/common/constants/provider.patterns';
 import { ProviderBillingPatterns } from '@app/common/constants/provider.billing.patterns';
-import { BillingEventPatterns, EventEnvelope } from '@app/common';
+import { BillingEventPatterns, EventEnvelope, normalizeEventEnvelope } from '@app/common';
 import { TriggerEventsService } from '../triggers/consumers/trigger-events.service';
 
 @Controller()
@@ -199,9 +199,19 @@ export class ProviderContractsController {
 
   @EventPattern(BillingEventPatterns.INVOICE_PAID)
   async handleInvoicePaid(@Payload() envelope: EventEnvelope<any>) {
-    await this.providerContractsService.handleInvoicePaidEvent(envelope);
+    // Outbox publishes CloudEvents (type/data/orderingkey); normalize before
+    // either invoice-paid consumer claims the inbox row.
+    const normalizedEnvelope = normalizeEventEnvelope(envelope);
+
+    if (!normalizedEnvelope?.id || !normalizedEnvelope.eventType) {
+      throw new Error(
+        `Invalid billing.invoice_paid.v1 envelope: missing id or event type (id=${normalizedEnvelope?.id ?? 'missing'}, type=${normalizedEnvelope?.eventType ?? 'missing'}).`,
+      );
+    }
+
+    await this.providerContractsService.handleInvoicePaidEvent(normalizedEnvelope);
     if (this.triggerEventsService) {
-      await this.triggerEventsService.handleInvoicePaid(envelope as any);
+      await this.triggerEventsService.handleInvoicePaid(normalizedEnvelope as any);
     }
   }
 }

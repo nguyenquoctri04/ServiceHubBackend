@@ -2,7 +2,12 @@ import { Controller } from '@nestjs/common';
 import { EventPattern, Payload } from '@nestjs/microservices';
 import { MessagePattern } from '@nestjs/microservices';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
-import { BillingEventPatterns, EventEnvelope, InboxService } from '@app/common';
+import {
+  BillingEventPatterns,
+  EventEnvelope,
+  InboxService,
+  normalizeEventEnvelope,
+} from '@app/common';
 import { PaymentsService } from './payments.service';
 import { PayoutsService } from '../payouts/payouts.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -29,23 +34,30 @@ export class PaymentsController {
       refundMode: "PERCENTAGE" | "AMOUNT";
       reason: string;
     }>) {
+    const normalizedEnvelope = normalizeEventEnvelope(envelope as any);
+    if (!normalizedEnvelope.id) {
+      throw new Error('Invalid violation refund approved envelope: missing event id.');
+    }
     const consumerName = 'billing-violation-refund-approved-consumer';
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
-      eventId: envelope.id,
-      eventType: BillingEventPatterns.VIOLATION_REFUND_APPROVED,
-      producer: envelope.source,
-      orderingKey: envelope.orderingKey,
+      eventId: normalizedEnvelope.id,
+      eventType: normalizedEnvelope.eventType || BillingEventPatterns.VIOLATION_REFUND_APPROVED,
+      producer: normalizedEnvelope.source,
+      orderingKey: normalizedEnvelope.orderingKey,
     });
     if (!claimed) return { deduplicated: true };
     try {
+      if (!normalizedEnvelope.payload) {
+        throw new Error('Invalid violation refund approved envelope: missing payload/data.');
+      }
       const result = await this.payoutsService.handleViolationRefundApproved(
-        envelope.payload,
-        (tx) => this.inboxService.markProcessed(tx, consumerName, envelope.id),
+        normalizedEnvelope.payload,
+        (tx) => this.inboxService.markProcessed(tx, consumerName, normalizedEnvelope.id),
       );
       return result;
     } catch (error) {
-      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
+      await this.inboxService.markFailed(this.prisma, consumerName, normalizedEnvelope.id);
       throw error;
     }
   }

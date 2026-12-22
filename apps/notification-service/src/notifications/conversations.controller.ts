@@ -1,6 +1,11 @@
 import { Controller } from "@nestjs/common";
 import { EventPattern, MessagePattern, Payload } from "@nestjs/microservices";
-import { InboxService, NotificationPatterns, ViolationEventPatterns } from "@app/common";
+import {
+    InboxService,
+    NotificationPatterns,
+    ViolationEventPatterns,
+    normalizeEventEnvelope,
+} from "@app/common";
 import { ConversationsService } from "./conversations.service";
 import { PrismaService } from "../prisma/prisma.service";
 
@@ -135,6 +140,7 @@ export class ConversationsController {
             aggregateId?: string;
         },
     ) {
+        envelope = normalizeEventEnvelope(envelope as any);
         const violationCaseId =
             envelope?.payload?.violationCaseId ?? envelope?.aggregateId;
         if (!envelope?.id || !violationCaseId) return { skipped: true, reason: "INVALID_EVENT" };

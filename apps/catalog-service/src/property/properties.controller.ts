@@ -4,7 +4,7 @@ import { PropertiesService } from './properties.service';
 
 
 import { CatalogPatterns } from '@app/common/constants/catalog.patterns';
-import { ContractEventPatterns, EventEnvelope } from '@app/common';
+import { ContractEventPatterns, EventEnvelope, normalizeEventEnvelope } from '@app/common';
 
 @Controller()
 export class PropertiesController {
@@ -215,16 +215,16 @@ export class PropertiesController {
 
   @EventPattern(ContractEventPatterns.ACTIVATED)
   async handleContractActivated(@Payload() envelope: EventEnvelope<any>) {
-    await this.propertiesService.handleContractActivatedEvent(envelope);
+    await this.propertiesService.handleContractActivatedEvent(normalizeEventEnvelope(envelope));
   }
 
   @EventPattern(ContractEventPatterns.CANCELLED)
   async handleContractCancelled(@Payload() envelope: EventEnvelope<any>) {
-    await this.propertiesService.handleContractCancelledOrTerminatedEvent(envelope);
+    await this.propertiesService.handleContractCancelledOrTerminatedEvent(normalizeEventEnvelope(envelope));
   }
 
   @EventPattern(ContractEventPatterns.TERMINATED)
   async handleContractTerminated(@Payload() envelope: EventEnvelope<any>) {
-    await this.propertiesService.handleContractCancelledOrTerminatedEvent(envelope);
+    await this.propertiesService.handleContractCancelledOrTerminatedEvent(normalizeEventEnvelope(envelope));
   }
 }

@@ -1,13 +1,13 @@
 import { Inject, Injectable, HttpException, NotFoundException } from "@nestjs/common";
+import { GatewayProxyService } from '../../../proxy/gateway-proxy.service';
 import { ClientProxy } from "@nestjs/microservices";
-import { NotificationPatterns, SecureRpcService } from "@app/common";
+import { NotificationPatterns } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import {
     AccountSettings,
     ProviderCatalogDetailRpcResult,
     ProviderDetail,
-    ProviderIdentityDetailRpcResult,
-} from "@app/common/dto/customer/identity";
+    ProviderIdentityDetailRpcResult } from "@app/common/dto/customer/identity";
 
 @Injectable()
 export class CustomerIdentitiesService {
@@ -27,13 +27,13 @@ export class CustomerIdentitiesService {
         @Inject("NOTIFICATION_SERVICE")
         private readonly notificationClient: ClientProxy,
 
-        private readonly secureRpc: SecureRpcService,
+        private readonly proxy: GatewayProxyService,
     ) {}
 
     /** GET /api/customer/identity/identities/me — profile + IdentityDocument */
     async getMyProfile(identityId: string) {
         try {
-            return await this.secureRpc.send(
+            return await this.proxy.send(
                 this.identityClient,
                 { cmd: "identities.getMyProfile" },
                 { id: identityId },
@@ -54,7 +54,7 @@ export class CustomerIdentitiesService {
         customerId?: string,
     ): Promise<ProviderDetail> {
 
-        const { blocked } = await this.secureRpc.send<{ blocked: boolean }>(
+        const { blocked } = await this.proxy.send<{ blocked: boolean }>(
             this.contractClient,
             { cmd: CustomerPatterns.CHECK_PROVIDER_ACCESS },
             { providerId, customerId },
@@ -67,7 +67,7 @@ export class CustomerIdentitiesService {
         let identityResult: ProviderIdentityDetailRpcResult;
         try {
             identityResult =
-                await this.secureRpc.send<ProviderIdentityDetailRpcResult>(
+                await this.proxy.send<ProviderIdentityDetailRpcResult>(
                     this.identityClient,
                     { cmd: CustomerPatterns.GET_PROVIDER_DETAIL_FOR_CUSTOMER },
                     { providerId },
@@ -79,7 +79,7 @@ export class CustomerIdentitiesService {
         }
 
         const catalogResult =
-            await this.secureRpc.send<ProviderCatalogDetailRpcResult>(
+            await this.proxy.send<ProviderCatalogDetailRpcResult>(
                 this.catalogClient,
                 { cmd: CustomerPatterns.GET_PROVIDER_SERVICES_AND_PROPERTIES },
                 { providerId, customerId },
@@ -93,14 +93,12 @@ export class CustomerIdentitiesService {
             stats: {
                 serviceCount: catalogResult.serviceCount,
                 propertyCount: catalogResult.propertyCount,
-                verifiedDocumentCount: identityResult.verifiedDocumentCount,
-            },
-        };
+                verifiedDocumentCount: identityResult.verifiedDocumentCount } };
     }
 
     async getCustomerInformation(customerId: string): Promise<AccountSettings> {
         const [identityInformation, digitalSignature] = await Promise.all([
-            this.secureRpc.send(
+            this.proxy.send(
                 this.identityClient,
                 { cmd: CustomerPatterns.GET_CUSTOMER_INFORMATION },
                 { customerId },
@@ -108,7 +106,7 @@ export class CustomerIdentitiesService {
 
             // Signature Service có thể không chạy trong môi trường dev —
             // dùng allSettled để tránh block toàn bộ request khi service offline
-            this.secureRpc
+            this.proxy
                 .send(
                     this.signatureClient,
                     { cmd: CustomerPatterns.GET_DIGITAL_SIGNATURE_IN_SETTING },
@@ -128,12 +126,11 @@ export class CustomerIdentitiesService {
 
             bankAccount: identityInformation.bankAccount,
 
-            digitalSignature,
-        };
+            digitalSignature };
     }
 
     async getBanks() {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.identityClient,
             { cmd: CustomerPatterns.GET_BANKS },
             {},
@@ -142,7 +139,7 @@ export class CustomerIdentitiesService {
 
     async updateBankAccount(customerId: string, dto: { bankId: number; numberCard: string }) {
         try {
-            return await this.secureRpc.send(
+            return await this.proxy.send(
                 this.identityClient,
                 { cmd: CustomerPatterns.UPDATE_CUSTOMER_BANK_ACCOUNT },
                 { customerId, ...dto },
@@ -162,7 +159,7 @@ export class CustomerIdentitiesService {
     ) {
         const payload = { customerId, bankId: dto.bankId, numberCard: dto.numberCard };
         try {
-            const result = await this.secureRpc.send<{ accountName: string }>(
+            const result = await this.proxy.send<{ accountName: string }>(
                 this.identityClient,
                 { cmd: CustomerPatterns.LOOKUP_CUSTOMER_BANK_ACCOUNT },
                 payload,
@@ -171,7 +168,7 @@ export class CustomerIdentitiesService {
 
             let delivered = false;
             try {
-                await this.secureRpc.send(
+                await this.proxy.send(
                     this.notificationClient,
                     { cmd: NotificationPatterns.BANK_ACCOUNT_LOOKUP_RESULT },
                     {
@@ -179,8 +176,7 @@ export class CustomerIdentitiesService {
                         requestId: dto.requestId,
                         bankId: dto.bankId,
                         numberCard: dto.numberCard,
-                        accountName: result.accountName,
-                    },
+                        accountName: result.accountName },
                     3000,
                 );
                 delivered = true;
@@ -193,8 +189,7 @@ export class CustomerIdentitiesService {
             return {
                 requestId: dto.requestId,
                 accountName: result.accountName,
-                delivered,
-            };
+                delivered };
         } catch (err: any) {
             const msg = err?.message || err?.response?.message || "Không thể tra cứu tài khoản ngân hàng.";
             const status = typeof err?.statusCode === "number" ? err.statusCode
@@ -210,7 +205,7 @@ export class CustomerIdentitiesService {
     ) {
         const payload = { customerId, bankId: dto.bankId, numberCard: dto.numberCard };
         try {
-            const result = await this.secureRpc.send<{ accountName: string }>(
+            const result = await this.proxy.send<{ accountName: string }>(
                 this.identityClient,
                 { cmd: CustomerPatterns.LOOKUP_CUSTOMER_BANK_ACCOUNT_LEGACY },
                 payload,
@@ -219,7 +214,7 @@ export class CustomerIdentitiesService {
 
             let delivered = false;
             try {
-                await this.secureRpc.send(
+                await this.proxy.send(
                     this.notificationClient,
                     { cmd: NotificationPatterns.BANK_ACCOUNT_LOOKUP_RESULT },
                     {
@@ -227,8 +222,7 @@ export class CustomerIdentitiesService {
                         requestId: dto.requestId,
                         bankId: dto.bankId,
                         numberCard: dto.numberCard,
-                        accountName: result.accountName,
-                    },
+                        accountName: result.accountName },
                     3000,
                 );
                 delivered = true;
@@ -239,8 +233,7 @@ export class CustomerIdentitiesService {
             return {
                 requestId: dto.requestId,
                 accountName: result.accountName,
-                delivered,
-            };
+                delivered };
         } catch (err: any) {
             const msg = err?.message || err?.response?.message || "Không thể tra cứu tài khoản ngân hàng.";
             const status = typeof err?.statusCode === "number" ? err.statusCode

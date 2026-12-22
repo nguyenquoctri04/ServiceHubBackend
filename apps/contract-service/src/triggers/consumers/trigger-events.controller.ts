@@ -1,6 +1,7 @@
 import { Controller, Logger } from '@nestjs/common';
 import { EventPattern, MessagePattern, Payload } from '@nestjs/microservices';
-import { TriggerEventsService, EventEnvelope } from './trigger-events.service';
+import { TriggerEventsService } from './trigger-events.service';
+import { EventEnvelope } from '@app/common';
 import {
   BillingEventPatterns,
   ContractEventPatterns,
@@ -8,6 +9,7 @@ import {
   MeteringEventPatterns,
   ViolationEventPatterns,
 } from '@app/common/constants/event.patterns';
+import { normalizeEventEnvelope } from '@app/common';
 
 @Controller()
 export class TriggerEventsController {
@@ -17,49 +19,54 @@ export class TriggerEventsController {
 
   @EventPattern(ContractEventPatterns.ACTIVATED)
   async onContractActivated(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || 'contract.activated.v1'}`);
-    await this.service.handleContractActivated(envelope);
+    const normalized = normalizeEventEnvelope(envelope);
+    this.logger.debug(`[TriggerEventsController] Received ${normalized?.eventType || 'contract.activated.v1'}`);
+    await this.service.handleContractActivated(normalized);
   }
 
   @EventPattern(BillingEventPatterns.INVOICE_ISSUED)
   async onInvoiceIssued(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || BillingEventPatterns.INVOICE_ISSUED}`);
-    await this.service.handleInvoiceIssued(envelope);
+    const normalized = normalizeEventEnvelope(envelope);
+    this.logger.debug(`[TriggerEventsController] Received ${normalized?.eventType || BillingEventPatterns.INVOICE_ISSUED}`);
+    await this.service.handleInvoiceIssued(normalized);
   }
 
   @EventPattern(BillingEventPatterns.INVOICE_MARKED_OVERDUE)
   async onInvoiceMarkedOverdue(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || BillingEventPatterns.INVOICE_MARKED_OVERDUE}`);
-    await this.service.handleInvoiceMarkedOverdue(envelope);
+    const normalized = normalizeEventEnvelope(envelope);
+    this.logger.debug(`[TriggerEventsController] Received ${normalized?.eventType || BillingEventPatterns.INVOICE_MARKED_OVERDUE}`);
+    await this.service.handleInvoiceMarkedOverdue(normalized);
   }
 
   @EventPattern(MeteringEventPatterns.SPIKE_DETECTED)
   async onMeteringSpikeDetected(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || MeteringEventPatterns.SPIKE_DETECTED}`);
-    await this.service.handleMeteringSpikeDetected(envelope);
+    const normalized = normalizeEventEnvelope(envelope);
+    this.logger.debug(`[TriggerEventsController] Received ${normalized?.eventType || MeteringEventPatterns.SPIKE_DETECTED}`);
+    await this.service.handleMeteringSpikeDetected(normalized);
   }
 
   @EventPattern(ViolationEventPatterns.CASE_CREATED)
   async onViolationCaseCreated(@Payload() envelope: EventEnvelope<any>) {
     this.logger.debug(`[TriggerEventsController] Received ${ViolationEventPatterns.CASE_CREATED}`);
-    await this.service.handleDisputeOpened(envelope);
+    await this.service.handleDisputeOpened(normalizeEventEnvelope(envelope));
   }
 
   @EventPattern(ViolationEventPatterns.APPEAL_RESOLVED)
   async onViolationAppealResolved(@Payload() envelope: EventEnvelope<any>) {
     this.logger.debug(`[TriggerEventsController] Received ${ViolationEventPatterns.APPEAL_RESOLVED}`);
-    await this.service.handleDisputeResolved(envelope);
+    await this.service.handleDisputeResolved(normalizeEventEnvelope(envelope));
   }
 
   @EventPattern(ViolationEventPatterns.CASE_RESOLVED)
   async onViolationCaseResolved(@Payload() envelope: EventEnvelope<any>) {
-    await this.service.handleViolationCaseResolved(envelope);
+    await this.service.handleViolationCaseResolved(normalizeEventEnvelope(envelope));
   }
 
   @EventPattern(ComplianceEventPatterns.DOCUMENT_EXPIRED)
   async onComplianceDocumentExpired(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || ComplianceEventPatterns.DOCUMENT_EXPIRED}`);
-    await this.service.handleComplianceDocumentExpired(envelope);
+    const normalized = normalizeEventEnvelope(envelope);
+    this.logger.debug(`[TriggerEventsController] Received ${normalized?.eventType || ComplianceEventPatterns.DOCUMENT_EXPIRED}`);
+    await this.service.handleComplianceDocumentExpired(normalized);
   }
 
   @MessagePattern({ cmd: 'triggers.compliance.checkPiiSafety' })

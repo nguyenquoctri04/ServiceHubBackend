@@ -13,7 +13,10 @@ import {
     UseGuards,
 } from "@nestjs/common";
 import { CustomerContractsService } from "./contracts.service";
-import { CurrentUser, JwtAuthGuard } from "@app/common";
+import { CurrentUser, JwtAuthGuard, RequireFreshAuth } from "@app/common";
+import { FreshAuthGuard } from "../../../auth/fresh-auth.guard";
+import { IdempotencyGuard } from "@app/common/guards/idempotency.guard";
+import type { Request } from "express";
 import {
     CreateServiceBookingDto,
     GetCustomerServicesDto,
@@ -24,13 +27,15 @@ import { CurrentUserPayload } from "apps/api-gateway/src/provider/provider.contr
 export class CustomerContractsController {
     constructor(private readonly service: CustomerContractsService) {}
 
-    @UseGuards(JwtAuthGuard)
+    @UseGuards(JwtAuthGuard, FreshAuthGuard, IdempotencyGuard)
+    @RequireFreshAuth()
     @Post(CUSTOMER_CONTRACT_ENDPOINT.CREATE_SERVICE_BOOKING)
     async createServiceBooking(
         @CurrentUser() user: CurrentUserPayload,
         @Body() dto: CreateServiceBookingDto,
+        @Req() request: Request & { idempotencyKey: string },
     ) {
-        return this.service.createServiceBooking(user.id, user.email, dto);
+        return this.service.createServiceBooking(user.id, user.email, dto, request.idempotencyKey);
     }
 
     @UseGuards(JwtAuthGuard)
@@ -60,26 +65,33 @@ export class CustomerContractsController {
         return this.service.confirmContractTerms(customerId, contractId);
     }
 
-    @UseGuards(JwtAuthGuard)
+    @UseGuards(JwtAuthGuard, FreshAuthGuard)
+    @RequireFreshAuth()
     @Post(CUSTOMER_CONTRACT_ENDPOINT.CANCEL_SERVICE)
+    @UseGuards(IdempotencyGuard)
     async cancelService(
         @CurrentUser("id") customerId: string,
         @Param("contractId") contractId: string,
+        @Req() request: Request & { idempotencyKey: string },
     ) {
-        return this.service.cancelService(customerId, contractId);
+        return this.service.cancelService(customerId, contractId, request.idempotencyKey);
     }
 
-    @UseGuards(JwtAuthGuard)
+    @UseGuards(JwtAuthGuard, FreshAuthGuard)
+    @RequireFreshAuth()
     @Post(CUSTOMER_CONTRACT_ENDPOINT.REQUEST_CONTRACT_RENEWAL)
+    @UseGuards(IdempotencyGuard)
     async requestContractRenewal(
         @CurrentUser("id") customerId: string,
         @Param("contractId") contractId: string,
         @Body() body: { requestedEndDate: string },
+        @Req() request: Request & { idempotencyKey: string },
     ) {
         return this.service.requestContractRenewal(
             customerId,
             contractId,
             body.requestedEndDate,
+            request.idempotencyKey,
         );
     }
 

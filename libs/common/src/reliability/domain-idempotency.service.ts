@@ -1,5 +1,6 @@
 import {
   ConflictException,
+  HttpException,
   Injectable,
   ServiceUnavailableException,
   UnprocessableEntityException,
@@ -21,6 +22,81 @@ function isLockTimeoutError(err: any): boolean {
 
 @Injectable()
 export class DomainIdempotencyService implements IDomainIdempotencyService {
+  /**
+   * Fast replay lookup for requests whose handler performs dependency reads before
+   * reaching the owning database transaction. A committed result is returned even
+   * when one of those dependencies is temporarily unavailable on the retry.
+   * The atomic claim in executeShortAtomicTx remains the concurrency authority.
+   */
+  async replayExisting<T>(params: {
+    prisma: PrismaClientLike;
+    scope: string;
+    actorId: string;
+    tenantId?: string | null;
+    key: string;
+    requestHash: string;
+  }): Promise<{ statusCode: number; body: T } | undefined> {
+    const actorId = params.actorId || '__ANONYMOUS__';
+    const tenantScope = normalizeTenantScope(params.tenantId);
+    const rows = await params.prisma.$queryRaw<Array<{
+      request_hash: string;
+      status: string;
+      response_status: number | null;
+      response_snapshot: unknown;
+      last_error_code: string | null;
+      expires_at: Date;
+    }>>`
+      SELECT request_hash, status, response_status, response_snapshot,
+             last_error_code, expires_at
+      FROM idempotency_record
+      WHERE scope = ${params.scope}
+        AND actor_id = ${actorId}
+        AND tenant_scope = ${tenantScope}
+        AND key = ${params.key}
+      LIMIT 1;
+    `;
+    const existing = rows?.[0];
+    if (!existing || new Date(existing.expires_at).getTime() <= Date.now()) return undefined;
+    if (existing.request_hash !== params.requestHash) {
+      throw new UnprocessableEntityException({
+        statusCode: 422,
+        errorCode: ServiceHubErrorCode.IDEMPOTENCY_KEY_REUSED,
+        message: 'Idempotency-Key reused with a different request payload.',
+        retryable: false,
+      });
+    }
+    if (existing.status === 'COMPLETED') {
+      return { statusCode: existing.response_status ?? 200, body: existing.response_snapshot as T };
+    }
+    if (existing.status === 'UNKNOWN') {
+      throw new ServiceUnavailableException({
+        statusCode: 503,
+        errorCode: ServiceHubErrorCode.OPERATION_OUTCOME_UNKNOWN,
+        message: 'Previous operation outcome is unknown and pending reconciliation.',
+        outcome: 'UNKNOWN',
+        retryable: false,
+      });
+    }
+    if (existing.status === 'IN_PROGRESS') {
+      throw new ConflictException({
+        statusCode: 409,
+        errorCode: ServiceHubErrorCode.IDEMPOTENCY_IN_PROGRESS,
+        message: 'Idempotent operation is currently in progress.',
+        retryable: true,
+        retryAfterMs: 1000,
+      });
+    }
+    if (existing.status === 'FAILED_FINAL') {
+      throw new HttpException({
+        statusCode: existing.response_status ?? 409,
+        errorCode: existing.last_error_code || ServiceHubErrorCode.CONFLICT,
+        message: 'The previous operation failed permanently.',
+        retryable: false,
+      }, existing.response_status ?? 409);
+    }
+    return undefined;
+  }
+
   /**
    * Strategy A — Short Database-Only Atomic Mutation (1 PostgreSQL TX):
    * - Uses `SET LOCAL lock_timeout` + `INSERT ... ON CONFLICT DO NOTHING`
@@ -115,6 +191,24 @@ export class DomainIdempotencyService implements IDomainIdempotencyService {
             });
           }
 
+          // Sync records may be reused after their documented retention window.
+          // Claim the expired row under the lock instead of replaying stale data.
+          if (new Date(existing.expires_at).getTime() <= Date.now()) {
+            await tx.$executeRaw`
+              UPDATE idempotency_record
+              SET status = 'IN_PROGRESS',
+                  claim_generation = claim_generation + 1,
+                  response_status = NULL,
+                  response_snapshot = NULL,
+                  operation_id = NULL,
+                  provider_request_ref = NULL,
+                  last_error_code = NULL,
+                  expires_at = ${expiresAt},
+                  updated_at = NOW()
+              WHERE id = ${existing.id}::uuid;
+            `;
+          } else {
+
           if (existing.status === 'COMPLETED') {
             return {
               statusCode: existing.response_status ?? 200,
@@ -164,6 +258,7 @@ export class DomainIdempotencyService implements IDomainIdempotencyService {
                 updated_at = NOW()
             WHERE id = ${existing.id}::uuid;
           `;
+          }
         }
 
         const result = await params.handler(tx);
@@ -217,6 +312,8 @@ export class DomainIdempotencyService implements IDomainIdempotencyService {
     ownerToken: string;
     leaseSeconds: number;
     ttlSeconds: number;
+    /** Disable automatic re-execution after lease expiry when the external effect cannot be safely deduplicated. */
+    allowLeaseReclaim?: boolean;
   }): Promise<
     | { state: 'CLAIMED'; claimGeneration: bigint }
     | { state: 'COMPLETED'; statusCode: number; body: unknown }
@@ -327,6 +424,18 @@ export class DomainIdempotencyService implements IDomainIdempotencyService {
 
       // IN_PROGRESS: check if lease expired
       const leaseExpired = !existing.lease_until || new Date(existing.lease_until) < new Date();
+      if (leaseExpired && params.allowLeaseReclaim === false) {
+        await tx.$executeRaw`
+          UPDATE idempotency_record
+          SET status = 'UNKNOWN',
+              last_error_code = ${ServiceHubErrorCode.OPERATION_OUTCOME_UNKNOWN},
+              updated_at = NOW()
+          WHERE id = ${existing.id}::uuid
+            AND status = 'IN_PROGRESS'
+            AND claim_generation = ${BigInt(existing.claim_generation)};
+        `;
+        return { state: 'UNKNOWN' as const, operationId: existing.operation_id };
+      }
       if (!leaseExpired) {
         const retryAfterMs = Math.max(
           1000,

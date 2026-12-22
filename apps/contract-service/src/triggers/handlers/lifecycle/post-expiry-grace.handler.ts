@@ -24,7 +24,7 @@ export class PostExpiryGraceHandler implements ITriggerHandler {
         providerId: contract.providerId,
         customerId: contract.customerId,
         closedAt: now.toISOString(),
-        message: 'Đã hết thời hạn 30 ngày hậu hợp đồng. Quyền tạo báo cáo vi phạm khấu trừ tiền cọc đã chính thức đóng.',
+        message: 'Đã hết thời hạn 3 ngày hậu hợp đồng. Quyền tạo báo cáo vi phạm khấu trừ tiền cọc đã chính thức đóng.',
         executionId,
       },
     });

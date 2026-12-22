@@ -430,7 +430,9 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     }
 
     const contractNumber = await this.generateContractNumber();
-    const startDate = dto.startDate ? new Date(dto.startDate) : new Date();
+    const startDate = dto.startDate
+      ? this.toUtcDateOnly(dto.startDate)
+      : this.getVnTodayDateUtc();
     if (dto.templateId) await this.ensureTemplateAvailable(providerId, dto.templateId);
 
     if (dto.termIds !== undefined) {
@@ -441,6 +443,10 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           })
         : null;
       await this.validateTermSelection(dto.termIds, effectiveTemplate);
+    }
+
+    if (Number(dto.depositAmount ?? 0) > 0) {
+      await this.assertDepositAllowedForServices(providerId, finalServices);
     }
 
     if (dto.depositAmount !== undefined || dto.termsParameters !== undefined) {
@@ -748,6 +754,10 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
     const depositAmountChanged = dto.depositAmount !== undefined && Number(dto.depositAmount) !== Number(existing.depositAmount || 0);
     const termsParametersChanged = dto.termsParameters !== undefined && JSON.stringify(dto.termsParameters) !== JSON.stringify(existing.termsParameters || {});
 
+    if (Number(dto.depositAmount ?? existing.depositAmount ?? 0) > 0) {
+      await this.assertDepositAllowedForServices(providerId, finalServices ?? existing.services);
+    }
+
     // Thẩm định an toàn tham số hợp đồng theo luật định (PenaltyCapValidatorService)
     if (dto.depositAmount !== undefined || dto.termsParameters !== undefined) {
       const valResult = this.penaltyCapValidator.validateClauseParameters({
@@ -817,7 +827,7 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         where: { id: contractId },
         data: {
           ...(dto.roomId !== undefined && { roomId: dto.roomId }),
-          ...(dto.startDate !== undefined && { startDate: new Date(dto.startDate) }),
+          ...(dto.startDate !== undefined && { startDate: this.toUtcDateOnly(dto.startDate) }),
           ...(dto.endDate !== undefined && { endDate: dto.endDate ? new Date(dto.endDate) : null }),
           ...(dto.requireSignature !== undefined && { requireSignature: dto.requireSignature }),
           ...(contractNumber !== existing.contractNumber && { contractNumber }),
@@ -2513,7 +2523,11 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    const { contractId, invoiceId } = envelope.payload || {};
+    const { contractId, invoiceId, requiredPaymentsComplete } = envelope.payload || {};
+    if (requiredPaymentsComplete !== true) {
+      await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
+      return;
+    }
     if (!contractId) {
       this.logger.log(`[handleInvoicePaidEvent] Hóa đơn ${invoiceId} không gắn với contractId. Bỏ qua.`);
       await this.inboxService.markProcessed(this.prisma, consumerName, envelope.id);
@@ -3890,6 +3904,46 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       throw new RpcException({
         statusCode: 400,
         message: `Phòng đã chọn không thuộc bất động sản của dịch vụ "${requiredService.name || 'lưu trú'}".`,
+      });
+    }
+  }
+
+  private async assertDepositAllowedForServices(
+    providerId: string,
+    services: Array<{ servicePriceId: string }>,
+  ): Promise<void> {
+    const priceIds = [...new Set((services ?? []).map((service) => service.servicePriceId).filter(Boolean))];
+    if (priceIds.length === 0) {
+      throw new RpcException({
+        statusCode: 400,
+        message: 'Chỉ dịch vụ định kỳ mới được phép khai báo tiền đặt cọc.',
+      });
+    }
+
+    let prices: Array<{ id: string; service?: { billingRule?: { billingFrequency?: string } | null } | null }>;
+    try {
+      prices = await this.secureRpc.send<any[]>(
+        this.catalogClient,
+        { cmd: CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER },
+        { providerId, priceIds },
+        10_000,
+      );
+    } catch (error) {
+      this.logger.warn(`Could not verify billing frequency for deposit validation: ${(error as any)?.message || error}`);
+      throw new RpcException({
+        statusCode: 503,
+        message: 'Không thể xác minh chu kỳ thanh toán của dịch vụ để kiểm tra tiền đặt cọc.',
+      });
+    }
+
+    if (
+      !Array.isArray(prices) ||
+      prices.length !== priceIds.length ||
+      prices.some((price) => price.service?.billingRule?.billingFrequency !== 'RECURRING')
+    ) {
+      throw new RpcException({
+        statusCode: 400,
+        message: 'Chỉ hợp đồng gồm các dịch vụ định kỳ mới được phép khai báo tiền đặt cọc.',
       });
     }
   }

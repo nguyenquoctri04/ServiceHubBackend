@@ -150,6 +150,7 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
           where: {
             status: 'PAID',
             contractId: { not: null },
+            purpose: { in: ['CONTRACT_PREPAYMENT', 'CONTRACT_DEPOSIT'] },
             updatedAt: { lt: fifteenMinutesAgo },
           },
           take: BATCH_SIZE,
@@ -189,6 +190,24 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
             }
 
             if (contract && (contract.status === 'PENDING_PAYMENT' || contract.status === 'PENDING_SIGNATURE')) {
+              const requiredInvoices = await this.prisma.invoice.aggregate({
+                where: {
+                  contractId: invoice.contractId,
+                  purpose: { in: ['CONTRACT_PREPAYMENT', 'CONTRACT_DEPOSIT'] },
+                },
+                _max: { requiredPaymentCount: true },
+              });
+              const paidRequiredInvoiceCount = await this.prisma.invoice.count({
+                where: {
+                  contractId: invoice.contractId,
+                  purpose: { in: ['CONTRACT_PREPAYMENT', 'CONTRACT_DEPOSIT'] },
+                  status: 'PAID',
+                },
+              });
+              if (paidRequiredInvoiceCount < (requiredInvoices._max.requiredPaymentCount ?? 1)) {
+                continue;
+              }
+
               this.logger.warn(
                 `[Reconciliation] Hóa đơn ${invoice.invoiceNumber} (${invoice.id}) đã PAID nhưng hợp đồng ${contract.contractNumber} vẫn ở trạng thái ${contract.status}. Tiến hành tự phục hồi qua Outbox...`,
               );
@@ -212,6 +231,7 @@ export class BillingMaintenanceWorker implements OnModuleInit, OnModuleDestroy {
                     customerId: invoice.customerId,
                     providerId: invoice.providerId,
                     amount: Number(invoice.total),
+                    requiredPaymentsComplete: true,
                     paidAt: invoice.updatedAt.toISOString(),
                     reconciled: true,
                   },

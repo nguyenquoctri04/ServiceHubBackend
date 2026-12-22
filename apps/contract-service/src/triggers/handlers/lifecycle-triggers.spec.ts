@@ -367,7 +367,7 @@ describe('Subphase 4.1: Lifecycle & Signing Triggers (10 Triggers)', () => {
   });
 
   describe('TRIG_POST_EXPIRY_GRACE', () => {
-    it('should close post-expiry deposit claim window after 30 days', async () => {
+    it('should close post-expiry deposit claim window after 3 days', async () => {
       const result = await postExpiryGrace.execute({
         executionId: 'exec-grace-1',
         contract: { id: 'c-grace', contractNumber: 'CTR-GRACE', providerId: 'p-1', customerId: 'cust-1', revision: 1 } as any,

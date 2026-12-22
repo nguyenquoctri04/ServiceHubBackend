@@ -327,7 +327,30 @@ export class InvoicesService {
             },
           });
 
-          // Ghi Outbox sự kiện thanh toán hóa đơn (để kích hoạt hợp đồng & thông báo)
+          let requiredPaymentsComplete = false;
+          if (
+            currentInvoice.contractId &&
+            ['CONTRACT_PREPAYMENT', 'CONTRACT_DEPOSIT'].includes(currentInvoice.purpose)
+          ) {
+            const requiredInvoices = await tx.invoice.aggregate({
+              where: {
+                contractId: currentInvoice.contractId,
+                purpose: { in: ['CONTRACT_PREPAYMENT', 'CONTRACT_DEPOSIT'] },
+              },
+              _max: { requiredPaymentCount: true },
+            });
+            const paidRequiredInvoiceCount = await tx.invoice.count({
+              where: {
+                contractId: currentInvoice.contractId,
+                purpose: { in: ['CONTRACT_PREPAYMENT', 'CONTRACT_DEPOSIT'] },
+                status: 'PAID',
+              },
+            });
+            requiredPaymentsComplete =
+              paidRequiredInvoiceCount >= (requiredInvoices._max.requiredPaymentCount ?? 1);
+          }
+
+          // Phát sự kiện hóa đơn đã thanh toán; luồng hợp đồng chỉ kích hoạt khi cờ bắt buộc đã đủ.
           if (currentInvoice.contractId) {
             await this.outboxService.publishLocal(tx, {
               eventType: BillingEventPatterns.INVOICE_PAID,
@@ -342,6 +365,7 @@ export class InvoicesService {
                 customerId: currentInvoice.customerId,
                 providerId,
                 amount: Number(currentInvoice.total),
+                requiredPaymentsComplete,
                 paymentMethod: 'CASH',
                 paidAt: now,
               },

@@ -160,6 +160,8 @@ export class CustomerPatterns {
         this.CONTRACTS + "create-prepayment-invoice";
     public static readonly CREATE_CONTRACT_DEPOSIT_INVOICE =
         this.CONTRACTS + "create-deposit-invoice";
+    public static readonly CHECK_CONTRACT_REQUIRED_PAYMENTS =
+        this.CONTRACTS + "check-contract-required-payments";
     public static readonly DELETE_CONTRACT_PREPAYMENT_INVOICE =
         this.CONTRACTS + "delete-prepayment-invoice";
     public static readonly CANCEL_CONTRACT_PREPAYMENT_INVOICE =

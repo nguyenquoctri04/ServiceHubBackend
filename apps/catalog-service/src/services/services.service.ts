@@ -188,6 +188,7 @@ export class ServicesService {
             id: true,
             name: true,
             serviceType: true,
+            billingRule: { select: { billingFrequency: true } },
             roomTypeId: true,
             roomType: {
               select: {
@@ -324,7 +325,7 @@ export class ServicesService {
           longitude: finalLng,
           status,
           serviceType: dto.serviceType || 'NORMAL',
-          requiresPrepayment: dto.requiresPrepayment ?? false,
+          requiresPrepayment: true,
           requiresContract: dto.requiresContract ?? true,
           contractTemplateId: dto.contractTemplateId,
           roomTypeId: dto.roomTypeId,
@@ -437,7 +438,7 @@ export class ServicesService {
       total,
       page: pageNum,
       limit: limitNum,
-      data,
+      data: data.map((service) => ({ ...service, requiresPrepayment: true })),
     };
   }
 
@@ -474,7 +475,7 @@ export class ServicesService {
       throw new RpcException({ status: 404, message: 'Service not found' });
     }
 
-    return service;
+    return { ...service, requiresPrepayment: true };
   }
 
   async updateService(providerId: string, serviceId: string, dto: UpdateServiceDto) {
@@ -568,7 +569,7 @@ export class ServicesService {
           ...(latitude !== undefined && { latitude }),
           ...(longitude !== undefined && { longitude }),
           ...(resolvedRoomTypeUpdate !== undefined && { roomTypeId: resolvedRoomTypeUpdate }),
-          ...(dto.requiresPrepayment !== undefined && { requiresPrepayment: dto.requiresPrepayment }),
+          requiresPrepayment: true,
           ...(dto.requiresContract !== undefined && { requiresContract: dto.requiresContract }),
           ...(dto.contractTemplateId !== undefined && { contractTemplateId: dto.contractTemplateId }),
           ...(nextStatus !== undefined && { status: nextStatus }),
@@ -671,7 +672,7 @@ export class ServicesService {
     const service = await this.prisma.service.findUnique({
       where: { id },
     });
-    return service;
+    return service ? { ...service, requiresPrepayment: true } : null;
   }
 
   async getServicePriceById(id: string) {
@@ -679,7 +680,7 @@ export class ServicesService {
       where: { id },
       include: { service: true }
     });
-    return price;
+    return price ? { ...price, service: { ...price.service, requiresPrepayment: true } } : null;
   }
 
   // Find nearest ACTIVE Property across entire system using Haversine

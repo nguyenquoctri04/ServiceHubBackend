@@ -127,15 +127,12 @@ export class CustomerInvoicesService {
 
         return invoices.map(({ items, payments, ledgerEntries, ...invoice }) => ({
             ...invoice,
-            isPrepayment:
-                contractsById.get(invoice.contractId)?.service?.billingRule
-                    ?.billingFrequency === "ONE_TIME",
+            isPrepayment: invoice.purpose === "CONTRACT_PREPAYMENT",
             paymentDeadlineAt: (() => {
                 const signedAt = contractsById.get(invoice.contractId)?.contract
                     ?.signedAt;
                 return signedAt &&
-                    contractsById.get(invoice.contractId)?.service?.billingRule
-                        ?.billingFrequency === "ONE_TIME"
+                    invoice.purpose === "CONTRACT_PREPAYMENT"
                     ? new Date(
                           new Date(signedAt).getTime() + 2 * 60 * 60 * 1000,
                       ).toISOString()
@@ -188,14 +185,37 @@ export class CustomerInvoicesService {
         }));
     }
 
+    async checkContractRequiredPayments(contractId: string) {
+        const invoices = await this.prisma.invoice.findMany({
+            where: {
+                contractId,
+                purpose: { in: ["CONTRACT_PREPAYMENT", "CONTRACT_DEPOSIT"] },
+            },
+            select: { status: true, requiredPaymentCount: true },
+        });
+        const expectedCount = invoices.reduce(
+            (max, invoice) => Math.max(max, invoice.requiredPaymentCount),
+            1,
+        );
+        return {
+            complete:
+                invoices.length >= expectedCount &&
+                invoices.filter((invoice) => invoice.status === "PAID").length >= expectedCount,
+            invoiceCount: invoices.length,
+            expectedCount,
+        };
+    }
+
     async createPrepaymentInvoice(input: {
         contractId: string;
         customerId: string;
         providerId: string;
-        servicePriceId: string;
-        quantity: number;
-        unit: string;
-        unitPrice: number;
+        items: Array<{
+            servicePriceId: string;
+            quantity: number;
+            unit: string;
+            unitPrice: number;
+        }>;
         requiredPaymentCount: number;
     }) {
         const existing = await this.prisma.invoice.findFirst({
@@ -204,9 +224,19 @@ export class CustomerInvoicesService {
         });
         if (existing) return existing;
 
-        const quantity = Number(input.quantity);
-        const unitPrice = Number(input.unitPrice);
-        const amount = quantity * unitPrice;
+        const items = input.items.map((item) => {
+            const quantity = Number(item.quantity);
+            const unitPrice = Number(item.unitPrice);
+            const amount = quantity * unitPrice;
+            if (!item.servicePriceId || !item.unit || !Number.isFinite(amount) || amount <= 0) {
+                throw new RpcException({ statusCode: 400, message: "Thông tin dòng hóa đơn trả trước không hợp lệ." });
+            }
+            return { ...item, quantity, unitPrice, amount };
+        });
+        const amount = items.reduce((total, item) => total + item.amount, 0);
+        if (!items.length || !Number.isFinite(amount) || amount <= 0) {
+            throw new RpcException({ statusCode: 400, message: "Hóa đơn trả trước phải có ít nhất một dịch vụ có giá trị hợp lệ." });
+        }
         const now = new Date();
         const month = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
 
@@ -225,16 +255,7 @@ export class CustomerInvoicesService {
                         requiredPaymentCount: input.requiredPaymentCount,
                         createdAt: now,
                         updatedAt: now,
-                        items: {
-                            create: {
-                                servicePriceId: input.servicePriceId,
-                                quantity,
-                                unit: input.unit,
-                                unitPrice,
-                                amount,
-                                createdAt: now,
-                            },
-                        },
+                        items: { create: items.map((item) => ({ ...item, createdAt: now })) },
                     },
                     select: { id: true, status: true },
                 });

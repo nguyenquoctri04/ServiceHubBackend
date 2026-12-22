@@ -584,6 +584,7 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
                         customerId: payment.invoice.customerId,
                         providerId: payment.invoice.providerId,
                         amount: Number(payment.invoice.total),
+                        requiredPaymentsComplete: true,
                         paymentMethod: 'TRANSFER',
                         paidAt,
                     },
@@ -695,6 +696,18 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
         }
         const durationStart = paymentKind === "PERIODIC" ? periodStartAt : contractStartAt;
         const durationEnd = paymentKind === "PERIODIC" ? periodEndAt : contractEndAt;
+        const isFinalContractPeriod = Boolean(
+            paymentKind === "PERIODIC" &&
+            periodEndAt &&
+            contractEndAt &&
+            startOfVietnamDay(periodEndAt).getTime() >=
+                startOfVietnamDay(contractEndAt).getTime(),
+        );
+        const finalTrancheHoldUntil = contractEndAt
+            ? startOfVietnamDay(
+                new Date(contractEndAt.getTime() + 3 * 24 * 60 * 60 * 1000),
+            )
+            : null;
         const durationDays = durationStart && durationEnd
             ? Math.max(1, Math.ceil((durationEnd.getTime() - durationStart.getTime()) / 86_400_000))
             : 1;
@@ -725,10 +738,18 @@ export class CustomerPaymentsService implements OnModuleInit, OnModuleDestroy {
                         ? Math.min(scheduledAt, durationEnd.getTime())
                         : scheduledAt,
                 );
-                const dueAt = startOfVietnamDay(scheduledDueAt);
+                let dueAt = startOfVietnamDay(scheduledDueAt);
+                const isFinalTranche = index === installmentCount;
+                if (
+                    isFinalTranche &&
+                    finalTrancheHoldUntil &&
+                    (paymentKind === "ONE_TIME" || isFinalContractPeriod)
+                ) {
+                    dueAt = finalTrancheHoldUntil;
+                }
                 tranches.push({
                     sequence: index + 1,
-                    kind: index === installmentCount ? "FINAL" : "INSTALLMENT",
+                    kind: isFinalTranche ? "FINAL" : "INSTALLMENT",
                     amount,
                     dueAt,
                 });

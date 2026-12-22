@@ -413,12 +413,12 @@ export class ViolationsService {
     const now = new Date();
     const isAllowedActive = contract.status === 'ACTIVE';
 
-    // Cho phép hợp đồng EXPIRED trong vòng 30 ngày để xử lý hậu kiểm bàn giao, hư hại tài sản và cọc
+    // Cho phép hợp đồng EXPIRED trong vòng 3 ngày để xử lý hậu kiểm bàn giao, hư hại tài sản và cọc
     let isAllowedExpired = false;
     if (contract.status === 'EXPIRED') {
       const expirationRefDate = contract.endDate ? new Date(contract.endDate) : new Date(contract.updatedAt);
       const diffMs = now.getTime() - expirationRefDate.getTime();
-      const maxPostContractMs = 30 * 24 * 60 * 60 * 1000;
+      const maxPostContractMs = 3 * 24 * 60 * 60 * 1000;
       if (diffMs <= maxPostContractMs) {
         isAllowedExpired = true;
       }
@@ -427,7 +427,7 @@ export class ViolationsService {
     if (!isAllowedActive && !isAllowedExpired) {
       throw new RpcException({
         statusCode: 400,
-        message: 'Chỉ có thể tạo báo cáo vi phạm đối với hợp đồng đang có hiệu lực (ACTIVE) hoặc hợp đồng vừa hết hạn (EXPIRED) trong vòng 30 ngày để xử lý bàn giao phòng và tiền cọc.',
+        message: 'Chỉ có thể tạo báo cáo vi phạm đối với hợp đồng đang có hiệu lực (ACTIVE) hoặc hợp đồng vừa hết hạn (EXPIRED) trong vòng 3 ngày để xử lý bàn giao phòng và tiền cọc.',
       });
     }
 

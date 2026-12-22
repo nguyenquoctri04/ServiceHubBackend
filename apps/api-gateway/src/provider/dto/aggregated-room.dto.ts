@@ -58,7 +58,8 @@ export class AggregatedRoomResponseDto {
   tenant?: TenantDto;
 
   @IsNumber()
-  debtAmount: number;
+  @IsOptional()
+  debtAmount: number | null;
 
   @IsOptional()
   contract?: ContractDto;

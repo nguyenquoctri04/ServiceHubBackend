@@ -23,6 +23,7 @@ export class CustomerViolationsController {
             description: string;
             occurredAt: string;
             evidenceUrls?: string[];
+            idempotencyKey: string;
         },
     ) {
         return this.service.createViolationReport(payload);
@@ -44,14 +45,14 @@ export class CustomerViolationsController {
 
     @MessagePattern({ cmd: CustomerPatterns.CANCEL_VIOLATION_REPORT })
     async cancelViolationReport(
-        @Payload() payload: { customerId: string; violationCaseId: string },
+        @Payload() payload: { customerId: string; violationCaseId: string; idempotencyKey: string },
     ) {
         return this.service.cancelViolationReport(payload);
     }
 
     @MessagePattern({ cmd: CustomerPatterns.CREATE_VIOLATION_APPEAL })
     async createViolationAppeal(
-        @Payload() payload: { customerId: string; violationCaseId: string; reason: string },
+        @Payload() payload: { customerId: string; violationCaseId: string; reason: string; idempotencyKey: string },
     ) {
         return this.service.createViolationAppeal(payload);
     }

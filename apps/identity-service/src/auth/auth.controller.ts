@@ -1,5 +1,6 @@
 import { Controller } from '@nestjs/common';
 import { MessagePattern, Payload } from '@nestjs/microservices';
+import { RpcReplayPolicy } from '@app/common';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
@@ -24,11 +25,13 @@ export class AuthController {
     return this.authService.changePassword(payload.userId, payload.currentPassword, payload.newPassword);
   }
 
+  @RpcReplayPolicy('FAIL_OPEN')
   @MessagePattern({ cmd: Patterns.AUTH_GET_USER_PROFILE })
   async getUserProfile(@Payload() payload: { userId: string }) {
     return await this.authService.getUserProfile(payload.userId);
   }
 
+  @RpcReplayPolicy('FAIL_CLOSED')
   @MessagePattern({cmd: Patterns.CHECK_USER_ACTIVE})
   async checkUserActive(@Payload() data: {userId: string}) {
     return await this.authService.checkUserActive(data.userId);

@@ -1,8 +1,24 @@
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
-import { BillingEventPatterns, CommandPatterns, ComplianceEventPatterns, ContractEventPatterns, DEFAULT_TENANT_SCOPE, deriveCommandIdempotencyKey, NotificationPatterns, OutboxService, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, ViolationEventPatterns, scrubPiiPermanently } from "@app/common";
+import {
+    BillingEventPatterns,
+    CommandPatterns,
+    ComplianceEventPatterns,
+    ContractEventPatterns,
+    DEFAULT_TENANT_SCOPE,
+    DomainIdempotencyService,
+    NotificationPatterns,
+    OutboxService,
+    ProviderBillingPatterns,
+    ProviderIdentityPatterns,
+    SecureRpcService,
+    ViolationEventPatterns,
+    canonicalJson,
+    deriveCommandIdempotencyKey,
+    scrubPiiPermanently,
+} from "@app/common";
 import { ContractProjectionProducerService } from "../projections/contract-projection-producer.service";
 import { AppealStatus, Prisma, RestrictionScopeType, ViolationActionType } from "@prisma/client-contract";
 import { PrismaService } from "../prisma/prisma.service";
@@ -27,6 +43,7 @@ export class CustomerViolationsService {
         @Inject("BILLING_SERVICE") private readonly billingClient: ClientProxy,
         private readonly secureRpc: SecureRpcService,
         private readonly outboxService: OutboxService,
+        private readonly idempotency: DomainIdempotencyService,
         @Optional() private readonly syncProducer?: ContractProjectionProducerService,
     ) { }
 
@@ -90,7 +107,26 @@ export class CustomerViolationsService {
         description: string;
         occurredAt: string;
         evidenceUrls?: string[];
+        idempotencyKey: string;
     }) {
+        const requestHash = createHash("sha256").update(canonicalJson({
+            customerId: data.customerId,
+            contractId: data.contractId,
+            serviceId: data.serviceId,
+            violationRuleId: data.violationRuleId,
+            description: data.description,
+            occurredAt: data.occurredAt,
+            evidenceUrls: [...new Set(data.evidenceUrls ?? [])],
+        })).digest("hex");
+        const replay = await this.idempotency.replayExisting({
+            prisma: this.prisma,
+            scope: "contract.customer.violation-report.create.v1",
+            actorId: data.customerId,
+            key: data.idempotencyKey,
+            requestHash,
+        });
+        if (replay) return replay.body;
+
         const contract = await this.prisma.contract.findFirst({
             where: {
                 id: data.contractId,
@@ -212,7 +248,14 @@ export class CustomerViolationsService {
             });
         }
 
-        const violation = await this.prisma.$transaction(async (tx) => {
+        const result = await this.idempotency.executeShortAtomicTx({
+            prisma: this.prisma,
+            scope: "contract.customer.violation-report.create.v1",
+            actorId: data.customerId,
+            key: data.idempotencyKey,
+            requestHash,
+            ttlSeconds: 60 * 60 * 24,
+            handler: async (tx) => {
             await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`violation-report:${contract.id}:${contract.customerId}`}, 0)) IS NULL AS "lockResult"`;
 
             const existingReport = await tx.violationCase.findFirst({
@@ -231,7 +274,7 @@ export class CustomerViolationsService {
                 });
             }
 
-            return tx.violationCase.create({
+            const violation = await tx.violationCase.create({
                 data: {
                     violationRuleId: rule.id,
                     contractId: contract.id,
@@ -249,9 +292,11 @@ export class CustomerViolationsService {
                 },
                 include: { violationRule: true, evidence: true },
             });
+            return { statusCode: 200, body: violation };
+            },
         });
 
-        return violation;
+        return result.body;
     }
 
     async getViolationReports(data: {
@@ -350,15 +395,21 @@ export class CustomerViolationsService {
         return this.toCustomerReport(item, data.customerId);
     }
 
-    async cancelViolationReport(data: { customerId: string; violationCaseId: string }) {
+    async cancelViolationReport(data: { customerId: string; violationCaseId: string; idempotencyKey: string }) {
+        const requestHash = createHash("sha256").update(canonicalJson({ customerId: data.customerId, violationCaseId: data.violationCaseId })).digest("hex");
+        const scope = "contract.customer.violation-report.cancel.v1";
+        const replay = await this.idempotency.replayExisting({ prisma: this.prisma, scope, actorId: data.customerId, key: data.idempotencyKey, requestHash });
+        if (replay) return replay.body;
         const item = await this.prisma.violationCase.findFirst({
             where: { id: data.violationCaseId, reportedBy: data.customerId },
             select: { id: true, status: true, contractId: true },
         });
         if (!item) throw new RpcException({ statusCode: 404, message: "Không tìm thấy báo cáo do bạn gửi." });
 
-        if (item.status === "REPORTED") {
-            await this.prisma.$transaction(async (tx) => {
+        const result = await this.idempotency.executeShortAtomicTx({
+            prisma: this.prisma, scope, actorId: data.customerId, key: data.idempotencyKey, requestHash, ttlSeconds: 86400,
+            handler: async (tx) => {
+            if (item.status === "REPORTED") {
                 const cancelled = await tx.violationCase.updateMany({
                     where: { id: item.id, reportedBy: data.customerId, status: "REPORTED" },
                     data: { status: "CANCELLED", updatedAt: new Date() },
@@ -377,23 +428,31 @@ export class CustomerViolationsService {
                     eventType: ViolationEventPatterns.CASE_RESOLVED,
                     payload: { violationCaseId: item.id, contractId: item.contractId, status: "CANCELLED" },
                 });
-            });
-        } else if (item.status !== "CANCELLED") {
+            } else if (item.status !== "CANCELLED") {
             throw new RpcException({ statusCode: 409, message: "Chỉ có thể hủy báo cáo đang chờ xử lý." });
         }
 
-        return { success: true, status: "CANCELLED" };
+            return { statusCode: 200, body: { success: true, status: "CANCELLED" } };
+            },
+        });
+        return result.body;
     }
 
     async createViolationAppeal(data: {
         customerId: string;
         violationCaseId: string;
         reason: string;
+        idempotencyKey: string;
     }) {
         const reason = data.reason?.trim();
         if (!reason || reason.length > 4000) {
             throw new RpcException({ statusCode: 400, message: "Lý do yêu cầu xem lại phải có từ 1 đến 4000 ký tự." });
         }
+
+        const requestHash = createHash("sha256").update(canonicalJson({ customerId: data.customerId, violationCaseId: data.violationCaseId, reason })).digest("hex");
+        const scope = "contract.customer.violation-appeal.create.v1";
+        const replay = await this.idempotency.replayExisting({ prisma: this.prisma, scope, actorId: data.customerId, key: data.idempotencyKey, requestHash });
+        if (replay) return replay.body;
 
         const violation = await this.prisma.violationCase.findFirst({
             where: {
@@ -414,7 +473,9 @@ export class CustomerViolationsService {
             throw new RpcException({ statusCode: 409, message: "Chỉ có thể yêu cầu không đồng ý khi báo cáo chưa được xử lý." });
         }
 
-        const appeal = await this.prisma.$transaction(async (tx) => {
+        const result = await this.idempotency.executeShortAtomicTx({
+            prisma: this.prisma, scope, actorId: data.customerId, key: data.idempotencyKey, requestHash, ttlSeconds: 86400,
+            handler: async (tx) => {
             const currentCase = await tx.violationCase.findFirst({
                 where: {
                     id: violation.id,
@@ -435,10 +496,10 @@ export class CustomerViolationsService {
                     status: { in: [AppealStatus.PENDING, AppealStatus.APPROVED] },
                 },
             });
-            if (existing) return existing;
+            if (existing) return { statusCode: 200, body: { success: true, appeal: existing, conversation: null } };
 
             const now = new Date();
-            return tx.violationAppeal.create({
+            const appeal = await tx.violationAppeal.create({
                 data: {
                     violationCaseId: violation.id,
                     appellantId: data.customerId,
@@ -448,9 +509,10 @@ export class CustomerViolationsService {
                     updatedAt: now,
                 },
             });
-        }, { isolationLevel: "Serializable" });
-
-        return { success: true, appeal, conversation: null };
+            return { statusCode: 200, body: { success: true, appeal, conversation: null } };
+            },
+        });
+        return result.body;
     }
 
     async listAdminViolationAppeals() {

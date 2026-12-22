@@ -1,5 +1,5 @@
-import { SecureRpcService } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
+import { GatewayProxyService } from '../../../proxy/gateway-proxy.service';
 import {
     CreateServiceBookingDto,
     GetCustomerServicesDto,
@@ -17,7 +17,7 @@ export class CustomerContractsService {
         @Inject("SIGNATURE_SERVICE")
         private readonly signatureClient: ClientProxy,
 
-        private readonly secureRpc: SecureRpcService,
+        private readonly proxy: GatewayProxyService,
 
         private readonly auditEmitter: AuditEmitterService,
     ) {}
@@ -26,15 +26,17 @@ export class CustomerContractsService {
         customerId: string,
         fromEmail: string,
         dto: CreateServiceBookingDto,
-    ): Promise<boolean> {
+        idempotencyKey: string,
+    ) {
 
-        const result = await this.secureRpc.send<boolean>(
+        const result = await this.proxy.send<boolean>(
             this.contractClient,
             { cmd: CustomerPatterns.CREATE_SERVICE_BOOKING },
             {
                 ...dto,
                 customerId,
                 fromEmail,
+                idempotencyKey,
             },
         );
 
@@ -55,7 +57,7 @@ export class CustomerContractsService {
     }
 
     async getUsedServices(customerId: string, query: GetCustomerServicesDto) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.contractClient,
             { cmd: CustomerPatterns.GET_USED_SERVICES },
             {
@@ -71,7 +73,7 @@ export class CustomerContractsService {
     }
 
     async getUsedServiceDetail(customerId: string, contractId: string) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.contractClient,
             { cmd: CustomerPatterns.GET_USED_SERVICE_DETAIL },
             { customerId, contractId },
@@ -79,18 +81,18 @@ export class CustomerContractsService {
     }
 
     async confirmContractTerms(customerId: string, contractId: string) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.contractClient,
             { cmd: CustomerPatterns.CONFIRM_CONTRACT_TERMS },
             { customerId, contractId },
         );
     }
 
-    async cancelService(customerId: string, contractId: string) {
-        return this.secureRpc.send(
+    async cancelService(customerId: string, contractId: string, idempotencyKey: string) {
+        return this.proxy.send(
             this.contractClient,
             { cmd: CustomerPatterns.CANCEL_CUSTOMER_CONTRACT },
-            { customerId, contractId },
+            { customerId, contractId, idempotencyKey },
         );
     }
 
@@ -98,18 +100,19 @@ export class CustomerContractsService {
         customerId: string,
         contractId: string,
         requestedEndDate: string,
+        idempotencyKey: string,
     ) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.contractClient,
             { cmd: CustomerPatterns.CREATE_CONTRACT_RENEWAL_REQUEST },
-            { customerId, contractId, requestedEndDate },
+            { customerId, contractId, requestedEndDate, idempotencyKey },
         );
     }
 
     async viewContract(contractId: string, identityId: string) {
         // Ném lỗi ngay tại đây nếu không có quyền hoặc file bị đổi —
         // KHÔNG bao giờ đi tới bước trả pdfUrl trong 2 trường hợp đó.
-        const fileInfo = await this.secureRpc.send<{
+        const fileInfo = await this.proxy.send<{
             contractId: string;
             contractFileId: string;
             pdfUrl: string;
@@ -119,7 +122,7 @@ export class CustomerContractsService {
             { contractId, identityId },
         );
 
-        const signatures = await this.secureRpc.send(
+        const signatures = await this.proxy.send(
             this.signatureClient,
             { cmd: CustomerPatterns.VERIFY_CONTRACT },
             { contractFileId: fileInfo.contractFileId },

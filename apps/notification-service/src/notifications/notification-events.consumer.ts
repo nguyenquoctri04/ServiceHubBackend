@@ -7,6 +7,7 @@ import {
   ComplianceEventPatterns,
   ContractEventPatterns,
   EventEnvelope,
+  normalizeEventEnvelope,
   InboxService,
   MeteringEventPatterns,
   ProviderIdentityPatterns,
@@ -421,7 +422,8 @@ export class NotificationEventsService {
     return Array.from(userIds);
   }
 
-  async executeDomainEventDelivery(envelope: EventEnvelope<any>): Promise<number> {
+  async executeDomainEventDelivery(rawEnvelope: EventEnvelope<any>): Promise<number> {
+    const envelope = normalizeEventEnvelope<any>(rawEnvelope);
     const eventType = envelope?.eventType || (envelope as any)?.type;
     if (!eventType) return 0;
     const spec = NOTIFICATION_EVENT_SPECS[eventType];
@@ -478,7 +480,8 @@ export class NotificationEventsService {
     return recipients.length;
   }
 
-  async handleDomainEvent(envelope: EventEnvelope<any>): Promise<void> {
+  async handleDomainEvent(rawEnvelope: EventEnvelope<any>): Promise<void> {
+    const envelope = normalizeEventEnvelope<any>(rawEnvelope);
     if (process.env.NOTIFICATION_OUTBOX_CONSUMER_ENABLED === 'false') {
       return;
     }

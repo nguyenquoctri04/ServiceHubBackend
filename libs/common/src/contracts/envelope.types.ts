@@ -473,19 +473,24 @@ export interface NormalizedEventEnvelope<T = any> {
   id: string;
   eventType: string;
   source: string;
+  subject?: string | null;
   orderingKey?: string;
   aggregateType?: string;
   aggregateId?: string;
   aggregateRevision?: number;
+  streamName?: string | null;
+  streamSequence?: string | null;
   occurredAt?: string;
   correlationId?: string;
+  providerId?: string | null;
   sagaId?: string | null;
   payload: T;
 }
 
 /**
  * Dual-reads CloudEvents 1.0 lowercase wire envelopes (`type`, `data`, `orderingkey`,
- * `aggregateid`, `aggregatetype`, `aggregaterevision`, `time`, `correlationid`, `sagaid`)
+ * `aggregateid`, `aggregatetype`, `aggregaterevision`, `streamname`, `streamsequence`,
+ * `time`, `correlationid`, `providerid`, `sagaid`)
  * and legacy camelCase `EventEnvelope` (`eventType`, `payload`, `orderingKey`, ...).
  * Preserves non-UUID `aggregateId` values used in unit tests without throwing.
  */
@@ -494,26 +499,36 @@ export function normalizeEventEnvelope<T = any>(raw: any): NormalizedEventEnvelo
   const eventType = String(raw?.type || raw?.eventType || '');
   const source = String(raw?.source || '');
   const id = String(raw?.id || '');
+  const subject = raw?.subject;
   const orderingKey = raw?.orderingkey ?? raw?.orderingKey;
   const aggregateType = raw?.aggregatetype ?? raw?.aggregateType;
   const aggregateId = raw?.aggregateid ?? raw?.aggregateId;
   const rawRev = raw?.aggregaterevision ?? raw?.aggregateRevision;
   const aggregateRevision =
     typeof rawRev === 'number' && Number.isFinite(rawRev) ? rawRev : undefined;
+  const streamName = raw?.streamname ?? raw?.streamName;
+  const rawStreamSeq = raw?.streamsequence ?? raw?.streamSequence;
+  const streamSequence =
+    rawStreamSeq === undefined || rawStreamSeq === null ? rawStreamSeq : String(rawStreamSeq);
   const occurredAt = raw?.time ?? raw?.occurredAt ?? raw?.timestamp;
   const correlationId = raw?.correlationid ?? raw?.correlationId;
+  const providerId = raw?.providerid ?? raw?.providerId;
   const sagaId = raw?.sagaid ?? raw?.sagaId ?? (payload as any)?.sagaId ?? null;
 
   return {
     id,
     eventType,
     source,
+    ...(subject !== undefined ? { subject } : {}),
     ...(orderingKey !== undefined ? { orderingKey: String(orderingKey) } : {}),
     ...(aggregateType !== undefined ? { aggregateType: String(aggregateType) } : {}),
     ...(aggregateId !== undefined ? { aggregateId: String(aggregateId) } : {}),
     ...(aggregateRevision !== undefined ? { aggregateRevision } : {}),
+    ...(streamName !== undefined ? { streamName } : {}),
+    ...(streamSequence !== undefined ? { streamSequence } : {}),
     ...(occurredAt !== undefined ? { occurredAt: String(occurredAt) } : {}),
     ...(correlationId !== undefined ? { correlationId: String(correlationId) } : {}),
+    ...(providerId !== undefined ? { providerId } : {}),
     sagaId,
     payload,
   };

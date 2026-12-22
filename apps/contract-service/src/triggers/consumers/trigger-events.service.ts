@@ -16,19 +16,18 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { InboxService } from '@app/common/reliability/inbox.service';
 import { OutboxService } from '@app/common/reliability/outbox.service';
+import type { EventEnvelope } from '@app/common';
+export type { EventEnvelope };
 import { DisputeFreezeService } from '../dispute/dispute-freeze.service';
 import { TriggerExecutionLedgerService } from '../ledger/trigger-execution-ledger.service';
 import { BusinessHoursFilter } from '../scheduler/business-hours.filter';
-import { TriggerExecutionStatus, ContractStatus, ViolationCaseStatus, ViolationTargetType, ContractFreezeReasonType } from '@prisma/client-contract';
-
-export interface EventEnvelope<T = any> {
-  id: string;
-  eventType: string;
-  source: string;
-  orderingKey?: string;
-  payload: T;
-  timestamp: string;
-}
+import {
+  ContractFreezeReasonType,
+  ContractStatus,
+  TriggerExecutionStatus,
+  ViolationCaseStatus,
+  ViolationTargetType,
+} from '@prisma/client-contract';
 
 @Injectable()
 export class TriggerEventsService {
@@ -482,15 +481,18 @@ export class TriggerEventsService {
     }
 
     try {
-      await this.disputeFreezeService.unfreezeContractTriggers(
-        contractId,
-        resolvedBy || 'system',
-        notes,
-        disputeId ? ContractFreezeReasonType.DISPUTE : ContractFreezeReasonType.COMPLIANCE,
-        disputeId || violationCaseId,
-      );
+      const appealApproved = outcome === 'APPROVED' || decision === 'APPROVED';
+      if (disputeId || (appealApproved && violationCaseId)) {
+        await this.disputeFreezeService.unfreezeContractTriggers(
+          contractId,
+          resolvedBy || 'system',
+          notes,
+          disputeId ? ContractFreezeReasonType.DISPUTE : ContractFreezeReasonType.COMPLIANCE,
+          disputeId || violationCaseId,
+        );
+      }
 
-      if ((outcome === 'APPROVED' || decision === 'APPROVED') && appealId) {
+      if (appealApproved && appealId) {
         const appealTrigger = await this.prisma.triggerDefinition.findUnique({
           where: { code: 'TRIG_APPEAL_RESOLVED' },
           include: {

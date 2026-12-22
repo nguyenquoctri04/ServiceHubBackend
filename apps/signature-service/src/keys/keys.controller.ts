@@ -23,18 +23,16 @@ export class KeysController {
         @Payload()
         payload: {
             identityId: string;
-            name: string;
-            email: string;
             passphrase?: string;
             expiresIn?: string;
+            idempotencyKey: string;
         },
     ) {
         return this.service.createKey({
             identityId: payload.identityId,
-            name: payload.name,
-            email: payload.email,
             passphrase: payload.passphrase,
             expiresIn: payload.expiresIn,
+            idempotencyKey: payload.idempotencyKey,
         });
     }
 }

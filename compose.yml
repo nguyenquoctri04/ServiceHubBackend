@@ -81,6 +81,12 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('fs');const ok=fs.existsSync('/proc/1/cmdline')&&fs.readFileSync('/proc/1/cmdline','utf8').includes('node');process.exit(ok?0:1);"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
     networks:
       - servicehub-net
     develop:
@@ -117,6 +123,12 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('fs');const ok=fs.existsSync('/proc/1/cmdline')&&fs.readFileSync('/proc/1/cmdline','utf8').includes('node');process.exit(ok?0:1);"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
     networks:
       - servicehub-net
     develop:
@@ -152,6 +164,12 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('fs');const ok=fs.existsSync('/proc/1/cmdline')&&fs.readFileSync('/proc/1/cmdline','utf8').includes('node');process.exit(ok?0:1);"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
     networks:
       - servicehub-net
     develop:
@@ -189,6 +207,12 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('fs');const ok=fs.existsSync('/proc/1/cmdline')&&fs.readFileSync('/proc/1/cmdline','utf8').includes('node');process.exit(ok?0:1);"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
     networks:
       - servicehub-net
     develop:
@@ -224,6 +248,12 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('fs');const ok=fs.existsSync('/proc/1/cmdline')&&fs.readFileSync('/proc/1/cmdline','utf8').includes('node');process.exit(ok?0:1);"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
     networks:
       - servicehub-net
     develop:
@@ -300,6 +330,12 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('fs');const ok=fs.existsSync('/proc/1/cmdline')&&fs.readFileSync('/proc/1/cmdline','utf8').includes('node');process.exit(ok?0:1);"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
     networks:
       - servicehub-net
     develop:

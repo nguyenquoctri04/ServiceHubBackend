@@ -253,7 +253,7 @@ describe('TriggerEventsService', () => {
         eventType: ViolationEventPatterns.APPEAL_RESOLVED,
         source: 'urn:servicehub:contract-service',
         timestamp: new Date().toISOString(),
-        payload: { contractId: 'cont-99', resolvedBy: 'arbitrator@servicehub.vn', notes: 'Đã hòa giải' },
+        payload: { contractId: 'cont-99', resolvedBy: 'arbitrator@servicehub.vn', notes: 'Đã hòa giải', outcome: 'APPROVED', violationCaseId: 'vc-99' },
       };
 
       await service.handleDisputeResolved(envelope);
@@ -263,7 +263,7 @@ describe('TriggerEventsService', () => {
         'arbitrator@servicehub.vn',
         'Đã hòa giải',
         'COMPLIANCE',
-        undefined,
+        'vc-99',
       );
       expect(mockInbox.markProcessed).toHaveBeenCalledWith(mockPrisma, 'trigger-dispute-resolved-consumer', 'evt-disp-res-1');
     });

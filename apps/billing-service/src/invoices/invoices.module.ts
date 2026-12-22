@@ -12,6 +12,7 @@ import { BillingOutboxWorker } from './billing-outbox.worker';
 import { BillingMaintenanceWorker } from './billing-maintenance.worker';
 import { BillingDomainEventsConsumer } from './billing-domain-events.consumer';
 import { RecurringInvoiceWorker } from './recurring-invoice.worker';
+import { OperationsController } from '../operations/operations.controller';
 
 const clientQueues: Record<string, string> = {
   CONTRACT_SERVICE: SERVICE_QUEUES.CONTRACT,
@@ -34,7 +35,7 @@ const clientQueues: Record<string, string> = {
     PaymentsModule,
     PayOSModule,
   ],
-  controllers: [InvoicesController, CustomerInvoicesController],
+  controllers: [InvoicesController, CustomerInvoicesController, OperationsController],
   providers: [InvoicesService, CustomerInvoicesService, BillingOutboxWorker, BillingMaintenanceWorker, BillingDomainEventsConsumer, RecurringInvoiceWorker],
   exports: [InvoicesService, CustomerInvoicesService],
 })

@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
 import { ContractStatus, Contract, ContractTemplate, Term, Prisma, RestrictionScopeType, RenewalRequestStatus } from '@prisma/client-contract';
-import { BillingEventPatterns, CatalogPatterns, CommandPatterns, DEFAULT_TENANT_SCOPE, deriveCommandIdempotencyKey, InboxConsumerNames, NotificationPatterns, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, ServiceEventSources, OutboxService, InboxService, ContractEventPatterns, EventEnvelope, RedisService, tryAcquireRedisLock, releaseRedisLock, canonicalizeJson, normalizeEventEnvelope } from '@app/common';
+import { BillingEventPatterns, CatalogPatterns, CommandPatterns, DEFAULT_TENANT_SCOPE, deriveCommandIdempotencyKey, InboxConsumerNames, NotificationPatterns, ProviderBillingPatterns, ProviderIdentityPatterns, SecureRpcService, ServiceEventSources, OutboxService, InboxService, ContractEventPatterns, EventEnvelope, RedisService, tryAcquireRedisLock, releaseRedisLock, canonicalizeJson, normalizeEventEnvelope, ServiceHubErrorCode } from '@app/common';
 import { CustomerPatterns } from '@app/common/constants/customer.patterns';
 import { createHash, randomUUID } from 'node:crypto';
 import { ContractPdfRendererService } from './contract-pdf-renderer.service';
@@ -3308,13 +3308,16 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
           throw new RpcException({ statusCode: 409, message: 'Khóa idempotency không thuộc tài khoản hiện tại.' });
         }
         if (existing.requestHash !== requestHash) {
-          throw new RpcException({ statusCode: 409, message: 'Yêu cầu trùng khóa idempotency nhưng nội dung đã thay đổi.' });
+          throw new RpcException({ statusCode: 422, errorCode: ServiceHubErrorCode.IDEMPOTENCY_KEY_REUSED, message: 'Idempotency-Key was already used with a different request payload.', retryable: false });
         }
         if (existing.status === 'COMPLETED' && existing.responseSnapshot != null) {
           return existing.responseSnapshot as unknown as T;
         }
         if (existing.status === 'PROCESSING' || existing.status === 'IN_PROGRESS') {
-          throw new RpcException({ statusCode: 409, message: 'Yêu cầu gia hạn trước đó đang được xử lý. Vui lòng thử lại sau giây lát.' });
+          throw new RpcException({ statusCode: 409, errorCode: ServiceHubErrorCode.IDEMPOTENCY_IN_PROGRESS, message: 'The request with this Idempotency-Key is still processing.', retryable: true, retryAfterMs: 1000 });
+        }
+        if (existing.status === 'UNKNOWN') {
+          throw new RpcException({ statusCode: 503, errorCode: ServiceHubErrorCode.OPERATION_OUTCOME_UNKNOWN, message: 'The previous renewal request may have completed. Check its result before retrying.', outcome: 'UNKNOWN', retryable: false });
         }
         await this.prisma.idempotencyRecord.update({
           where: { scope_actorId_tenantScope_key: { scope, actorId: normalizedActorId, tenantScope, key: normalizedKey } },
@@ -3347,24 +3350,15 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
         });
       } catch (err: any) {
         if (err?.code === 'P2002') {
-          throw new RpcException({ statusCode: 409, message: 'Yêu cầu trùng khóa idempotency đang được xử lý.' });
+          throw new RpcException({ statusCode: 409, errorCode: ServiceHubErrorCode.IDEMPOTENCY_IN_PROGRESS, message: 'The request with this Idempotency-Key is still processing.', retryable: true, retryAfterMs: 1000 });
         }
         throw err;
       }
     }
 
+    let result: T;
     try {
-      const result = await fn();
-      await this.prisma.idempotencyRecord.update({
-        where: { scope_actorId_tenantScope_key: { scope, actorId: normalizedActorId, tenantScope, key: normalizedKey } },
-        data: {
-          status: 'COMPLETED',
-          responseSnapshot: JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue,
-        },
-      }).catch((err) => {
-        this.logger.warn(`[runWithIdempotency] Không thể lưu responseSnapshot (${scope}/${normalizedKey}): ${err?.message || err}`);
-      });
-      return result;
+      result = await fn();
     } catch (error) {
       await this.prisma.idempotencyRecord.update({
         where: { scope_actorId_tenantScope_key: { scope, actorId: normalizedActorId, tenantScope, key: normalizedKey } },
@@ -3372,6 +3366,24 @@ export class ProviderContractsService implements OnModuleInit, OnModuleDestroy {
       }).catch(() => undefined);
       throw error;
     }
+
+    try {
+      await this.prisma.idempotencyRecord.update({
+        where: { scope_actorId_tenantScope_key: { scope, actorId: normalizedActorId, tenantScope, key: normalizedKey } },
+        data: {
+          status: 'COMPLETED',
+          responseSnapshot: JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue,
+        },
+      });
+    } catch (err: any) {
+      await this.prisma.idempotencyRecord.update({
+        where: { scope_actorId_tenantScope_key: { scope, actorId: normalizedActorId, tenantScope, key: normalizedKey } },
+        data: { status: 'UNKNOWN', lastErrorCode: ServiceHubErrorCode.OPERATION_OUTCOME_UNKNOWN },
+      }).catch((markErr) => this.logger.error(`[runWithIdempotency] Could not mark outcome UNKNOWN (${scope}): ${markErr?.message || err}`));
+      this.logger.error(`[runWithIdempotency] Business operation completed but response snapshot could not be saved (${scope}): ${err?.message || err}`);
+      throw new RpcException({ statusCode: 503, errorCode: ServiceHubErrorCode.OPERATION_OUTCOME_UNKNOWN, message: 'The renewal operation may have completed. Check the contract list before retrying.', outcome: 'UNKNOWN', retryable: false });
+    }
+    return result;
   }
 
   private async createRenewalDraftInTransaction(

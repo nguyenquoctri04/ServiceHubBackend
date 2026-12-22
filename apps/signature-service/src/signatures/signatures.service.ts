@@ -1,4 +1,4 @@
-import { Inject, Injectable, Optional } from "@nestjs/common";
+import { ConflictException, Inject, Injectable, Optional, ServiceUnavailableException } from "@nestjs/common";
 import { ClientProxy } from "@nestjs/microservices";
 import { RpcException } from "@nestjs/microservices";
 import {
@@ -11,11 +11,13 @@ import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { PrismaService } from "../prisma/prisma.service";
 import { KeysService } from "../keys/keys.service";
 import { SignatureProjectionService } from "../projections/signature-projection.service";
+import { DomainIdempotencyService, ServiceHubErrorCode } from "@app/common";
 
 const execFileAsync = promisify(execFile);
 
@@ -39,6 +41,7 @@ export class SignaturesService {
         private readonly contractClient: ClientProxy,
 
         private readonly secureRpc: SecureRpcService,
+        private readonly idempotency: DomainIdempotencyService,
 
         @Optional()
         private readonly outboxService?: OutboxService,
@@ -51,11 +54,20 @@ export class SignaturesService {
         identityId: string;
         contractFileId: string;
         passphrase: string;
+        idempotencyKey: string;
     }) {
-        const { identityId, contractFileId, passphrase } = input;
+        const { identityId, contractFileId, passphrase, idempotencyKey } = input;
+        if (!idempotencyKey) {
+            throw new RpcException({ statusCode: 400, message: "Idempotency-Key is required." });
+        }
+        const requestHash = createHash("sha256").update(contractFileId).digest("hex");
+        let claimGeneration: bigint | undefined;
+        let signingStarted = false;
+        let operationCompleted = false;
 
         // (1) Lấy hash (đã được contract-service tự verify khớp file thật)
         // + xác thực quyền ký.
+        try {
         const fileInfo = await this.secureRpc.send<ContractFileForSigning>(
             this.contractClient,
             { cmd: CustomerPatterns.GET_CONTRACT_FILE_HASH_FOR_SIGNING },
@@ -114,9 +126,48 @@ export class SignaturesService {
             });
         }
 
+        // Do read-only authorization and key checks before claiming the operation.
+        // A dependency outage here has no side effect, so the caller can retry safely.
+        const claim = await this.idempotency.claimExternalOperation({
+            prisma: this.prisma,
+            scope: "signature.sign-contract.v1",
+            actorId: identityId,
+            key: idempotencyKey,
+            requestHash,
+            ownerToken: randomUUID(),
+            leaseSeconds: 180,
+            ttlSeconds: 24 * 60 * 60,
+            allowLeaseReclaim: false,
+        });
+        if (claim.state === "COMPLETED") return claim.body;
+        if (claim.state === "FAILED_FINAL") {
+            throw new RpcException({ statusCode: claim.statusCode, errorCode: claim.errorCode, message: "The previous signing request failed permanently." });
+        }
+        if (claim.state === "UNKNOWN") {
+            throw new RpcException(new ServiceUnavailableException({
+                statusCode: 503,
+                errorCode: ServiceHubErrorCode.OPERATION_OUTCOME_UNKNOWN,
+                message: "Signing outcome is unknown and must be checked before retrying.",
+                outcome: "UNKNOWN",
+                retryable: false,
+            }));
+        }
+        if (claim.state === "IN_PROGRESS") {
+            throw new RpcException(new ConflictException({
+                statusCode: 409,
+                errorCode: ServiceHubErrorCode.IDEMPOTENCY_IN_PROGRESS,
+                message: "Signing request is already in progress.",
+                retryable: true,
+                retryAfterMs: claim.retryAfterMs,
+            }));
+        }
+        const generation = claim.claimGeneration;
+        claimGeneration = generation;
+
         const tempHome = path.join("/tmp/signature-service/sign", randomUUID());
 
         try {
+            signingStarted = true;
             await mkdir(tempHome, { recursive: true, mode: 0o700 });
 
             const keyFile = path.join(tempHome, "key.asc");
@@ -303,11 +354,31 @@ export class SignaturesService {
                     });
             }
 
-            return {
+            const result = {
                 id: signature.id,
                 contractFileId: signature.contractFileId,
                 signedAt: signature.signedAt.toISOString(),
             };
+            const completed = await this.prisma.$transaction((tx) => this.idempotency.completeExternalOperation(tx, {
+                scope: "signature.sign-contract.v1",
+                actorId: identityId,
+                key: idempotencyKey,
+                claimGeneration: generation,
+                statusCode: 200,
+                body: result,
+                operationId: signature.id,
+            }));
+            if (!completed) {
+                throw new RpcException(new ServiceUnavailableException({
+                    statusCode: 503,
+                    errorCode: ServiceHubErrorCode.OPERATION_OUTCOME_UNKNOWN,
+                    message: "Signature was stored but its request result could not be committed.",
+                    outcome: "UNKNOWN",
+                    retryable: false,
+                }));
+            }
+            operationCompleted = true;
+            return result;
         } catch (error: unknown) {
             if (error instanceof RpcException) throw error;
 
@@ -319,6 +390,27 @@ export class SignaturesService {
             });
         } finally {
             await rm(tempHome, { recursive: true, force: true });
+        }
+        } catch (error: unknown) {
+            if (claimGeneration !== undefined && !operationCompleted) {
+                const raw = error instanceof RpcException ? error.getError() : undefined;
+                const statusCode = typeof raw === "object" && raw && "statusCode" in raw ? Number((raw as any).statusCode) : 500;
+                const errorCode = typeof raw === "object" && raw && "errorCode" in raw ? String((raw as any).errorCode) : ServiceHubErrorCode.INTERNAL_ERROR;
+                const persist = signingStarted
+                    ? this.idempotency.markUnknownExternalOperation(this.prisma, {
+                        scope: "signature.sign-contract.v1", actorId: identityId,
+                        key: idempotencyKey, claimGeneration: claimGeneration!,
+                    })
+                    : this.prisma.$transaction((tx) => this.idempotency.failFinalExternalOperation(tx, {
+                        scope: "signature.sign-contract.v1", actorId: identityId,
+                        key: idempotencyKey, claimGeneration: claimGeneration!, statusCode, errorCode,
+                        body: { message: error instanceof Error ? error.message : "Signing failed." },
+                    }));
+                await persist.catch((persistError) => console.error("[SignaturesService] Could not persist signing outcome", persistError));
+            }
+            if (error instanceof RpcException) throw error;
+            console.error("[SignaturesService.signContract]", error);
+            throw new RpcException({ statusCode: 500, message: "KhÃ´ng thá»ƒ kÃ½ file há»£p Ä‘á»“ng." });
         }
     }
 

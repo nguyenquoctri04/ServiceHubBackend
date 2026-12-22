@@ -89,7 +89,7 @@ export class AuditEventsService {
 
   async handleAuditEvent(rawEnvelope: EventEnvelope<Record<string, any>>) {
     const envelope = normalizeEventEnvelope<Record<string, any>>(rawEnvelope);
-    if (!envelope.id || !envelope.eventType) {
+    if (!envelope?.id || !envelope?.eventType) {
       return { skipped: true, reason: 'INVALID_ENVELOPE' };
     }
 

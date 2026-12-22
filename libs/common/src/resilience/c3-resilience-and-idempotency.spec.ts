@@ -18,6 +18,8 @@ import {
 import { RetryBudgetService } from './retry-budget.service';
 import { RpcBulkheadService } from './rpc-bulkhead.service';
 import { RpcCircuitBreakerService } from './rpc-circuit-breaker.service';
+import { SecureRpcService } from '../security/secure-rpc.service';
+import { of, throwError } from 'rxjs';
 
 describe('C3 Resilience Primitives, RFC 9651 Idempotency & RequestJob (T06-T38)', () => {
   beforeAll(() => {
@@ -368,6 +370,48 @@ describe('C3 Resilience Primitives, RFC 9651 Idempotency & RequestJob (T06-T38)'
           tenantId: 'tenant-A',
         }),
       ).rejects.toThrow();
+    });
+
+    it('SecureRpcService awaits RPC completion before releasing bulkhead and retries idempotent reads via RetryBudget', async () => {
+      const bulkhead = new RpcBulkheadService();
+      const cb = new RpcCircuitBreakerService();
+      const retryBudget = new RetryBudgetService();
+      const hmacService: any = {
+        createRequest: jest.fn((svc: string, _sec: string, data: any, pat: string, opts: any) => ({
+          data,
+          meta: { service: svc, requestId: `req-${Math.random()}`, pattern: pat, ...opts },
+        })),
+      };
+      const secureRpc = new SecureRpcService(
+        hmacService,
+        bulkhead,
+        cb,
+        { name: 'api-gateway', secret: 'test-secret' },
+        retryBudget,
+      );
+
+      let callCount = 0;
+      const client: any = {
+        options: { queue: 'contract_rpc_queue' },
+        send: jest.fn(() => {
+          callCount++;
+          if (callCount === 1) {
+            return throwError(() => ({ statusCode: 503, message: 'Transient down' }));
+          }
+          return of({ ok: true });
+        }),
+      };
+
+      const res = await secureRpc.send(client, { cmd: 'contract.read' }, { id: 'c-1' }, {
+        retryableRead: true,
+        maxAttempts: 2,
+        retryDelayMs: 5,
+      });
+
+      expect(res).toEqual({ ok: true });
+      expect(callCount).toBe(2);
+      // Bulkhead permit must be released after completion
+      expect(bulkhead.getMetrics('contract_rpc_queue').active).toBe(0);
     });
   });
 });

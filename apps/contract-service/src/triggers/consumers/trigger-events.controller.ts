@@ -1,7 +1,7 @@
 import { Controller, Logger, Optional } from '@nestjs/common';
 import { EventPattern, MessagePattern, Payload } from '@nestjs/microservices';
-import { TriggerRpcPatterns } from '@app/common';
-import { TriggerEventsService, EventEnvelope } from './trigger-events.service';
+import { EventEnvelope, TriggerRpcPatterns } from '@app/common';
+import { TriggerEventsService } from './trigger-events.service';
 import { ContractProjectionService } from '../../projections/contract-projection.service';
 import { SagaOrchestratorService } from '../../sagas/saga-orchestrator.service';
 import {
@@ -11,6 +11,7 @@ import {
   MeteringEventPatterns,
   ViolationEventPatterns,
 } from '@app/common/constants/event.patterns';
+import { normalizeEventEnvelope } from '@app/common';
 
 @Controller()
 export class TriggerEventsController {
@@ -30,17 +31,19 @@ export class TriggerEventsController {
 
   @EventPattern(ContractEventPatterns.ACTIVATED)
   async onContractActivated(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || (envelope as any)?.type || ContractEventPatterns.ACTIVATED}`);
-    await this.service.handleContractActivated(envelope);
+    const normalized = normalizeEventEnvelope(envelope);
+    this.logger.debug(`[TriggerEventsController] Received ${normalized?.eventType || ContractEventPatterns.ACTIVATED}`);
+    await this.service.handleContractActivated(normalized);
   }
 
   @EventPattern(BillingEventPatterns.INVOICE_ISSUED)
   async onInvoiceIssued(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || BillingEventPatterns.INVOICE_ISSUED}`);
-    await this.projectionService?.handleInvoiceSummaryEvent(envelope);
-    await this.service.handleInvoiceIssued(envelope);
-    const data = (envelope as any)?.data ?? envelope?.payload ?? {};
-    const sagaId = (envelope as any)?.sagaid || (envelope as any)?.sagaId || data?.sagaId;
+    const normalized = normalizeEventEnvelope(envelope);
+    this.logger.debug(`[TriggerEventsController] Received ${normalized?.eventType || BillingEventPatterns.INVOICE_ISSUED}`);
+    await this.projectionService?.handleInvoiceSummaryEvent(normalized);
+    await this.service.handleInvoiceIssued(normalized);
+    const data = (normalized as any)?.data ?? normalized?.payload ?? {};
+    const sagaId = (normalized as any)?.sagaid || (normalized as any)?.sagaId || data?.sagaId;
     if (sagaId && this.sagaOrchestrator) {
       await this.sagaOrchestrator
         .resolveInvoiceProvisioningReply({
@@ -53,32 +56,34 @@ export class TriggerEventsController {
 
   @EventPattern(BillingEventPatterns.INVOICE_MARKED_OVERDUE)
   async onInvoiceMarkedOverdue(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || BillingEventPatterns.INVOICE_MARKED_OVERDUE}`);
-    await this.projectionService?.handleInvoiceSummaryEvent(envelope);
-    await this.service.handleInvoiceMarkedOverdue(envelope);
+    const normalized = normalizeEventEnvelope(envelope);
+    this.logger.debug(`[TriggerEventsController] Received ${normalized?.eventType || BillingEventPatterns.INVOICE_MARKED_OVERDUE}`);
+    await this.projectionService?.handleInvoiceSummaryEvent(normalized);
+    await this.service.handleInvoiceMarkedOverdue(normalized);
   }
 
   @EventPattern(MeteringEventPatterns.SPIKE_DETECTED)
   async onMeteringSpikeDetected(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || MeteringEventPatterns.SPIKE_DETECTED}`);
-    await this.service.handleMeteringSpikeDetected(envelope);
+    const normalized = normalizeEventEnvelope(envelope);
+    this.logger.debug(`[TriggerEventsController] Received ${normalized?.eventType || MeteringEventPatterns.SPIKE_DETECTED}`);
+    await this.service.handleMeteringSpikeDetected(normalized);
   }
 
   @EventPattern(ViolationEventPatterns.CASE_CREATED)
   async onViolationCaseCreated(@Payload() envelope: EventEnvelope<any>) {
     this.logger.debug(`[TriggerEventsController] Received ${ViolationEventPatterns.CASE_CREATED}`);
-    await this.service.handleDisputeOpened(envelope);
+    await this.service.handleDisputeOpened(normalizeEventEnvelope(envelope));
   }
 
   @EventPattern(ViolationEventPatterns.APPEAL_RESOLVED)
   async onViolationAppealResolved(@Payload() envelope: EventEnvelope<any>) {
     this.logger.debug(`[TriggerEventsController] Received ${ViolationEventPatterns.APPEAL_RESOLVED}`);
-    await this.service.handleDisputeResolved(envelope);
+    await this.service.handleDisputeResolved(normalizeEventEnvelope(envelope));
   }
 
   @EventPattern(ViolationEventPatterns.CASE_RESOLVED)
   async onViolationCaseResolved(@Payload() envelope: EventEnvelope<any>) {
-    await this.service.handleViolationCaseResolved(envelope);
+    await this.service.handleViolationCaseResolved(normalizeEventEnvelope(envelope));
   }
 
   @EventPattern(ComplianceEventPatterns.DOCUMENT_EXPIRING)
@@ -89,8 +94,9 @@ export class TriggerEventsController {
 
   @EventPattern(ComplianceEventPatterns.DOCUMENT_EXPIRED)
   async onComplianceDocumentExpired(@Payload() envelope: EventEnvelope<any>) {
-    this.logger.debug(`[TriggerEventsController] Received ${envelope?.eventType || ComplianceEventPatterns.DOCUMENT_EXPIRED}`);
-    await this.service.handleComplianceDocumentExpired(envelope);
+    const normalized = normalizeEventEnvelope(envelope);
+    this.logger.debug(`[TriggerEventsController] Received ${normalized?.eventType || ComplianceEventPatterns.DOCUMENT_EXPIRED}`);
+    await this.service.handleComplianceDocumentExpired(normalized);
   }
 
   @MessagePattern({ cmd: TriggerRpcPatterns.LIST_TAMPER_ALERTS })

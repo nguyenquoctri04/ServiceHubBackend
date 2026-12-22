@@ -5,6 +5,7 @@ import { ClientsModule, ClientsModuleAsyncOptions } from '@nestjs/microservices'
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { SERVICE_QUEUES, getRabbitMqClientOptions } from '@app/common';
 import { KeysModule } from '../keys/keys.module';
+import { OperationsController } from '../operations/operations.controller';
 
 const clientProviders: ClientsModuleAsyncOptions = [
   {
@@ -24,7 +25,7 @@ const clientProviders: ClientsModuleAsyncOptions = [
       ClientsModule.registerAsync(clientProviders),
       KeysModule
     ],
-  controllers: [SignaturesController],
+  controllers: [SignaturesController, OperationsController],
   providers: [SignaturesService],
 })
 export class SignaturesModule {}

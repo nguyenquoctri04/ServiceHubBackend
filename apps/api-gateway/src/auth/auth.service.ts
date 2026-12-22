@@ -1,4 +1,5 @@
 import { Inject, Injectable, UnauthorizedException, HttpException } from '@nestjs/common';
+import { GatewayProxyService } from '../proxy/gateway-proxy.service';
 import { ClientProxy } from '@nestjs/microservices';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -16,6 +17,7 @@ export class AuthService {
     @Inject("IDENTITY_SERVICE") private readonly identityClient: ClientProxy,
     @Inject('NOTIFICATION_SERVICE') private readonly notificationClient: ClientProxy,
     private readonly secureRpc: SecureRpcService,
+    private readonly proxy: GatewayProxyService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly redisService: RedisService,
@@ -23,7 +25,7 @@ export class AuthService {
   ) {}
 
   async getBanks() {
-    return this.secureRpc.send(
+    return this.proxy.send(
       this.identityClient,
       { cmd: CustomerPatterns.GET_BANKS },
       {},
@@ -32,7 +34,7 @@ export class AuthService {
 
   async register(registerDto: RegisterDto, ipAddress?: string) {
     try {
-      const result = await this.secureRpc.send(
+      const result = await this.proxy.send(
         this.identityClient,
         { cmd: Patterns.AUTH_REGISTER },
         { ...registerDto, ipAddress },
@@ -62,7 +64,7 @@ export class AuthService {
   async login(loginDto: LoginDto, ipAddress?: string) {
     let response: any;
     try {
-      response = await this.secureRpc.send(
+      response = await this.proxy.send(
         this.identityClient,
         { cmd: Patterns.AUTH_LOGIN },
         { ...loginDto, ipAddress },
@@ -99,7 +101,7 @@ export class AuthService {
   async changePassword(userId: string, currentPassword: string, newPassword: string, ipAddress?: string) {
     let result: any;
     try {
-      result = await this.secureRpc.send(
+      result = await this.proxy.send(
         this.identityClient,
         { cmd: 'auth.changePassword' },
         { userId, currentPassword, newPassword },
@@ -147,7 +149,7 @@ export class AuthService {
       throw new UnauthorizedException("Refresh token is invalid or revoked");
     }
 
-    const user = await this.secureRpc.send<AuthenticatedUser>(
+    const user = await this.proxy.send<AuthenticatedUser>(
       this.identityClient,
       { cmd: Patterns.AUTH_GET_USER_PROFILE },
       { userId },
@@ -162,7 +164,7 @@ export class AuthService {
   async switchProfile(currentUser: AuthenticatedUser, providerId: string) {
     let response: any;
     try {
-      response = await this.secureRpc.send(
+      response = await this.proxy.send(
         this.identityClient,
         { cmd: Patterns.AUTH_SWITCH_PROFILE },
         { userId: currentUser.id, providerId },

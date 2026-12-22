@@ -334,7 +334,7 @@ describe('ProviderContractsService - Contract Renewal', () => {
           decisionNote: 'Changed note',
         }),
       ).rejects.toMatchObject({
-        error: expect.objectContaining({ statusCode: 409 }),
+        error: expect.objectContaining({ statusCode: 422, errorCode: 'IDEMPOTENCY_KEY_REUSED' }),
       });
     });
 

@@ -1,6 +1,6 @@
 import { Inject, Injectable, HttpException, Logger } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
-import { SecureRpcService, TriggerRpcPatterns } from '@app/common';
+import { OperationsPatterns, TriggerRpcPatterns } from '@app/common';
 import { ProviderIdentityPatterns } from '@app/common/constants/provider.patterns';
 import { GatewayProxyService } from '../../proxy/gateway-proxy.service';
 import { AuditEmitterService } from '../../shared/audit-emitter.service';
@@ -14,12 +14,11 @@ export class AdminContractsService {
     @Inject('CONTRACT_SERVICE') private readonly contractClient: ClientProxy,
     @Inject('IDENTITY_SERVICE') private readonly identityClient: ClientProxy,
     private readonly proxy: GatewayProxyService,
-    private readonly secureRpc: SecureRpcService,
     private readonly auditEmitter: AuditEmitterService,
   ) {}
 
   async listTamperAlerts(query: QueryTamperAlertsDto) {
-    const result = await this.proxy.send<{
+    const result = await this.proxy.sendRead<{
       items: any[];
       meta: { total: number; page: number; limit: number; totalPages: number };
     }>(this.contractClient, { cmd: TriggerRpcPatterns.LIST_TAMPER_ALERTS }, query);
@@ -45,7 +44,7 @@ export class AdminContractsService {
       providerIds.length > 0
         ? Promise.all(
             providerIds.map((id) =>
-              this.secureRpc
+              this.proxy
                 .send<any>(this.identityClient, { cmd: ProviderIdentityPatterns.GET_BY_ID }, id)
                 .catch(() => null),
             ),
@@ -110,5 +109,41 @@ export class AdminContractsService {
     );
 
     return result;
+  }
+
+  async requestPiiErasure(
+    contractId: string,
+    adminUserId: string,
+    legalBasis: string | undefined,
+    idempotencyKey: string,
+  ) {
+    const accepted = await this.proxy.send<{
+      jobId: string;
+      location: string;
+      status: 'ACCEPTED';
+      sagaId: string;
+      requestId: string;
+    }>(
+      this.contractClient,
+      { cmd: OperationsPatterns.REQUEST_PII_ERASURE_JOB },
+      {
+        contractId,
+        requestedBy: adminUserId,
+        legalBasis,
+        idempotencyKey,
+      },
+      15_000,
+    );
+
+    this.auditEmitter.emit({
+      userId: adminUserId,
+      serviceName: 'contract-service',
+      action: 'CREATE',
+      entityType: 'RequestJob',
+      entityId: accepted.jobId,
+      description: `Admin queued async PII erasure job ${accepted.jobId} for contract ${contractId}`,
+    });
+
+    return accepted;
   }
 }

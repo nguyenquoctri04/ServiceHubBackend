@@ -1,5 +1,5 @@
-import { SecureRpcService } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
+import { GatewayProxyService } from '../../../proxy/gateway-proxy.service';
 import {
     GetRelatedServicesDto,
     MarketplaceServicesQueryDto,
@@ -15,14 +15,14 @@ export class CustomerServicesService {
     constructor(
         @Inject("CATALOG_SERVICE")
         private readonly catalogClient: ClientProxy,
-        private readonly secureRpc: SecureRpcService,
+        private readonly proxy: GatewayProxyService,
     ) {}
 
     async getServices(
         query: MarketplaceServicesQueryDto,
         user: CurrentUserPayload | null,
     ) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.catalogClient,
             {
                 cmd: CustomerPatterns.GET_SERVICES,
@@ -32,7 +32,7 @@ export class CustomerServicesService {
     }
 
     async getCategories() {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.catalogClient,
             {
                 cmd: CustomerPatterns.GET_CATEGORIES,
@@ -45,7 +45,7 @@ export class CustomerServicesService {
         serviceId: string,
         customerId: string | null,
     ): Promise<ServiceDetailData | null> {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.catalogClient,
             { cmd: CustomerPatterns.GET_SERVICE_DETAIL },
             { serviceId: serviceId, customerId: customerId },
@@ -57,7 +57,7 @@ export class CustomerServicesService {
         dto: GetRelatedServicesDto,
         user: CurrentUserPayload | null,
     ): Promise<ServiceDetailData[]> {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.catalogClient,
             { cmd: CustomerPatterns.GET_RELATED_SERVICES },
             { serviceId, ...dto, customerId: user?.id ?? null },
@@ -69,7 +69,7 @@ export class CustomerServicesService {
         reporterId: string,
         dto: CreateServiceReportDto,
     ) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.catalogClient,
             { cmd: CustomerPatterns.CREATE_SERVICE_REPORT },
             { serviceId, reporterId, reason: dto.reason, type: "CUSTOMER_CLOSE" },
@@ -77,7 +77,7 @@ export class CustomerServicesService {
     }
 
     async getMyServiceReports(reporterId: string) {
-        return this.secureRpc.send(
+        return this.proxy.send(
             this.catalogClient,
             { cmd: CustomerPatterns.GET_MY_SERVICE_REPORTS },
             { reporterId },

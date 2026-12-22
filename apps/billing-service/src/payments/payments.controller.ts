@@ -29,7 +29,7 @@ export class PaymentsController {
       refundMode: "PERCENTAGE" | "AMOUNT";
       reason: string;
     }>) {
-    const envelope = normalizeEventEnvelope<{
+    const normalizedEnvelope = normalizeEventEnvelope<{
       violationCaseId: string;
       invoiceId: string;
       contractId: string;
@@ -41,23 +41,29 @@ export class PaymentsController {
       refundMode: "PERCENTAGE" | "AMOUNT";
       reason: string;
     }>(rawEnvelope);
+    if (!normalizedEnvelope.id) {
+      throw new Error('Invalid violation refund approved envelope: missing event id.');
+    }
     const consumerName = InboxConsumerNames.BILLING_VIOLATION_REFUND_APPROVED;
     const claimed = await this.inboxService.claim(this.prisma, {
       consumerName,
-      eventId: envelope.id,
-      eventType: envelope.eventType || BillingEventPatterns.VIOLATION_REFUND_APPROVED,
-      producer: envelope.source || ServiceEventSources.CONTRACT,
-      orderingKey: envelope.orderingKey,
+      eventId: normalizedEnvelope.id,
+      eventType: normalizedEnvelope.eventType || BillingEventPatterns.VIOLATION_REFUND_APPROVED,
+      producer: normalizedEnvelope.source || ServiceEventSources.CONTRACT,
+      orderingKey: normalizedEnvelope.orderingKey,
     });
     if (!claimed) return { deduplicated: true };
     try {
+      if (!normalizedEnvelope.payload) {
+        throw new Error('Invalid violation refund approved envelope: missing payload/data.');
+      }
       const result = await this.payoutsService.handleViolationRefundApproved(
-        envelope.payload,
-        (tx) => this.inboxService.markProcessed(tx, consumerName, envelope.id),
+        normalizedEnvelope.payload,
+        (tx) => this.inboxService.markProcessed(tx, consumerName, normalizedEnvelope.id),
       );
       return result;
     } catch (error) {
-      await this.inboxService.markFailed(this.prisma, consumerName, envelope.id);
+      await this.inboxService.markFailed(this.prisma, consumerName, normalizedEnvelope.id);
       throw error;
     }
   }

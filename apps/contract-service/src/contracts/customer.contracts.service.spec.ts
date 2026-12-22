@@ -2,7 +2,7 @@
 import { Test } from '@nestjs/testing';
 import { CustomerContractsService } from './customer.contracts.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { SecureRpcService, OutboxService, ContractEventPatterns } from '@app/common';
+import { SecureRpcService, OutboxService, ContractEventPatterns, DomainIdempotencyService } from '@app/common';
 import { ContractRealtimeService } from './contract-realtime.service';
 
 describe('CustomerContractsService', () => {
@@ -37,6 +37,13 @@ describe('CustomerContractsService', () => {
         { provide: 'BILLING_SERVICE', useValue: {} },
         { provide: ContractRealtimeService, useValue: { emitStatusChanged: jest.fn() } },
         { provide: OutboxService, useValue: outboxService },
+        {
+          provide: DomainIdempotencyService,
+          useValue: {
+            replayExisting: jest.fn().mockResolvedValue(null),
+            executeShortAtomicTx: jest.fn(async ({ handler }: any) => handler(prisma)),
+          },
+        },
       ],
     }).compile();
     service = module.get(CustomerContractsService);
@@ -143,7 +150,7 @@ describe('CustomerContractsService', () => {
     };
     prisma.triggerExecution = { upsert: jest.fn().mockResolvedValue({ id: 'exec-late-1' }) };
 
-    await service.cancelService('customer-1', 'contract-late-1');
+    await service.cancelService('customer-1', 'contract-late-1', 'idem-late-1');
 
     expect(prisma.triggerExecution.upsert).toHaveBeenCalledWith(
       expect.objectContaining({

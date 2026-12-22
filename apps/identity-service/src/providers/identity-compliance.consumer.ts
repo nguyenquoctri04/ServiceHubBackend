@@ -103,6 +103,7 @@ export class IdentityComplianceService {
             violationCaseId: payload.violationCaseId,
             restrictionId: payload.restrictionId,
             reason: payload.reason,
+            adminApproved: true,
             status: ProviderStatus.SUSPENDED,
           },
         });

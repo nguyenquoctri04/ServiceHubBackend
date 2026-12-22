@@ -1,13 +1,16 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client-contract';
 import {
+  canonicalJson,
   CommandPatterns,
   ComplianceEventPatterns,
   deriveSagaCommandIdempotencyKey,
+  DomainIdempotencyService,
   OutboxService,
   RequestJobService,
 } from '@app/common';
+import { RpcException } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service';
 import { SagaOrchestratorService } from './saga-orchestrator.service';
 
@@ -37,6 +40,7 @@ export class PiiErasureOrchestratorService {
     private readonly outboxService: OutboxService,
     private readonly sagaOrchestrator: SagaOrchestratorService,
     @Optional() private readonly requestJobService?: RequestJobService,
+    @Optional() private readonly domainIdempotency?: DomainIdempotencyService,
   ) {}
 
   private runInTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
@@ -395,6 +399,166 @@ export class PiiErasureOrchestratorService {
       confirmed += 1;
     }
     return confirmed;
+  }
+
+  /**
+   * ADR-002 Option A + D-01 + D-10 + D-13 + A4:
+   * Admits an async PII Erasure operation in ONE local TX (`IdempotencyRecord(COMPLETED, 202)` +
+   * `RequestJob(ACCEPTED)` + `OutboxMessage(COMMAND: EXECUTE_PII_ERASURE)` + `PiiPurgeRequest` + `SagaInstance`).
+   * Never probes RabbitMQ before committing.
+   */
+  async admitPiiErasureJob(input: {
+    contractId: string;
+    requestedBy: string;
+    legalBasis?: string;
+    idempotencyKey: string;
+  }): Promise<{
+    jobId: string;
+    location: string;
+    status: 'ACCEPTED';
+    sagaId: string;
+    requestId: string;
+  }> {
+    if (!this.requestJobService || !this.domainIdempotency) {
+      throw new RpcException(
+        new ConflictException('Async RequestJob infrastructure is not available in this context.'),
+      );
+    }
+
+    const requestHash = createHash('sha256')
+      .update(
+        canonicalJson({
+          contractId: input.contractId,
+          legalBasis: input.legalBasis || 'ND13/2023/ND-CP',
+        }),
+      )
+      .digest('hex');
+
+    const { body } = await this.domainIdempotency.executeShortAtomicTx({
+      prisma: this.prisma as any,
+      scope: 'contract.admin.pii-erasure.v1',
+      actorId: input.requestedBy,
+      key: input.idempotencyKey,
+      requestHash,
+      ttlSeconds: 90 * 24 * 60 * 60,
+      handler: async (tx: any) => {
+        const now = new Date();
+        const contract = await tx.contract.findUnique({
+          where: { id: input.contractId },
+          select: { id: true, contractNumber: true, customerId: true, providerId: true },
+        });
+        if (!contract) {
+          throw new RpcException(new NotFoundException('Contract not found for PII erasure.'));
+        }
+
+        const safety = await this.evaluateSafetyInTx(tx, {
+          contractId: contract.id,
+          identityId: contract.customerId,
+        });
+        if (!safety.safeToPurge || !safety.customerId) {
+          throw new RpcException(
+            new ConflictException({
+              statusCode: 409,
+              errorCode: 'PII_PURGE_BLOCKED',
+              message: safety.reason || 'PII erasure blocked by active legal hold or open dispute.',
+            }),
+          );
+        }
+
+        const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+        const targetServices = [...DEFAULT_ERASURE_SERVICES];
+        const serviceStatuses: Record<string, string> = {};
+        for (const svc of targetServices) {
+          serviceStatuses[svc] = 'ERASURE_PENDING';
+        }
+
+        const purgeReq = await tx.piiPurgeRequest.create({
+          data: {
+            identityId: safety.customerId,
+            contractId: contract.id,
+            requestedBy: input.requestedBy,
+            status: 'AUTHORIZED',
+            authorizationVersion: 1,
+            expiresAt,
+            scope: 'ND13_FULL_ERASURE',
+            targetServices,
+            serviceStatusesJson: serviceStatuses as Prisma.InputJsonValue,
+            legalBasis: input.legalBasis || 'ND13/2023/ND-CP',
+          },
+        });
+
+        const { saga } = await this.sagaOrchestrator.startOrResumeSaga(tx, {
+          sagaType: 'PII_ERASURE',
+          businessId: purgeReq.id,
+          operationKey: `pii-purge:${purgeReq.id}`,
+          idempotencyKey: deriveSagaCommandIdempotencyKey({
+            sagaId: purgeReq.id,
+            targetService: 'identity-service',
+            commandType: CommandPatterns.EXECUTE_PII_ERASURE,
+            stepInstanceKey: `v${purgeReq.authorizationVersion}`,
+          }),
+          currentStep: 'EXECUTE_IDENTITY_ERASURE',
+          payload: {
+            requestId: purgeReq.id,
+            contractId: contract.id,
+            identityId: safety.customerId,
+            authorizationVersion: purgeReq.authorizationVersion,
+            targetServices,
+          },
+        });
+
+        const job = await this.requestJobService!.createAcceptedJobWithCommand(tx, {
+          owner: 'contracts',
+          actorId: input.requestedBy,
+          operation: 'CONTRACT_PII_ERASURE_V1',
+          idempotencyKey: input.idempotencyKey,
+          payloadHash: requestHash,
+          expiresAt,
+          command: {
+            commandId: randomUUID(),
+            commandType: CommandPatterns.EXECUTE_PII_ERASURE,
+            targetService: 'identity-service',
+            aggregateType: 'Identity',
+            aggregateId: safety.customerId,
+            correlationId: randomUUID(),
+            sagaId: saga.id,
+            streamName: 'IDENTITY_PII_ERASURE',
+            payload: {
+              requestId: purgeReq.id,
+              contractId: contract.id,
+              contractNumber: contract.contractNumber ?? null,
+              identityId: safety.customerId,
+              customerId: safety.customerId,
+              authorizationVersion: purgeReq.authorizationVersion,
+              legalBasis: purgeReq.legalBasis,
+            },
+          },
+        });
+
+        await tx.piiPurgeRequest.update({
+          where: { id: purgeReq.id },
+          data: { sagaId: saga.id, requestJobId: job.jobId },
+        });
+        await tx.sagaInstance.update({
+          where: { id: saga.id },
+          data: { requestJobId: job.jobId },
+        });
+
+        return {
+          statusCode: 202,
+          operationId: job.jobId,
+          body: {
+            jobId: job.jobId,
+            location: job.location,
+            status: 'ACCEPTED' as const,
+            sagaId: saga.id,
+            requestId: purgeReq.id,
+          },
+        };
+      },
+    });
+
+    return body;
   }
 
   private async evaluateSafetyInTx(

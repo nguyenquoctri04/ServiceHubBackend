@@ -4,8 +4,7 @@ import { AdminContractsService } from './admin-contracts.service';
 describe('AdminContractsService', () => {
   const mockContractClient = {} as any;
   const mockIdentityClient = {} as any;
-  const mockProxy = { send: jest.fn() } as any;
-  const mockSecureRpc = { send: jest.fn() } as any;
+  const mockProxy = { send: jest.fn(), sendRead: jest.fn() } as any;
   const mockAuditEmitter = { emit: jest.fn() } as any;
 
   let service: AdminContractsService;
@@ -16,13 +15,12 @@ describe('AdminContractsService', () => {
       mockContractClient,
       mockIdentityClient,
       mockProxy,
-      mockSecureRpc,
       mockAuditEmitter,
     );
   });
 
   it('enriches tamper alerts with customer and provider names', async () => {
-    mockProxy.send
+    mockProxy.sendRead
       .mockResolvedValueOnce({
         items: [
           {
@@ -35,10 +33,10 @@ describe('AdminContractsService', () => {
           },
         ],
         meta: { total: 1, page: 1, limit: 20, totalPages: 1 },
-      })
-      .mockResolvedValueOnce([{ id: 'cust-1', fullName: 'Nguyễn Văn Khách' }]);
-
-    mockSecureRpc.send.mockResolvedValueOnce({ id: 'prov-1', providerName: 'Nhà Trọ Xanh' });
+      });
+    mockProxy.send
+      .mockResolvedValueOnce([{ id: 'cust-1', fullName: 'Nguyễn Văn Khách' }])
+      .mockResolvedValueOnce({ id: 'prov-1', providerName: 'Nhà Trọ Xanh' });
 
     const res = await service.listTamperAlerts({ status: 'AWAITING_APPROVAL' });
     expect(res.items[0].customerName).toBe('Nguyễn Văn Khách');
@@ -86,5 +84,25 @@ describe('AdminContractsService', () => {
         reason: 'Kiểm tra vi phạm toàn vẹn',
       }),
     ).rejects.toThrow(HttpException);
+  });
+
+  it('queues async PII erasure 202 RequestJob via OperationsPatterns', async () => {
+    mockProxy.send.mockResolvedValueOnce({
+      jobId: 'job-pii-1',
+      location: '/api/operations/contracts/job-pii-1',
+      status: 'ACCEPTED',
+      sagaId: 'saga-pii-1',
+      requestId: 'req-pii-1',
+    });
+
+    const res = await service.requestPiiErasure('ctr-1', 'admin-99', 'ND13/2023/ND-CP', 'idem-pii-1');
+    expect(res.status).toBe('ACCEPTED');
+    expect(res.location).toBe('/api/operations/contracts/job-pii-1');
+    expect(mockProxy.send).toHaveBeenCalledWith(
+      mockContractClient,
+      { cmd: 'operations.contracts.requestPiiErasureJob' },
+      expect.objectContaining({ contractId: 'ctr-1', requestedBy: 'admin-99', idempotencyKey: 'idem-pii-1' }),
+      15000,
+    );
   });
 });

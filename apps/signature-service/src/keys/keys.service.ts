@@ -1,12 +1,15 @@
-import { ForbiddenException, Inject, Injectable, Optional } from "@nestjs/common";
+import { ConflictException, ForbiddenException, Inject, Injectable, Optional, ServiceUnavailableException } from "@nestjs/common";
 import { ClientProxy, RpcException } from "@nestjs/microservices";
 import { PrismaService } from "../prisma/prisma.service";
 import { DigitalSignature } from "@app/common/dto/customer/identity";
 import {
+    DomainIdempotencyService,
     hasActiveProjectionRoute,
     OutboxService,
     SecureRpcService,
+    ServiceHubErrorCode,
     SignatureSyncEventPatterns,
+    canonicalJson,
 } from "@app/common";
 import { CustomerPatterns } from "@app/common/constants/customer.patterns";
 import { promisify } from "node:util";
@@ -15,6 +18,7 @@ import { mkdir } from "node:fs/promises";
 import {
     createCipheriv,
     createDecipheriv,
+    createHash,
     randomBytes,
     randomUUID,
     scrypt,
@@ -39,6 +43,7 @@ export class KeysService {
         @Inject("IDENTITY_SERVICE")
         private readonly identityClient: ClientProxy,
         private readonly secureRpc: SecureRpcService,
+        private readonly idempotency: DomainIdempotencyService,
         @Optional()
         private readonly outboxService?: OutboxService,
     ) {}
@@ -142,26 +147,23 @@ export class KeysService {
      */
     async createKey(input: {
         identityId: string;
-        name: string;
-        email: string;
         passphrase: string;
         expiresIn?: string;
+        idempotencyKey: string;
     }) {
-        const { identityId, name, email, passphrase, expiresIn = "2y" } = input;
+        const { identityId, passphrase, expiresIn = "2y" } = input;
 
         /**
          * -----------------------------------------------------
          * 1. Validate input
          * -----------------------------------------------------
          */
-        if (!identityId || !name || !email || !passphrase) {
+        if (!identityId || !passphrase || !input.idempotencyKey) {
             throw new RpcException({
                 statusCode: 400,
                 message: "Identity, tên, email và passphrase là bắt buộc",
             });
         }
-
-        await this.assertIdentityEkycVerified(identityId, "tạo chữ ký số");
 
         if (passphrase.length < 8) {
             throw new RpcException({
@@ -170,24 +172,96 @@ export class KeysService {
             });
         }
 
+        const requestHash = createHash("sha256").update(canonicalJson({
+            identityId, passphrase, expiresIn,
+        })).digest("hex");
+        const claim = await this.idempotency.claimExternalOperation({
+            prisma: this.prisma,
+            scope: "signature.create-key.v1",
+            actorId: identityId,
+            key: input.idempotencyKey,
+            requestHash,
+            ownerToken: randomUUID(),
+            leaseSeconds: 180,
+            ttlSeconds: 24 * 60 * 60,
+            allowLeaseReclaim: false,
+        });
+        if (claim.state === "COMPLETED") return claim.body;
+        if (claim.state === "FAILED_FINAL") {
+            throw new RpcException({
+                statusCode: claim.statusCode,
+                errorCode: claim.errorCode,
+                message: "YÃªu cáº§u táº¡o chá»¯ kÃ½ sá»‘ trÆ°á»›c Ä‘Ã£ tháº¥t báº¡i.",
+                retryable: false,
+            });
+        }
+        if (claim.state === "UNKNOWN") {
+            throw new RpcException(new ServiceUnavailableException({
+                statusCode: 503,
+                errorCode: ServiceHubErrorCode.OPERATION_OUTCOME_UNKNOWN,
+                message: "ChÆ°a xÃ¡c Ä‘á»‹nh Ä‘Æ°á»£c káº¿t quáº£ táº¡o khÃ³a; cáº§n Ä‘á»‘i soÃ¡t trÆ°á»›c khi thá»­ láº¡i.",
+                outcome: "UNKNOWN",
+                retryable: false,
+            }));
+        }
+        if (claim.state === "IN_PROGRESS") {
+            throw new RpcException(new ConflictException({
+                statusCode: 409,
+                errorCode: ServiceHubErrorCode.IDEMPOTENCY_IN_PROGRESS,
+                message: "YÃªu cáº§u táº¡o khÃ³a Ä‘ang Ä‘Æ°á»£c xá»­ lÃ½.",
+                retryable: true,
+                retryAfterMs: claim.retryAfterMs,
+            }));
+        }
+        const claimGeneration = claim.claimGeneration;
+        let operationCommitted = false;
+        let externalEffectStarted = false;
+
+        const activeKey = await this.prisma.gnupgKey.findFirst({
+            where: { identityId, status: "ACTIVE" },
+            select: { id: true },
+        });
+        if (activeKey) {
+            const failureBody = { message: "TÃ i khoáº£n Ä‘Ã£ cÃ³ chá»¯ kÃ½ sá»‘." };
+            await this.prisma.$transaction((tx) => this.idempotency.failFinalExternalOperation(tx, {
+                scope: "signature.create-key.v1",
+                actorId: identityId,
+                key: input.idempotencyKey,
+                claimGeneration,
+                statusCode: 409,
+                errorCode: ServiceHubErrorCode.CONFLICT,
+                body: failureBody,
+            }));
+            throw new RpcException({ statusCode: 409, errorCode: ServiceHubErrorCode.CONFLICT, ...failureBody });
+        }
+
         /**
          * -----------------------------------------------------
          * 2. Prepare GPG home
          * -----------------------------------------------------
          */
-        await mkdir(this.gnupgHome, {
-            recursive: true,
-            mode: 0o700,
-        });
-
         let fingerprint: string | null = null;
 
         try {
+            await this.assertIdentityEkycVerified(identityId, "tạo chữ ký số");
+            const identity = await this.secureRpc.send<{ name?: string; email?: string }>(
+                this.identityClient,
+                { cmd: CustomerPatterns.GET_SIGNATURE_INFOR },
+                { identityId },
+            );
+            const name = identity?.name?.trim();
+            const email = identity?.email?.trim();
+            if (!name || !email) {
+                throw new RpcException({ statusCode: 400, message: "Thiếu tên hoặc email để tạo chữ ký số." });
+            }
+            await mkdir(this.gnupgHome, { recursive: true, mode: 0o700 });
             /**
              * -------------------------------------------------
              * 3. Generate GPG key
              * -------------------------------------------------
              */
+            // Once GPG starts, a timeout/error may still mean a key was created.
+            externalEffectStarted = true;
             await this.generateGpgKey({
                 name,
                 email,
@@ -302,7 +376,6 @@ export class KeysService {
                         expiresAt: this.calculateExpiresAt(expiresIn),
                     },
                 });
-
                 if (
                     this.outboxService &&
                     (tx as any).outboxMessage &&
@@ -323,8 +396,37 @@ export class KeysService {
                     });
                 }
 
+                const responseSnapshot = {
+                    id: createdKey.id,
+                    keyId: createdKey.keyId,
+                    fingerprint: createdKey.fingerprint,
+                    publicKey: createdKey.publicKey,
+                    algorithm: createdKey.algorithm,
+                    status: createdKey.status,
+                    createdAt: createdKey.createdAt,
+                    expiresAt: createdKey.expiresAt,
+                };
+                const completed = await this.idempotency.completeExternalOperation(tx, {
+                    scope: "signature.create-key.v1",
+                    actorId: identityId,
+                    key: input.idempotencyKey,
+                    claimGeneration,
+                    statusCode: 201,
+                    body: responseSnapshot,
+                    operationId: createdKey.id,
+                });
+                if (!completed) {
+                    throw new RpcException(new ServiceUnavailableException({
+                        statusCode: 503,
+                        errorCode: ServiceHubErrorCode.OPERATION_OUTCOME_UNKNOWN,
+                        message: "Kết quả tạo khóa chưa được ghi nhận an toàn.",
+                        outcome: "UNKNOWN",
+                        retryable: false,
+                    }));
+                }
                 return createdKey;
             });
+            operationCommitted = true;
 
             /**
              * -------------------------------------------------
@@ -382,6 +484,34 @@ export class KeysService {
                 expiresAt: key.expiresAt,
             };
         } catch (error: unknown) {
+            if (!operationCommitted) {
+                const rpcError = error instanceof RpcException ? error.getError() : undefined;
+                const statusCode = typeof rpcError === "object" && rpcError && "statusCode" in rpcError
+                    ? Number((rpcError as any).statusCode)
+                    : 500;
+                const errorCode = typeof rpcError === "object" && rpcError && "errorCode" in rpcError
+                    ? String((rpcError as any).errorCode)
+                    : ServiceHubErrorCode.INTERNAL_ERROR;
+                const persistOutcome = externalEffectStarted
+                    ? this.idempotency.markUnknownExternalOperation(this.prisma, {
+                        scope: "signature.create-key.v1",
+                        actorId: identityId,
+                        key: input.idempotencyKey,
+                        claimGeneration,
+                    })
+                    : this.prisma.$transaction((tx) => this.idempotency.failFinalExternalOperation(tx, {
+                        scope: "signature.create-key.v1",
+                        actorId: identityId,
+                        key: input.idempotencyKey,
+                        claimGeneration,
+                        statusCode,
+                        errorCode,
+                        body: { message: error instanceof Error ? error.message : "Key creation failed." },
+                    }));
+                await persistOutcome.catch((markError) => {
+                    console.error("[KeysService.createKey] Could not persist operation outcome", markError);
+                });
+            }
             /**
              * -------------------------------------------------
              * 11. Rollback GPG

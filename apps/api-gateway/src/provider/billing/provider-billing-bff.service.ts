@@ -26,6 +26,7 @@ export class ProviderBillingBffService {
   ) {}
 
   async getInvoices(providerId: string, query: InvoiceQueryDto) {
+    const degradedDependencies = new Set<string>();
     const enrichedQuery: InvoiceQueryDto = { ...query };
 
     if (query.search?.trim()) {
@@ -46,7 +47,7 @@ export class ProviderBillingBffService {
         this.contractClient,
         { cmd: ProviderContractPatterns.CUSTOMERS_FIND },
         { providerId, query: { limit: 2000 } },
-      ).catch(() => []);
+      );
 
       const matchedContractIds = new Set<string>();
       const matchedCustomerIds = new Set<string>();
@@ -88,6 +89,7 @@ export class ProviderBillingBffService {
           { cmd: ProviderContractPatterns.FIND_BY_IDS },
           { providerId, contractIds },
         ).catch((err) => {
+          degradedDependencies.add('contract-service');
           this.logger.warn(`[getInvoices] Contract Service offline: ${err?.message || err}`);
           return {};
         })
@@ -99,6 +101,7 @@ export class ProviderBillingBffService {
       { cmd: CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER },
       { providerId, priceIds: servicePriceIds },
     ).catch((err) => {
+      degradedDependencies.add('catalog-service');
       this.logger.warn(`[getInvoices] Catalog Service offline: ${err?.message || err}`);
       return [];
     }) : [];
@@ -119,8 +122,8 @@ export class ProviderBillingBffService {
     const roomIds = [...new Set(Object.values(contractsById || {}).map((c: any) => c.roomId).filter(Boolean))];
     
     const [identities, rooms] = await Promise.all([
-      customerIds.length > 0 ? this.proxy.send<any[]>(this.identityClient, { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH }, { identityIds: customerIds }).catch(() => []) : [],
-      roomIds.length > 0 ? this.proxy.send<any[]>(this.catalogClient, { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER }, { providerId, roomIds }).catch(() => []) : [],
+      customerIds.length > 0 ? this.proxy.send<any[]>(this.identityClient, { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH }, { identityIds: customerIds }).catch(() => { degradedDependencies.add('identity-service'); return []; }) : [],
+      roomIds.length > 0 ? this.proxy.send<any[]>(this.catalogClient, { cmd: CatalogPatterns.ROOMS_FIND_BY_IDS_FOR_PROVIDER }, { providerId, roomIds }).catch(() => { degradedDependencies.add('catalog-service'); return []; }) : [],
     ]);
     const identitiesById = new Map((identities || []).map((id: any) => [id.id, id]));
     const roomsById = new Map((rooms || []).map((r: any) => [r.id, r]));
@@ -161,10 +164,15 @@ export class ProviderBillingBffService {
       };
     });
 
-    return { ...invoicesResp, data: mappedData };
+    return {
+      ...invoicesResp,
+      data: mappedData,
+      _meta: { degraded: degradedDependencies.size > 0, unavailableDependencies: [...degradedDependencies] },
+    };
   }
 
   async getRevenueTransactions(providerId: string, query: RevenueLedgerQueryDto) {
+    const degradedDependencies = new Set<string>();
     const response = await this.proxy.send(
       this.billingClient,
       { cmd: ProviderBillingPatterns.REVENUE_TRANSACTIONS },
@@ -180,7 +188,7 @@ export class ProviderBillingBffService {
           this.identityClient,
           { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH },
           { identityIds: customerIds },
-        ).catch(() => [])
+        ).catch(() => { degradedDependencies.add('identity-service'); return []; })
       : [];
     const byId = new Map((identities || []).map((identity: any) => [identity.id, identity]));
 
@@ -196,10 +204,12 @@ export class ProviderBillingBffService {
           customerName: identity?.fullName || identity?.email || identity?.phone || null,
         };
       }),
+      _meta: { degraded: degradedDependencies.size > 0, unavailableDependencies: [...degradedDependencies] },
     };
   }
 
   async getGroupedMeters(providerId: string, query: GroupedMeterQueryDto) {
+    const degradedDependencies = new Set<string>();
     const { propertyId, month, year } = query;
 
     const rooms = await this.proxy.send(
@@ -207,6 +217,7 @@ export class ProviderBillingBffService {
       { cmd: CatalogPatterns.ROOMS_FIND_BY_PROPERTY },
       { providerId, propertyId },
     ).catch((err) => {
+      degradedDependencies.add('catalog-service');
       this.logger.warn(`[getGroupedMeters] Catalog Rooms offline: ${err?.message || err}`);
       return [];
     });
@@ -216,6 +227,7 @@ export class ProviderBillingBffService {
         { cmd: ProviderContractPatterns.FIND_ACTIVE_BY_ROOM_IDS },
         { providerId, roomIds },
       ).catch((err) => {
+        degradedDependencies.add('contract-service');
         this.logger.warn(`[getGroupedMeters] Contract Service offline: ${err?.message || err}`);
         return [];
       }) : [];
@@ -227,6 +239,7 @@ export class ProviderBillingBffService {
         { cmd: ProviderBillingPatterns.METERS_GROUPED },
         { providerId, roomIds, month, year, contractIdsByRoom },
       ).catch((err) => {
+        degradedDependencies.add('billing-service');
         this.logger.warn(`[getGroupedMeters] Billing Meters offline: ${err?.message || err}`);
         return {};
       }) : {};
@@ -237,6 +250,7 @@ export class ProviderBillingBffService {
       { cmd: CatalogPatterns.SERVICES_PRICES_FIND_FOR_PROVIDER },
       { providerId, priceIds: servicePriceIds },
     ).catch((err) => {
+      degradedDependencies.add('catalog-service');
       this.logger.warn(`[getGroupedMeters] Catalog Prices offline: ${err?.message || err}`);
       return [];
     }) : [];
@@ -255,7 +269,7 @@ export class ProviderBillingBffService {
     );
 
     const customerIds = [...new Set((contracts || []).map((c: any) => c.customerId).filter(Boolean))];
-    const identities = customerIds.length > 0 ? await this.proxy.send<any[]>(this.identityClient, { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH }, { identityIds: customerIds }).catch(() => []) : [];
+    const identities = customerIds.length > 0 ? await this.proxy.send<any[]>(this.identityClient, { cmd: ProviderIdentityPatterns.IDENTITIES_BATCH }, { identityIds: customerIds }).catch(() => { degradedDependencies.add('identity-service'); return []; }) : [];
     const identitiesById = new Map((identities || []).map((id: any) => [id.id, id]));
 
     const occupied: any[] = [];
@@ -289,7 +303,11 @@ export class ProviderBillingBffService {
       }
     });
 
-    return { occupied, vacant };
+    return {
+      occupied,
+      vacant,
+      _meta: { degraded: degradedDependencies.size > 0, unavailableDependencies: [...degradedDependencies] },
+    };
   }
 
   async previewImport(providerId: string, rows: any[]) {

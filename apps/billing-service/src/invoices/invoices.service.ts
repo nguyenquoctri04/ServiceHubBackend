@@ -6,7 +6,7 @@ import { InvoiceQueryDto } from '@app/common/dto/billing/invoice-query.dto';
 import { PayInvoiceDto } from '@app/common/dto/billing/pay-invoice.dto';
 import { InvoiceStatus, Prisma, type LedgerStatus, type LedgerType } from '@prisma/client-billing';
 import { PaymentsService } from '../payments/payments.service';
-import { OutboxService, InboxConsumerNames, InboxService, BillingEventPatterns, ContractEventPatterns, EventEnvelope, normalizeEventEnvelope, ServiceEventSources, ViolationEventPatterns } from '@app/common';
+import { OutboxService, InboxConsumerNames, InboxService, BillingEventPatterns, ContractEventPatterns, EventEnvelope, normalizeEventEnvelope, ServiceEventSources, ServiceHubErrorCode, ViolationEventPatterns } from '@app/common';
 import { BillingProjectionProducerService } from '../projections/billing-projection-producer.service';
 import { RefundReservationService } from '../commands/refund-reservation.service';
 
@@ -287,11 +287,16 @@ export class InvoicesService {
 
     if (idempotencyKey) {
       const previousPayment = await this.prisma.payment.findUnique({
-        where: { paymentLinkId: idempotencyKey },
+        where: { idempotencyKey },
       });
       if (previousPayment) {
         if (previousPayment.invoiceId === invoiceId) return previousPayment;
-        throw new RpcException(new ConflictException('Idempotency-Key đã được dùng cho hóa đơn khác'));
+        throw new RpcException({
+          statusCode: 422,
+          errorCode: ServiceHubErrorCode.IDEMPOTENCY_KEY_REUSED,
+          message: 'Idempotency-Key đã được dùng với yêu cầu thanh toán khác.',
+          retryable: false,
+        });
       }
     }
 
@@ -326,7 +331,7 @@ export class InvoicesService {
             data: {
               invoiceId,
               paymentMethod: 'CASH',
-              paymentLinkId: idempotencyKey || null,
+              idempotencyKey: idempotencyKey || null,
               status: 'SUCCESS',
               paidAt: now,
               createdAt: now,
@@ -405,8 +410,16 @@ export class InvoicesService {
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         if (idempotencyKey) {
-          const duplicate = await this.prisma.payment.findUnique({ where: { paymentLinkId: idempotencyKey } });
+          const duplicate = await this.prisma.payment.findUnique({ where: { idempotencyKey } });
           if (duplicate?.invoiceId === invoiceId) return duplicate;
+          if (duplicate) {
+            throw new RpcException({
+              statusCode: 422,
+              errorCode: ServiceHubErrorCode.IDEMPOTENCY_KEY_REUSED,
+              message: 'Idempotency-Key đã được dùng với yêu cầu thanh toán khác.',
+              retryable: false,
+            });
+          }
         }
       }
       throw error;
@@ -1208,6 +1221,7 @@ export class InvoicesService {
       })),
     };
   }
+
 
   // ─── Admin: danh sách hóa đơn toàn sàn (Read-only) ───────────────────────
   async validateDisputeRefund(input: {

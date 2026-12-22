@@ -121,15 +121,16 @@ model InvoiceItem {
 }
 
 model Payment {
-  id                   String          @id @default(uuid()) @db.Uuid
-  invoiceId            String          @map("invoice_id") @db.Uuid
-  paymentMethod        PaymentMethod   @map("payment_method")
-  paymentLinkId        String?         @unique @map("payment_link_id")
-  status               PaymentStatus
-  externalTransactionId String?        @map("external_transaction_id") @db.VarChar(128)
-  cancelRequestedAt    DateTime?       @map("cancel_requested_at") @db.Timestamptz(6)
-  settledAfterCancelAt DateTime?       @map("settled_after_cancel_at") @db.Timestamptz(6)
-  paidAt               DateTime?       @map("paid_at")
+  id                    String          @id @default(uuid()) @db.Uuid
+  invoiceId             String          @map("invoice_id") @db.Uuid
+  paymentMethod         PaymentMethod   @map("payment_method")
+  paymentLinkId         String?         @unique @map("payment_link_id")
+  idempotencyKey        String?         @unique @map("idempotency_key") @db.VarChar(255)
+  status                PaymentStatus
+  externalTransactionId String?         @map("external_transaction_id") @db.VarChar(128)
+  cancelRequestedAt     DateTime?       @map("cancel_requested_at") @db.Timestamptz(6)
+  settledAfterCancelAt  DateTime?       @map("settled_after_cancel_at") @db.Timestamptz(6)
+  paidAt                DateTime?       @map("paid_at")
   createdAt      DateTime        @map("created_at")
   qrCode         String?         @map("qr_code")
   checkOutUrl    String?         @map("check_out_url")

@@ -9,6 +9,7 @@ import {
   EntityVault,
   EventAggregateTypes,
   EventEnvelope,
+  normalizeEventEnvelope,
   extractGeminiCandidateText,
   GeminiSharedClientService,
   hydrateObjectWithVault,
@@ -164,8 +165,9 @@ export class AiDisputeWorker {
   }
 
   async handleRequestedEvent(
-    envelope: EventEnvelope<AiDisputeRequestedPayload>,
+    rawEnvelope: EventEnvelope<AiDisputeRequestedPayload>,
   ): Promise<void> {
+    const envelope = normalizeEventEnvelope<AiDisputeRequestedPayload>(rawEnvelope);
     const consumerName = AI_DISPUTE_LEASED_CONSUMER;
     const eventType = envelope?.eventType || (envelope as any)?.type || AiDisputeEventPatterns.REQUESTED;
 

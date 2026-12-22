@@ -1,5 +1,6 @@
 import { Global, Module } from '@nestjs/common';
 import { AuditEmitterService } from './audit-emitter.service';
+import { FreshAuthGuard } from '../auth/fresh-auth.guard';
 
 /**
  * Shared utilities available to every gateway module.
@@ -7,7 +8,7 @@ import { AuditEmitterService } from './audit-emitter.service';
  */
 @Global()
 @Module({
-  providers: [AuditEmitterService],
-  exports:   [AuditEmitterService],
+  providers: [AuditEmitterService, FreshAuthGuard],
+  exports:   [AuditEmitterService, FreshAuthGuard],
 })
 export class SharedModule {}

@@ -118,6 +118,7 @@ export interface EventEnvelope<T = any> {
   keyid?: string;
   occurredAt?: string;
   time?: string;
+  timestamp?: string;
   eventSignature?: string;
   eventsignature?: string;
 }

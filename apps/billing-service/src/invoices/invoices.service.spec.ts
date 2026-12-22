@@ -76,7 +76,7 @@ describe('InvoicesService', () => {
       where: expect.objectContaining({ id: 'invoice-1', providerId: 'provider-1', status: { in: ['UNPAID', 'OVERDUE'] } }),
     }));
     expect(tx.payment.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ invoiceId: 'invoice-1', paymentLinkId: 'key-1', status: 'SUCCESS' }),
+      data: expect.objectContaining({ invoiceId: 'invoice-1', idempotencyKey: 'key-1', status: 'SUCCESS' }),
     }));
   });
 
